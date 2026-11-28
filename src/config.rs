@@ -42,8 +42,7 @@ pub struct Config {
     pub pixiv_backend: PixivBackend,
     pub twitter_backend: TwitterBackend,
     pub fanbox_backend: FanboxBackend,
-    /// User-Agent for native FANBOX requests; FANBOX ties a session to the
-    /// browser that minted it, so this should match that browser when set.
+    /// Optional User-Agent for native FANBOX requests (defaults to Firefox).
     pub fanbox_user_agent: Option<String>,
     /// Create a Telegram-safe JPEG derivative when an imported photo exceeds the limits.
     pub auto_fit_telegram: bool,
@@ -583,7 +582,7 @@ twitter_backend = "gallery-dl"  # "native" for signed-in individual X posts
 # Native X uses cookies/twitter.txt (or cookies/x.com.txt) with auth_token and ct0.
 fanbox_backend = "gallery-dl"  # "native" for individual FANBOX posts (needs curl)
 # Native FANBOX uses cookies/fanbox.txt with FANBOXSESSID; watches stay on gallery-dl.
-# Set this to the exporting browser's navigator.userAgent if FANBOX rejects the session.
+# Optional User-Agent for native FANBOX requests (defaults to Firefox).
 # fanbox_user_agent = ""
 ffmpeg = "ffmpeg"
 timeout_secs = {timeout}

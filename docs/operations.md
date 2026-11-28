@@ -148,7 +148,7 @@ FANBOX's Cloudflare edge rejects the HTTP clients that gallery-dl and the shared
 
 Export your signed-in session in Netscape format to `cookies/fanbox.txt`, including an unexpired `FANBOXSESSID` for `fanbox.cc`. Public posts import without the file.
 
-FANBOX also ties a session to the network and browser that created it. On a host where FANBOX rejects the exported session, set `[proxy]` and log in to FANBOX **through that proxy's exit** in a private browser window, then export the cookies from that session. The native import must keep using the same proxy exit; rotating proxies will break it. The native backend presents Firefox by default (the same client gallery-dl uses for FANBOX); if FANBOX still refuses the session, set `[import] fanbox_user_agent` to that browser's `navigator.userAgent`, which is what FANBOX recorded at login.
+FANBOX's API pins a `FANBOXSESSID` to the address that created it: the same cookie a browser keeps working with after a VPN switch returns `403 Forbidden` from `api.fanbox.cc` on another IP, as [fanbox-bot reports](https://github.com/cromachina/fanbox-bot#fanbox-api-restriction). Create the session through the address the import will use (a browser tunnelled over SSH to the VPS, or a sticky residential proxy), export it from there, and keep that exit stable.
 
 The native backend handles individual post URLs such as `https://www.fanbox.cc/@creator/posts/123` and `https://creator.fanbox.cc/posts/123`, including supporter-only media. Embedded videos and links (YouTube, SoundCloud, ...) are skipped, matching the watch importer. Creator watch scans and other FANBOX URLs still use gallery-dl. Set `fanbox_backend = "gallery-dl"` to restore the old route.
 
@@ -376,7 +376,7 @@ current outgoing gallery. Completed mirrors keep the media from the original upl
 | symptom | cause / fix |
 |---|---|
 | `gallery-dl produced no media` | wrong URL form, `Cloudflare challenge`, or login required → add `cookies/<site>.txt` and retry |
-| `Skipping post … 403 Forbidden` (`api.fanbox.cc`) | FANBOX/Cloudflare blocks gallery-dl's HTTP client when a session cookie is present, valid or not. Set `[import] fanbox_backend = "native"`; if the host's IP is blocked, set `[proxy]` and mint the FANBOX session through that proxy exit. If a valid session is still refused, set `[import] fanbox_user_agent` to the exporting browser's user agent |
+| `Skipping post … 403 Forbidden` (`api.fanbox.cc`) | FANBOX blocks gallery-dl's HTTP client when a session is attached (use `fanbox_backend = "native"`), and its API pins a session to the IP that created it: create the session through the import host's exit (an SSH SOCKS tunnel or a sticky proxy) |
 | `[danbooru][error] ChallengeError` | Cloudflare challenged the request. Try a fresh cookie export for the site |
 | `not enough rights to send photos` | bot is not an admin with "post messages" in that channel |
 | `chat not found` | wrong id; use the numeric `-100…` id for private channels |

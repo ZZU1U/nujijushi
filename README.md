@@ -52,7 +52,7 @@ To import individual FANBOX posts without gallery-dl, set this under the same se
 fanbox_backend = "native"
 ```
 
-Native FANBOX needs `curl` on `PATH` and reads `cookies/fanbox.txt` (`FANBOXSESSID`) for supporter posts. FANBOX blocks gallery-dl's HTTP client when a session cookie is attached, and it binds a session to the IP and browser that created it — if the host is blocked, log in through the proxy exit and set `fanbox_user_agent` to that browser's user agent. Creator watches keep using gallery-dl. [FANBOX import setup](docs/operations.md#native-fanbox)
+Native FANBOX needs `curl` on `PATH` and reads `cookies/fanbox.txt` (`FANBOXSESSID`) for supporter posts. FANBOX blocks gallery-dl's HTTP client when a session is attached, and its API pins the session to the IP that created it, so create it through the VPS's own exit (an SSH SOCKS tunnel or a sticky proxy). Creator watches keep using gallery-dl. [FANBOX import setup](docs/operations.md#native-fanbox)
 
 Individual RedNote and Xiaohongshu note links, including app share links, import natively. Use `cookies/rednote.txt` for notes that require a signed-in account. [RedNote import setup](docs/operations.md#rednote)
 

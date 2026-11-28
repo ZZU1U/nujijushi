@@ -101,9 +101,8 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
    use gallery-dl. With `[import] fanbox_backend = "native"`, individual FANBOX
    post URLs are parsed in the crate and fetched through the system `curl`:
    FANBOX's Cloudflare edge rejects the rustls and gallery-dl fingerprints once
-   a `FANBOXSESSID` cookie is attached, and it binds the session to the IP
-   and browser that minted it, so the backend sends a browser user agent
-   (`fanbox_user_agent`) and honours `[proxy]`. FANBOX watch scans stay on
+   a `FANBOXSESSID` cookie is attached, and its API pins the session to the IP
+   that minted it, so the backend honours `[proxy]`. FANBOX watch scans stay on
    gallery-dl.
    Individual RedNote note links use the native RedNote client. It resolves app
    share links and reads the note page, then stages the complete gallery or

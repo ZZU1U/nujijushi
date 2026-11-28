@@ -26,8 +26,8 @@ use crate::error::{Error, Result};
 pub(super) const STAGING_PREFIX: &str = "fanbox-";
 const WEB_REFERER: &str = "https://www.fanbox.cc/";
 const JSON_ACCEPT: &str = "application/json, text/plain, */*";
-/// FANBOX ties a session to the browser that minted it, so present Firefox
-/// (the same headers gallery-dl's FANBOX extractor uses) instead of curl's UA.
+/// Present Firefox like gallery-dl's FANBOX extractor rather than curl's UA;
+/// `[import] fanbox_user_agent` overrides it.
 const DEFAULT_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0";
 
