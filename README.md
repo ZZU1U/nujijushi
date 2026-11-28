@@ -52,6 +52,24 @@ A Rust-only source build works with `cargo install --path . --locked`.
 If the Vite bundle is absent, the admin pages return build instructions and
 the CLI, bot, webhook, metrics, and job worker remain available.
 
+## Development commands
+
+The checkout includes a [`justfile`](justfile) for the common local tasks. Run
+`just` to list everything.
+
+```bash
+just check          # build the UI, then fmt, clippy, and cargo tests
+just e2e            # build the binary and run the Playwright suite
+just serve          # serve the UI and background jobs
+just run            # schedules, web UI, and bot
+just zigbuild       # Linux x86_64 release via cargo-zigbuild
+```
+
+`just zigbuild` defaults to `x86_64-unknown-linux-gnu` and writes
+`target/x86_64-unknown-linux-gnu/release/nujijushi`. Install the cross
+toolchain once with `just zigbuild-setup` (or `rustup target add
+x86_64-unknown-linux-gnu` and `cargo install cargo-zigbuild`).
+
 Release binaries embed the frontend and run with the usual `nujijushi run` or `nujijushi serve` command. Stop older processes and back up your archive before upgrading a database used by an older binary.
 
 To serve nujijushi at a URL like `https://example.com/archive/`, set this in `config.toml` and forward the full path through your reverse proxy. [Reverse proxy setup](docs/operations.md#serve-under-a-url-prefix)
