@@ -20,3 +20,6 @@ cookies/
 
 # local GitHub Pages site draft
 /site/
+
+# mdBook output for the documentation site
+/book/

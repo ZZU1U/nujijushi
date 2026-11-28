@@ -1,0 +1,23 @@
+[book]
+title = "nujijushi"
+description = "A local artwork archive with scheduled publishing to Telegram."
+authors = ["nujijushi contributors"]
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+site-url = "/nujijushi/"
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/ZZU1U/nujijushi"
+git-repository-icon = "fab-github"
+edit-url-template = "https://github.com/ZZU1U/nujijushi/edit/main/docs/{path}"
+no-section-label = true
+additional-css = ["docs/theme/nujijushi.css"]
+
+[output.html.search]
+limit-results = 20

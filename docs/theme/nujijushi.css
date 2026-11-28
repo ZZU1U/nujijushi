@@ -1,0 +1,58 @@
+/* The paper palette from the admin UI, applied to the light theme. */
+.light {
+  --bg: #f7f1e6;
+  --fg: #332921;
+  --sidebar-bg: #f2ebdd;
+  --sidebar-fg: #594a3d;
+  --sidebar-non-existant: #b3a390;
+  --sidebar-active: #69452f;
+  --sidebar-spacer: #e3d8c6;
+  --scrollbar: #c7b8a3;
+  --icons: #8a7763;
+  --icons-hover: #332921;
+  --links: #69452f;
+  --inline-code-color: #6b3f22;
+  --theme-popup-bg: #f7f1e6;
+  --theme-popup-border: #c7b8a3;
+  --theme-hover: #ece2d2;
+  --quote-bg: #efe6d7;
+  --quote-border: #d8c9b4;
+  --table-border-color: #d8c9b4;
+  --table-header-bg: #ece2d2;
+  --table-alternate-bg: #f4ede1;
+  --searchbar-border-color: #c7b8a3;
+  --searchbar-bg: #fffaf1;
+  --searchbar-fg: #332921;
+  --searchbar-shadow-color: #c7b8a3;
+  --searchresults-header-fg: #594a3d;
+  --searchresults-border-color: #c7b8a3;
+  --searchresults-li-bg: #efe6d7;
+  --search-mark-bg: #e8cf9e;
+  --warning-border: #b4693a;
+  --color-scheme: light;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5 {
+  font-family: Georgia, "Times New Roman", serif;
+  letter-spacing: -0.01em;
+}
+
+a {
+  text-underline-offset: 0.16em;
+}
+
+.light .sidebar {
+  border-right: 1px solid var(--sidebar-spacer);
+}
+
+.light .sidebar .chapter-item .active {
+  font-weight: 600;
+}
+
+.light .content main {
+  max-width: 46em;
+}

@@ -58,6 +58,14 @@ check: web
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
 
+# Build the documentation site into book/ (needs `cargo install mdbook`).
+docs:
+    mdbook build
+
+# Serve the documentation with live reload on http://127.0.0.1:3000.
+docs-serve:
+    mdbook serve
+
 # Install the Chromium Playwright uses.
 playwright-install:
     npx --prefix {{ webui }} playwright install chromium
