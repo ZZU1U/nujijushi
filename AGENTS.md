@@ -37,6 +37,12 @@ npm test --prefix webui
 Toolchain: Rust **1.95**, edition **2024** (`rust-toolchain.toml` pins it). Do not raise
 the MSRV or add a feature that needs nightly. CI uses Node.js **24** for the admin UI.
 
+The user guides are an mdBook site built from `docs/` (`.github/workflows/docs.yml`
+publishes it to GitHub Pages). After changing a page, list it in `docs/SUMMARY.md` and run
+`mdbook build` (`cargo install mdbook --locked`). `cargo test --test docs` fails on a page
+missing from the summary, a relative link to a missing file, or a `#heading` that does not
+exist.
+
 ## Invariants — breaking one of these is a bug
 
 1. **Publishing is idempotent.** Every publish takes a queue lease through
@@ -133,14 +139,15 @@ the MSRV or add a feature that needs nightly. CI uses Node.js **24** for the adm
 | changing | also do |
 |---|---|
 | schema | new `migrations/000N_*.sql`, register it in `src/db/migrate.rs`, add the table to that file's test, never edit an applied migration |
-| config key | `config.example.toml`, the starter config in `src/config.rs`, `README.md` config block, `.env.example` if env-supported, a `doctor` line, and a parse test |
-| CLI command | `src/cli.rs` enum + handler, a case in `mod parse_tests`, the README command table |
+| config key | `config.example.toml`, the starter config in `src/config.rs`, the matching `docs/` page, `.env.example` if env-supported, a `doctor` line, and a parse test |
+| CLI command | `src/cli.rs` enum + handler, a case in `mod parse_tests`, the `docs/using/commands.md` table |
 | web page/form | register the JSON API in `src/web/routes.rs`, add the React screen and typed API data in `webui/src/`, check CSRF on writes, and test the API and rendered workflow |
 | slow web action | a job kind in `src/jobs/mod.rs` (`run_kind`), a `create_*_job` constructor, an accepted response with its job ID, the shared job view for status and React, and a `tests/web.rs` case |
 | bot command | `src/bot/commands.rs` `MENU` + parse test, `src/bot/handlers.rs`, permission via `Perm` in `src/bot/access.rs`, help text |
 | storage sink | implement `storage::Sink`, add its config section, wire it in `storage::sinks`, test it against a real local server if it speaks HTTP |
 | caption feature | `src/render/caption.rs` context/filters + an `insta` snapshot in `tests/captions.rs` |
 | source/importer | `src/source/`, return `NormalizedPost`, route it in `source::fetch_target`, test the metadata mapping with a JSON fixture (author fields are source-specific — the twitter/pixiv disagreement is spelled out in `codebase.md`, flow 1) |
+| docs page | an entry in `docs/SUMMARY.md`, links relative to the page, then `mdbook build` and `cargo test --test docs` |
 
 ## Testing conventions
 
@@ -152,6 +159,7 @@ the MSRV or add a feature that needs nightly. CI uses Node.js **24** for the adm
 * `tests/web.rs` and `webui/tests/admin.spec.ts` — the admin JSON API and browser workflows.
 * `tests/webhook.rs` — the HTTP endpoint via `tower::oneshot` (secret handling, auth
   bypass, malformed bodies).
+* `tests/docs.rs` — the mdBook summary and links (`SUMMARY.md`, relative targets, headings).
 * `tests/storage.rs` — sinks against a real local axum WebDAV server, a fake HTTP proxy
   proving uploads are proxied, mirror bookkeeping, backfill.
 * `tests/captions.rs` + `tests/snapshots/` — the exact text sent to Telegram.
