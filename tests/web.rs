@@ -33,6 +33,7 @@ bot_token = "1:test"
 token = "{UI_TOKEN}"
 [access]
 admins = [1]
+guests = [9]
 "#
     )
 }
@@ -5237,7 +5238,9 @@ async fn mobile_app_signs_in_a_telegram_admin_without_cookies() {
     let token = session["token"].as_str().unwrap();
     assert_eq!(session["csrf"].as_str(), Some(h.ws.csrf.as_str()));
     assert_eq!(session["user"]["id"].as_i64(), Some(1));
+    assert_eq!(session["role"], "admin");
     let ticket = session["media_ticket"].as_str().unwrap();
+    assert!(!ticket.is_empty());
 
     let authorized = h.send(h.bearer("/api/v1/session", token, None)).await;
     assert_eq!(authorized.status(), StatusCode::OK);
@@ -5277,15 +5280,15 @@ async fn mobile_app_signs_in_a_telegram_admin_without_cookies() {
 }
 
 #[tokio::test]
-async fn mobile_app_rejects_guests_and_bad_init_data() {
+async fn mobile_app_rejects_unknown_users_and_bad_init_data() {
     let h = harness();
     let now = chrono::Utc::now().timestamp();
-    let guest = test_init_data(9, now);
+    let unknown = test_init_data(77, now);
     let response = h
-        .send(h.post("/app/session", &url_form(&[("init_data", &guest)])))
+        .send(h.post("/app/session", &url_form(&[("init_data", &unknown)])))
         .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert!(Harness::message(&response).contains('9'));
+    assert!(Harness::message(&response).contains("77"));
 
     let tampered = test_init_data(1, now).replace("tester", "someone");
     let response = h
@@ -5298,6 +5301,111 @@ async fn mobile_app_rejects_guests_and_bad_init_data() {
         .send(h.post("/app/session", &url_form(&[("init_data", &expired)])))
         .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn mobile_app_guest_sees_only_own_submissions() {
+    let h = harness();
+    let now = chrono::Utc::now().timestamp();
+    let guest = test_init_data(9, now);
+    let response = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &guest)])))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = Harness::json(&response).clone();
+    assert_eq!(session["role"], "guest");
+    assert_eq!(session["media_ticket"].as_str(), Some(""));
+    let token = session["token"].as_str().unwrap();
+
+    let dashboard = h.send(h.bearer("/api/v1/dashboard", token, None)).await;
+    assert_eq!(dashboard.status(), StatusCode::UNAUTHORIZED);
+    let posts = h.send(h.bearer("/api/v1/posts", token, None)).await;
+    assert_eq!(posts.status(), StatusCode::UNAUTHORIZED);
+
+    let mine = h.post_only("guest-a").await;
+    let also_mine = h.post_only("guest-b").await;
+    let other = h.post_only("guest-c").await;
+    h.state
+        .db
+        .call(move |conn| {
+            nujijushi::db::posts::set_submitted_by(conn, mine, 9)?;
+            nujijushi::db::posts::set_state(conn, mine, PostState::Approved)?;
+            nujijushi::db::posts::set_submitted_by(conn, also_mine, 9)?;
+            nujijushi::db::posts::set_state(conn, also_mine, PostState::Rejected)?;
+            nujijushi::db::posts::set_submitted_by(conn, other, 8)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let response = h.send(h.bearer("/api/v1/app/me", token, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = Harness::json(&response).clone();
+    assert_eq!(page["user"]["id"].as_i64(), Some(9));
+    assert_eq!(page["reputation"]["enabled"], false);
+    assert_eq!(page["submissions"]["total"], 2);
+    assert_eq!(page["submissions"]["approved"], 1);
+    assert_eq!(page["submissions"]["rejected"], 1);
+    assert_eq!(page["posts"].as_array().unwrap().len(), 2);
+    assert_eq!(page["posts"][0]["id"].as_i64(), Some(also_mine));
+    assert_eq!(page["posts"][0]["state"].as_str(), Some("rejected"));
+    assert_eq!(page["next_cursor"], serde_json::Value::Null);
+
+    let first = h
+        .send(h.bearer("/api/v1/app/me?limit=1", token, None))
+        .await;
+    let first = Harness::json(&first).clone();
+    assert_eq!(first["posts"].as_array().unwrap().len(), 1);
+    let cursor = first["next_cursor"].as_i64().expect("cursor");
+    let second = h
+        .send(h.bearer(
+            &format!("/api/v1/app/me?limit=1&before={cursor}"),
+            token,
+            None,
+        ))
+        .await;
+    let second = Harness::json(&second).clone();
+    assert_eq!(second["posts"][0]["id"].as_i64(), Some(mine));
+    assert_ne!(second["posts"][0]["id"], first["posts"][0]["id"]);
+    assert!(page.get("participants").is_none());
+    assert!(!page.to_string().contains("guest-c"));
+}
+
+#[tokio::test]
+async fn job_lists_page_without_duplicating_or_skipping() {
+    let h = harness();
+    let ids: Vec<i64> = h
+        .state
+        .db
+        .call(|conn| {
+            let mut ids = Vec::new();
+            for index in 0..25 {
+                ids.push(job_db::create(conn, "import", &format!("/tmp/{index}"), 1)?);
+            }
+            Ok(ids)
+        })
+        .await
+        .unwrap();
+    let first = h.page("/jobs?limit=10").await;
+    let first_jobs = first["jobs"].as_array().unwrap();
+    assert_eq!(first_jobs.len(), 10);
+    let cursor = first["next_cursor"].as_i64().expect("next cursor");
+    assert_eq!(first_jobs.last().unwrap()["id"].as_i64(), Some(cursor));
+
+    let second = h.page(&format!("/jobs?limit=10&before={cursor}")).await;
+    let second_jobs = second["jobs"].as_array().unwrap();
+    assert_eq!(second_jobs.len(), 10);
+    let first_ids: Vec<i64> = first_jobs
+        .iter()
+        .filter_map(|job| job["id"].as_i64())
+        .collect();
+    let second_ids: Vec<i64> = second_jobs
+        .iter()
+        .filter_map(|job| job["id"].as_i64())
+        .collect();
+    assert!(second_ids.iter().all(|id| !first_ids.contains(id)));
+    assert_eq!(second["next_cursor"].as_i64(), second_ids.last().copied());
+    assert_eq!(first_jobs[0]["id"].as_i64(), ids.last().copied());
 }
 
 #[tokio::test]

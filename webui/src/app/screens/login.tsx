@@ -41,11 +41,11 @@ export function Login({ message, telegramAvailable, onLogin, onTelegram }: {
 
   return <main className="app-login">
     <h1><span className="dot" />nujijushi</h1>
-    <p className="hint">The mobile archive admin.</p>
+    <p className="hint">The nujijushi mobile app.</p>
     {message && <div className="app-login-message" role="alert">{message}</div>}
     {telegramAvailable && onTelegram && <section className="app-login-card">
       <h2>Telegram</h2>
-      <p className="hint">Sign in with the Telegram account that administers this archive.</p>
+      <p className="hint">Sign in with the Telegram account that belongs to this archive.</p>
       <button type="button" onClick={telegram} disabled={busy}>Continue in Telegram</button>
     </section>}
     <form className="app-login-card" onSubmit={submit}>

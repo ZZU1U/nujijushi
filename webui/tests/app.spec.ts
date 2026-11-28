@@ -1,10 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { crc32, deflateSync } from 'node:zlib'
 
 const token = 'local-browser-test-token'
@@ -126,6 +127,10 @@ test.beforeAll(async () => {
   archiveEnv = env
   cli = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
   cli('init')
+  const config = join(env.NUJIJUSHI_HOME, 'config.toml')
+  await writeFile(config, (await readFile(config, 'utf8'))
+    .replace('guest_reputation = false', 'guest_reputation = true')
+    .replace('guests = []', 'guests = [9]'))
   cli('channel', 'add', 'art', '@local_app_channel', '--no-verify')
   const posts = join(directory, 'posts')
   await mkdir(posts)
@@ -133,6 +138,18 @@ test.beforeAll(async () => {
     writeFile(join(posts, 'app-post-' + index + '.png'), png(20 + index * 30))))
   cli('import', posts)
   cli('queue', 'add', '1', '--channel', 'art')
+  const db = new DatabaseSync(join(env.NUJIJUSHI_HOME, 'nujijushi.sqlite3'))
+  try {
+    db.exec('PRAGMA busy_timeout = 5000')
+    db.exec("UPDATE posts SET submitted_by = 9, state = 'approved' WHERE id = 2")
+    db.exec("UPDATE posts SET submitted_by = 9, state = 'rejected' WHERE id = 3")
+    db.exec("INSERT INTO reputation_events (user_id, delta, balance, reason) VALUES (9, 1250, 1250, 'approved'), (8, 900, 900, 'approved'), (1, 500, 500, 'approved')")
+    const stamp = new Date().toISOString()
+    const insert = db.prepare("INSERT INTO jobs (kind, payload, state, progress, total, created_at, updated_at) VALUES ('import', ?, 'done', 0, 0, ?, ?)")
+    for (let index = 0; index < 25; index++) insert.run('/tmp/paged-' + index, stamp, stamp)
+  } finally {
+    db.close()
+  }
   const started = await startServer('')
   server = started.child
   base = started.url
@@ -165,6 +182,23 @@ test('signs in with the admin token and browses posts', async ({ page }) => {
   await expect(page.getByText('Changes saved')).toBeVisible()
 })
 
+test('long-press selects posts and bulk approval refreshes the grid', async ({ page }) => {
+  await page.goto(base + '/app')
+  await page.getByLabel(/ui token/i).fill(token)
+  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByRole('link', { name: 'Posts', exact: true }).click()
+  await expect(page.locator('.app-post-card').first()).toBeVisible()
+
+  await page.locator('.app-post-card').first().click({ delay: 650 })
+  await expect(page.getByText('1 selected')).toBeVisible()
+  await expect(page).toHaveURL(base + '/app/posts')
+  await page.locator('.app-post-card').nth(1).click()
+  await expect(page.getByText('2 selected')).toBeVisible()
+  await page.getByRole('button', { name: 'Approve', exact: true }).click()
+  await expect(page.getByText(/2 post\(s\) -> approved/)).toBeVisible()
+  await expect(page.getByText('2 selected')).toHaveCount(0)
+})
+
 test('signs in from Telegram initData and sends the bearer token', async ({ page }) => {
   const headers: Record<string, string> = {}
   page.on('request', (request) => {
@@ -177,11 +211,25 @@ test('signs in from Telegram initData and sends the bearer token', async ({ page
   await expect.poll(() => headers.Authorization).toMatch(/^Bearer /)
 })
 
-test('a guest sees the Telegram ID they must ask the owner to add', async ({ page }) => {
+test('a guest sees their submissions, rating, and rank', async ({ page }) => {
   await stubTelegram(page, telegramInitData(9))
   await page.goto(base + '/app')
-  await expect(page.getByText(/This app is for archive admins/)).toBeVisible()
-  await expect(page.getByText(/Telegram ID is 9/)).toBeVisible()
+  await expect(page.getByText('Your rating')).toBeVisible()
+  await expect(page.getByText('12.5')).toBeVisible()
+  await expect(page.getByText('#1 of 3 ranked contributors')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your submissions' })).toBeVisible()
+  await expect(page.locator('.app-stat').filter({ hasText: 'submissions' })).toContainText('2')
+  await expect(page.locator('.app-guest-post')).toHaveCount(2)
+  await expect(page.locator('.app-guest-post').nth(0)).toContainText('Rejected')
+  await expect(page.locator('.app-guest-post').nth(1)).toContainText('Approved')
+  await expect(page.getByRole('navigation', { name: /main navigation/i })).toHaveCount(0)
+})
+
+test('an unknown Telegram user is rejected with their id', async ({ page }) => {
+  await stubTelegram(page, telegramInitData(77))
+  await page.goto(base + '/app')
+  await expect(page.getByText(/This app is for archive members/)).toBeVisible()
+  await expect(page.getByText(/Telegram ID is 77/)).toBeVisible()
 })
 
 test('queue, import, and jobs screens render', async ({ page }) => {
@@ -212,6 +260,21 @@ test('queue actions refresh the queue', async ({ page }) => {
   await page.locator('.app-channel').first().click()
   await page.getByRole('button', { name: 'Pin', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Unpin', exact: true })).toBeVisible()
+})
+
+test('jobs and import load more as the page scrolls', async ({ page }) => {
+  await page.goto(base + '/app')
+  await page.getByLabel(/ui token/i).fill(token)
+  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByRole('link', { name: 'Jobs', exact: true }).click()
+  await expect(page.locator('.app-job-wrap')).toHaveCount(20)
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  await expect.poll(() => page.locator('.app-job-wrap').count()).toBeGreaterThan(20)
+
+  await page.getByRole('link', { name: 'Import', exact: true }).click()
+  await expect(page.locator('.app-import-job')).toHaveCount(10)
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  await expect.poll(() => page.locator('.app-import-job').count()).toBeGreaterThan(10)
 })
 
 test('the mobile layout has no horizontal overflow', async ({ page }) => {

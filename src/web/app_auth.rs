@@ -33,10 +33,36 @@ pub struct InitUser {
     pub first_name: Option<String>,
 }
 
+/// What the sealed session may do. Admin sessions can call the whole admin API
+/// and receive a media ticket; guest sessions only reach `/api/v1/app/me`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppRole {
+    Admin,
+    Guest,
+}
+
+impl AppRole {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Guest => "guest",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "admin" => Some(Self::Admin),
+            "guest" => Some(Self::Guest),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppSession {
     pub user_id: i64,
     pub expires: i64,
+    pub role: AppRole,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +81,7 @@ struct SessionPayload {
     v: u8,
     uid: i64,
     exp: i64,
+    role: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,11 +152,12 @@ pub fn validate_init_data(raw: &str, bot_token: &str, now: i64) -> Result<InitUs
     })
 }
 
-pub fn mint_session(key: &[u8; 32], user_id: i64, now: i64) -> Result<String> {
+pub fn mint_session(key: &[u8; 32], user_id: i64, role: AppRole, now: i64) -> Result<String> {
     let payload = SessionPayload {
         v: 1,
         uid: user_id,
         exp: now + SESSION_TTL_SECS,
+        role: role.as_str().to_string(),
     };
     Ok(seal(key, SESSION_CONTEXT, &serde_json::to_vec(&payload)?))
 }
@@ -137,9 +165,11 @@ pub fn mint_session(key: &[u8; 32], user_id: i64, now: i64) -> Result<String> {
 pub fn verify_session(key: &[u8; 32], token: &str, now: i64) -> Option<AppSession> {
     let payload: SessionPayload =
         serde_json::from_slice(&open(key, SESSION_CONTEXT, token)?).ok()?;
+    let role = AppRole::parse(&payload.role)?;
     (payload.v == 1 && payload.uid > 0 && payload.exp > now).then_some(AppSession {
         user_id: payload.uid,
         expires: payload.exp,
+        role,
     })
 }
 
@@ -313,9 +343,15 @@ mod tests {
     #[test]
     fn sessions_are_sealed_and_expire() {
         let now = 1_700_000_000;
-        let token = mint_session(&KEY, 42, now).unwrap();
+        let token = mint_session(&KEY, 42, AppRole::Admin, now).unwrap();
         let session = verify_session(&KEY, &token, now + 10).unwrap();
         assert_eq!(session.user_id, 42);
+        assert_eq!(session.role, AppRole::Admin);
+        let guest = mint_session(&KEY, 42, AppRole::Guest, now).unwrap();
+        assert_eq!(
+            verify_session(&KEY, &guest, now).unwrap().role,
+            AppRole::Guest
+        );
         assert!(verify_session(&KEY, &token, now + SESSION_TTL_SECS + 1).is_none());
         assert!(verify_session(&[8; 32], &token, now).is_none());
         assert!(verify_session(&KEY, &format!("{token}x"), now).is_none());
@@ -333,7 +369,7 @@ mod tests {
             now + MEDIA_TICKET_TTL_SECS + 1
         ));
         assert!(!verify_media_ticket(&[8; 32], &ticket, now));
-        let session = mint_session(&KEY, 42, now).unwrap();
+        let session = mint_session(&KEY, 42, AppRole::Admin, now).unwrap();
         assert!(!verify_media_ticket(&KEY, &session, now));
     }
 

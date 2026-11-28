@@ -4,6 +4,7 @@ import { Badge } from '../../components/Badge'
 import { CaptionPreview } from '../../components/CaptionPreview'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { ActionForm } from '../../ui'
+import { capitalize } from '../../utils'
 import { AppLink, AppMedia, ConfirmSubmit, Empty } from '../components'
 
 export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
@@ -14,7 +15,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
     <header className="app-post-heading">
       <h1>{post.title || 'Post #' + post.id}</h1>
       <div className="app-row">
-        <Badge className={'state-' + post.state}>{post.state}</Badge>
+        <Badge className={'state-' + post.state}>{capitalize(post.state)}</Badge>
         {post.nsfw && <Badge tone="red">nsfw</Badge>}
         <Badge>{post.rating}</Badge>
         <span className="hint">#{post.id} · {post.source}</span>
@@ -92,7 +93,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
         {data.states.filter((state) => state !== 'new').map((state) =>
           <ActionForm key={state} action={'/posts/' + post.id} className="app-inline-form" fields={{ state }}>
             <button type="submit" className={state === 'rejected' ? 'danger' : state === 'approved' ? '' : 'ghost'}>
-              {state === 'approved' ? 'Approve' : state === 'rejected' ? 'Reject' : 'Archive'}
+              {state === 'approved' ? 'Approve' : state === 'rejected' ? 'Reject' : capitalize(state)}
             </button>
           </ActionForm>)}
       </div>

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { api, expired, friendly, RequestError, setBearer } from './api'
 import { applySession, clearSession, cookieSession, exchangeTelegram, readStoredSession, type AppSession } from './app/auth'
 import { setBackButton, setupTelegram, telegram } from './app/telegram'
+import { GuestHome } from './app/guest'
 import { Login } from './app/screens/login'
 import { Workspace } from './app/workspace'
 import './theme.css'
@@ -78,6 +79,9 @@ function App() {
     </main>
   }
   if (auth.kind === 'ready') {
+    if (auth.session.role === 'guest') {
+      return <GuestHome session={auth.session} onExpire={expire} onSignOut={signOut} />
+    }
     return <Workspace session={auth.session} onExpire={expire} onSignOut={signOut} />
   }
   return <Login message={auth.message} telegramAvailable={Boolean(app?.initData)}

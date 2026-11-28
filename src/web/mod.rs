@@ -2,6 +2,7 @@
 
 mod admin;
 mod app_auth;
+mod app_me;
 pub mod auth;
 mod curation;
 mod data;

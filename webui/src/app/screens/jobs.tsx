@@ -1,10 +1,55 @@
-import type { JobsPage } from '../../api'
+import { useCallback, useEffect, useState } from 'react'
+import { api, expired, type Job, type JobsPage } from '../../api'
 import { useLiveJobs } from '../../components/JobTable'
+import { useActions } from '../../context'
+import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
-import { AppLink, Empty, JobLine } from '../components'
+import { AppLink, Empty, JobLine, LoadMore, useInfiniteTrigger } from '../components'
 
-export function Jobs({ data }: { data: JobsPage }) {
-  const jobs = useLiveJobs(data.jobs)
+export function Jobs() {
+  return <Resource<JobsPage> path="/jobs?limit=20" initialJobs={(data) => data.jobs}>
+    {(data) => <JobsList data={data} />}
+  </Resource>
+}
+
+function JobsList({ data }: { data: JobsPage }) {
+  const page = useActions()
+  const [extra, setExtra] = useState<Job[]>([])
+  const [cursor, setCursor] = useState<number | null>(data.next_cursor)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    setExtra([])
+    setCursor(data.next_cursor)
+    setFailed(false)
+  }, [data])
+
+  const jobs = useLiveJobs([...data.jobs, ...extra])
+
+  const load = useCallback(async () => {
+    if (!cursor || busy) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      const next = await api<JobsPage>('/jobs?limit=20&before=' + cursor)
+      const seen = new Set([...data.jobs, ...extra].map((job) => job.id))
+      const fresh = next.jobs.filter((job) => !seen.has(job.id))
+      setExtra((current) => [...current, ...fresh])
+      setCursor(next.next_cursor)
+      for (const job of fresh) {
+        if (job.active) void page.follow(job.id)
+      }
+    } catch (error) {
+      if (expired(error)) page.expire()
+      else setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }, [busy, cursor, data, extra, page])
+
+  const sentinel = useInfiniteTrigger(failed ? null : cursor, load)
+
   return <div className="app-stack">
     <h1 className="app-page-title">Jobs</h1>
     <p className="hint">
@@ -22,5 +67,7 @@ export function Jobs({ data }: { data: JobsPage }) {
         </div>
       </div>)}
     </div>}
+    <div ref={sentinel} className="app-sentinel" aria-hidden="true" />
+    <LoadMore cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />
   </div>
 }

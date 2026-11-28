@@ -1,8 +1,9 @@
-import { useState, type AnchorHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from 'react'
 import type { Job } from '../api'
 import { Badge } from '../components/Badge'
-import { JobBar, JobState } from '../components/JobProgress'
+import { JobBar } from '../components/JobProgress'
 import { useActions } from '../context'
+import { capitalize } from '../utils'
 import { appHref } from './router'
 import { mediaUrl } from './auth'
 
@@ -31,11 +32,11 @@ export function AppMedia({ hash, thumb, alt = '', video = false }: {
       <source src={mediaUrl('media', hash)} />
     </video>
   }
-  return <img className="app-media" src={mediaUrl('media', hash)} alt={alt} loading="lazy" decoding="async" />
+  return <img className="app-media" src={mediaUrl('media', hash)} alt={alt} loading="lazy" decoding="async" draggable={false} />
 }
 
 export function AppThumb({ hash, alt = '', className = '' }: { hash: string; alt?: string; className?: string }) {
-  return <img className={'app-thumb ' + className} src={mediaUrl('thumb', hash)} alt={alt} loading="lazy" decoding="async" />
+  return <img className={'app-thumb ' + className} src={mediaUrl('thumb', hash)} alt={alt} loading="lazy" decoding="async" draggable={false} />
 }
 
 export function ConfirmSubmit({ label, confirmLabel = 'Confirm', className = '', name, value }: {
@@ -69,11 +70,16 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="app-empty">{children}</p>
 }
 
+export function StateBadge({ state }: { state: string }) {
+  const tone = state === 'failed' ? 'red' : state === 'done' ? 'green' : undefined
+  return <Badge tone={tone}>{capitalize(state)}</Badge>
+}
+
 export function JobLine({ job }: { job: Job }) {
   return <div className="app-job" data-state={job.state}>
     <div className="app-job-head">
       <Badge>{job.kind_label}</Badge>
-      <JobState state={job.state} />
+      <StateBadge state={job.state} />
       {job.post_id && <span className="hint">post #{job.post_id}</span>}
     </div>
     {job.payload && <div className="app-job-target">{job.payload}</div>}
@@ -85,4 +91,34 @@ export function JobLine({ job }: { job: Job }) {
 
 export function Loading() {
   return <div className="app-loading" role="status" aria-label="Loading">Loading…</div>
+}
+
+
+/** Observe a sentinel and call `load` when it nears the viewport. */
+export function useInfiniteTrigger(cursor: number | null | undefined, load: () => void) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!cursor || !ref.current || typeof IntersectionObserver === 'undefined') return
+    const node = ref.current
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) load()
+    }, { rootMargin: '360px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [cursor, load])
+  return ref
+}
+
+export function LoadMore({ cursor, busy, failed, onLoad }: {
+  cursor: number | null | undefined
+  busy: boolean
+  failed?: boolean
+  onLoad: () => void
+}) {
+  if (!cursor) return null
+  return <div className="app-load-more">
+    <button type="button" className="ghost" onClick={onLoad} disabled={busy}>
+      {busy ? 'Loading…' : failed ? 'Retry loading' : 'Load more'}
+    </button>
+  </div>
 }

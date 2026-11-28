@@ -1,31 +1,67 @@
-import { useEffect, useState } from 'react'
-import { api, friendly, type ChannelsPage, type ImportPage } from '../../api'
+import { useCallback, useEffect, useState } from 'react'
+import { api, expired, friendly, type ChannelsPage, type ImportPage, type Job } from '../../api'
 import { useLiveJobs } from '../../components/JobTable'
+import { useActions } from '../../context'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
-import { JobLine } from '../components'
+import { JobLine, LoadMore, useInfiniteTrigger } from '../components'
 
 export function ImportScreen() {
-  return <Resource<ImportPage> path="/import" initialJobs={(data) => data.jobs}>
+  return <Resource<ImportPage> path="/import?limit=10" initialJobs={(data) => data.jobs}>
     {(data) => <ImportForm data={data} />}
   </Resource>
 }
 
 function ImportForm({ data }: { data: ImportPage }) {
+  const page = useActions()
   const [targets, setTargets] = useState('')
   const [channels, setChannels] = useState<{ id: number; title: string }[]>([])
   const [channelError, setChannelError] = useState('')
-  const jobs = useLiveJobs(data.jobs)
+  const [extra, setExtra] = useState<Job[]>([])
+  const [cursor, setCursor] = useState<number | null>(data.next_cursor)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
-    api<ChannelsPage>('/channels', { signal: controller.signal }).then((page) => {
-      if (!controller.signal.aborted) setChannels(page.channels.map(({ id, title }) => ({ id, title })))
+    api<ChannelsPage>('/channels', { signal: controller.signal }).then((result) => {
+      if (!controller.signal.aborted) setChannels(result.channels.map(({ id, title }) => ({ id, title })))
     }).catch((error) => {
       if (!controller.signal.aborted) setChannelError(friendly(error))
     })
     return () => controller.abort()
   }, [])
+
+  useEffect(() => {
+    setExtra([])
+    setCursor(data.next_cursor)
+    setFailed(false)
+  }, [data])
+
+  const jobs = useLiveJobs([...data.jobs, ...extra])
+
+  const load = useCallback(async () => {
+    if (!cursor || busy) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      const next = await api<ImportPage>('/import?limit=10&before=' + cursor)
+      const seen = new Set([...data.jobs, ...extra].map((job) => job.id))
+      const fresh = next.jobs.filter((job) => !seen.has(job.id))
+      setExtra((current) => [...current, ...fresh])
+      setCursor(next.next_cursor)
+      for (const job of fresh) {
+        if (job.active) void page.follow(job.id)
+      }
+    } catch (error) {
+      if (expired(error)) page.expire()
+      else setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }, [busy, cursor, data, extra, page])
+
+  const sentinel = useInfiniteTrigger(failed ? null : cursor, load)
 
   return <div className="app-stack">
     <h1 className="app-page-title">Import</h1>
@@ -70,6 +106,8 @@ function ImportForm({ data }: { data: ImportPage }) {
           </ActionForm>}
         </div>)}
       </div>}
+      <div ref={sentinel} className="app-sentinel" aria-hidden="true" />
+      <LoadMore cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />
     </section>
   </div>
 }

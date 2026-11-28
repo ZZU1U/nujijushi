@@ -99,7 +99,7 @@ body.app-body {
 }
 
 .app-page-title {
-  font-size: 1.35rem;
+  font-size: 1.2rem;
   margin: 0;
 }
 
@@ -236,7 +236,7 @@ body.app-body {
 }
 
 .app-stat b {
-  font-size: 1.35rem;
+  font-size: 1.15rem;
   line-height: 1.2;
 }
 
@@ -298,14 +298,9 @@ body.app-body {
 
 .app-chips {
   display: flex;
+  flex-wrap: wrap;
   gap: .4rem;
-  overflow-x: auto;
   padding-bottom: .15rem;
-  scrollbar-width: none;
-}
-
-.app-chips::-webkit-scrollbar {
-  display: none;
 }
 
 .app-chip {
@@ -340,6 +335,77 @@ body.app-body {
   .app-posts {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
+
+
+.app-posts-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.app-posts-meta .hint {
+  min-height: 1.4rem;
+}
+
+.app-bulkbar {
+  position: sticky;
+  top: calc(3.2rem + env(safe-area-inset-top));
+  z-index: 9;
+  display: grid;
+  gap: .5rem;
+  padding: .7rem;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+}
+
+.app-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  align-items: center;
+}
+
+.app-bulk-actions select {
+  width: auto;
+  min-width: 8rem;
+  max-width: 100%;
+}
+
+.app-post-card {
+  position: relative;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.app-post-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.app-select-dot {
+  position: absolute;
+  top: .4rem;
+  left: .4rem;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #0008;
+  color: #fff;
+  font-size: .8rem;
+  font-weight: 700;
+}
+
+.app-post-card.selected .app-select-dot {
+  background: var(--accent);
+  color: #06202b;
+  border-color: #fff;
 }
 
 .app-post-card {
@@ -435,7 +501,7 @@ body.app-body {
 }
 
 .app-post-heading h1 {
-  font-size: 1.35rem;
+  font-size: 1.2rem;
   line-height: 1.25;
   margin: 0;
   overflow-wrap: anywhere;
@@ -635,6 +701,17 @@ body.app-body {
   padding: 1.4rem .5rem;
 }
 
+
+.app-sentinel {
+  height: 1px;
+}
+
+.app-load-more {
+  display: flex;
+  justify-content: center;
+  padding: .4rem 0 .8rem;
+}
+
 .app-loading {
   display: grid;
   place-items: center;
@@ -674,6 +751,78 @@ body.app-body {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+
+.app-guest-shell {
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+}
+
+.app-reputation-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: .6rem;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  border-radius: 14px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent 65%),
+    var(--panel);
+}
+
+.app-reputation-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: .78rem;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+
+.app-reputation-value {
+  margin: .1rem 0 0;
+  font-size: 1.6rem;
+  font-weight: 650;
+  line-height: 1.15;
+}
+
+.app-reputation-value span {
+  margin-left: .35rem;
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+
+.app-reputation-position {
+  color: var(--muted);
+  font-size: .82rem;
+}
+
+.app-stats-guest {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.app-guest-sent {
+  margin-top: -.3rem;
+}
+
+.app-guest-post {
+  display: grid;
+  gap: .15rem;
+  padding: .6rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.app-guest-post:first-of-type {
+  border-top: 0;
+}
+
+.app-guest-post strong {
+  font-size: .92rem;
+  overflow-wrap: anywhere;
+}
+
 .app-login,
 .app-boot {
   max-width: 26rem;
@@ -685,7 +834,7 @@ body.app-body {
 
 .app-login h1,
 .app-boot h1 {
-  font-size: 1.5rem;
+  font-size: 1.35rem;
   display: flex;
   align-items: center;
   gap: .5rem;

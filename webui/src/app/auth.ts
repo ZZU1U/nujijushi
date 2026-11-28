@@ -6,12 +6,15 @@ export interface AppUser {
   label: string
 }
 
+export type AppRole = 'admin' | 'guest'
+
 export interface AppSession {
   token: string
   csrf: string
   mediaTicket: string
   expiresAt: number
   user?: AppUser
+  role: AppRole
   source: 'telegram' | 'cookie'
 }
 
@@ -20,6 +23,7 @@ interface SessionResponse {
   csrf: string
   media_ticket: string
   expires_in: number
+  role: string
   user: AppUser
 }
 
@@ -51,7 +55,8 @@ export function readStoredSession(): AppSession | null {
       clearSession()
       return null
     }
-    return session
+    // Sessions created before the guest role existed are admin sessions.
+    return { ...session, role: session.role === 'guest' ? 'guest' : 'admin' }
   } catch {
     clearSession()
     return null
@@ -92,6 +97,7 @@ export async function exchangeTelegram(initData: string): Promise<AppSession> {
     mediaTicket: session.media_ticket,
     expiresAt: Date.now() + session.expires_in * 1000,
     user: session.user,
+    role: session.role === 'guest' ? 'guest' : 'admin',
     source: 'telegram',
   }
   storeSession(stored)
@@ -107,6 +113,7 @@ export async function cookieSession(): Promise<AppSession> {
     csrf,
     mediaTicket: '',
     expiresAt: Number.MAX_SAFE_INTEGER,
+    role: 'admin',
     source: 'cookie',
   }
 }

@@ -779,6 +779,88 @@ pub fn count_submitted(conn: &Connection, tg_id: i64) -> Result<i64> {
         |row| row.get(0),
     )?)
 }
+/// One submission on the guest dashboard. This projection intentionally carries
+/// no blob hash: guests are not allowed to read archive media.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmittedPost {
+    pub id: i64,
+    pub source: String,
+    pub source_id: String,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub state: PostState,
+    pub rating: Rating,
+    pub imported_at: DateTime<Utc>,
+    pub url: Option<String>,
+    pub media_count: i64,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SubmittedSummary {
+    pub total: i64,
+    pub approved: i64,
+    pub pending: i64,
+    pub rejected: i64,
+}
+
+/// Newest submissions by one Telegram user, with an exclusive post-id cursor.
+pub fn submitted(
+    conn: &Connection,
+    tg_id: i64,
+    limit: i64,
+    before: Option<i64>,
+) -> Result<Vec<SubmittedPost>> {
+    let sql = format!(
+        "SELECT p.id, p.source, p.source_id, p.title, p.state, p.rating, p.imported_at, p.url,
+                {author} AS author_name,
+                (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) AS media_count
+           FROM posts p LEFT JOIN authors a ON a.id = p.author_id
+          WHERE p.submitted_by = ?1 AND (?2 IS NULL OR p.id < ?2)
+          ORDER BY p.id DESC LIMIT ?3",
+        author = crate::model::author_label_sql("a"),
+    );
+    let limit = limit.clamp(1, 50);
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![tg_id, before, limit], |row| {
+        Ok(SubmittedPost {
+            id: row.get("id")?,
+            source: row.get("source")?,
+            source_id: row.get("source_id")?,
+            title: row.get("title")?,
+            author: row.get("author_name")?,
+            state: PostState::parse(&row.get::<_, String>("state")?),
+            rating: Rating::parse(&row.get::<_, String>("rating")?),
+            imported_at: get_ts_required(row, "imported_at")?,
+            url: row.get("url")?,
+            media_count: row.get("media_count")?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+pub fn submitted_summary(conn: &Connection, tg_id: i64) -> Result<SubmittedSummary> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*),
+                COALESCE(SUM(CASE WHEN state = 'approved' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN state = 'new' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN state = 'rejected' THEN 1 ELSE 0 END), 0)
+           FROM posts WHERE submitted_by = ?1",
+        [tg_id],
+        |row| {
+            Ok(SubmittedSummary {
+                total: row.get(0)?,
+                approved: row.get(1)?,
+                pending: row.get(2)?,
+                rejected: row.get(3)?,
+            })
+        },
+    )?)
+}
+
 /// `(raw_json, submitted_by)` for one post — what `show --raw` reports.
 pub fn diagnostics(conn: &Connection, id: i64) -> Result<(Option<String>, Option<i64>)> {
     Ok(conn.query_row(

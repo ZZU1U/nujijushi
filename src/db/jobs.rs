@@ -142,13 +142,33 @@ pub(crate) fn enqueue_cleanup(conn: &mut Connection, payload: &str) -> Result<Op
 }
 
 pub fn list(conn: &Connection, limit: i64) -> Result<Vec<Job>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM jobs ORDER BY id DESC LIMIT ?1"
-    ))?;
-    let rows = stmt.query_map([limit], from_row)?;
+    list_before(conn, limit, None)
+}
+
+/// Newest jobs with an exclusive id cursor. New arrivals at the top therefore
+/// cannot duplicate or skip an older page while the user scrolls.
+pub fn list_before(conn: &Connection, limit: i64, before: Option<i64>) -> Result<Vec<Job>> {
+    let limit = limit.clamp(1, 100);
     let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
+    match before {
+        Some(before) => {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM jobs WHERE id < ?1 ORDER BY id DESC LIMIT ?2"
+            ))?;
+            let rows = stmt.query_map(params![before, limit], from_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        None => {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM jobs ORDER BY id DESC LIMIT ?1"
+            ))?;
+            let rows = stmt.query_map([limit], from_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
     }
     Ok(out)
 }

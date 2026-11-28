@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, expired, friendly, type ChannelsPage, type DashboardPage, type Job, type JobsPage, type PostDetailPage } from '../api'
+import { api, expired, friendly, type ChannelsPage, type DashboardPage, type Job, type PostDetailPage } from '../api'
 import { Actions, type PageActions } from '../context'
 import { Resource } from '../resource'
 import { setBackButton } from './telegram'
@@ -166,11 +166,7 @@ function Screen({ route }: { route: Route }) {
   }
   if (route.name === 'queue') return <QueueScreen id={route.id} />
   if (route.name === 'import') return <ImportScreen />
-  if (route.name === 'jobs') {
-    return <Resource<JobsPage> path="/jobs" initialJobs={(data) => data.jobs}>
-      {(data) => <Jobs data={data} />}
-    </Resource>
-  }
+  if (route.name === 'jobs') return <Jobs />
   return <div className="app-stack">
     <Empty>That page does not exist.</Empty>
     <AppLink className="button" to="/">Back to the dashboard</AppLink>

@@ -6,7 +6,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use std::sync::Arc;
 
-use super::{WebState, app_auth};
+use super::WebState;
+use super::app_auth::{self, AppRole, AppSession};
 
 pub const COOKIE: &str = "nujijushi_session";
 
@@ -77,26 +78,40 @@ pub fn check(req: &Request, ws: &WebState) -> bool {
         .unwrap_or(false)
 }
 
-fn check_bearer(req: &Request, ws: &WebState) -> bool {
-    let mut values = req.headers().get_all(header::AUTHORIZATION).iter();
-    let Some((scheme, token)) = values
+fn bearer_token(headers: &header::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let token = values
         .next()
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split_once(' '))
-    else {
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
+        .map(|(_, token)| token);
+    if values.next().is_some() {
+        return None;
+    }
+    token
+}
+
+/// A sealed Mini App session from the Authorization header, whatever its role.
+pub(super) fn session_from_headers(
+    headers: &header::HeaderMap,
+    ws: &WebState,
+) -> Option<AppSession> {
+    let token = bearer_token(headers)?;
+    app_auth::verify_session(&ws.app_session_key, token, chrono::Utc::now().timestamp())
+}
+
+fn check_bearer(req: &Request, ws: &WebState) -> bool {
+    let Some(token) = bearer_token(req.headers()) else {
         return false;
     };
-    values.next().is_none()
-        && scheme.eq_ignore_ascii_case("bearer")
-        && !token.is_empty()
-        && (ws
-            .app
-            .cfg
-            .ui_token
-            .as_deref()
-            .is_some_and(|expected| constant_time_eq(token, expected.trim()))
-            || app_auth::verify_session(&ws.app_session_key, token, chrono::Utc::now().timestamp())
-                .is_some())
+    ws.app
+        .cfg
+        .ui_token
+        .as_deref()
+        .is_some_and(|expected| constant_time_eq(token, expected.trim()))
+        || session_from_headers(req.headers(), ws)
+            .is_some_and(|session| session.role == AppRole::Admin)
 }
 
 /// A media ticket in `?t=` authenticates `<img>` and `<video>` URLs, which
@@ -134,6 +149,13 @@ pub async fn require_session(
     if media_ticket(&req).is_some_and(|ticket| {
         app_auth::verify_media_ticket(&ws.app_media_key, &ticket, chrono::Utc::now().timestamp())
     }) {
+        return next.run(req).await;
+    }
+    // A guest token is only good for the guest dashboard. Admin routes below
+    // keep checking for an admin token (or the UI token/cookie).
+    if (path == "/api/v1/app/me" || path.starts_with("/api/v1/app/me/"))
+        && session_from_headers(req.headers(), &ws).is_some()
+    {
         return next.run(req).await;
     }
     let api = path.starts_with("/api/v1/") || path == "/api/status";
