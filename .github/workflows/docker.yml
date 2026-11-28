@@ -4,15 +4,32 @@ on:
   push:
     branches: [main]
     tags: ["v[0-9]*.[0-9]*.[0-9]*"]
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "compose.yaml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "build.rs"
+      - "src/**"
+      - "crates/**"
+      - "migrations/**"
+      - "templates/**"
+      - "webui/**"
+      - ".github/workflows/docker.yml"
   workflow_dispatch:
 
 concurrency:
   group: docker-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded pull request builds are worthless, but a main or tag image is
+  # worth finishing: it takes about an hour.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    name: image
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -54,13 +71,18 @@ jobs:
           curl --fail --silent --show-error --retry 10 --retry-connrefused --max-time 5 \
             http://127.0.0.1:8788/login -o "$RUNNER_TEMP/nujijushi-login.html"
           grep -Fq '/admin-assets/' "$RUNNER_TEMP/nujijushi-login.html"
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --max-time 5 \
+            http://127.0.0.1:8788/app -o "$RUNNER_TEMP/nujijushi-app.html"
+          grep -Fq 'class="app-body"' "$RUNNER_TEMP/nujijushi-app.html"
       - name: Sign in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Choose image tags and labels
+        if: github.event_name != 'pull_request'
         id: meta
         uses: docker/metadata-action@v6
         with:
@@ -69,6 +91,7 @@ jobs:
             type=ref,event=branch
             type=semver,pattern=v{{version}}
       - name: Publish the multi-platform image
+        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v7
         with:
           context: .
