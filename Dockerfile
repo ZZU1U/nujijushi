@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim AS web
 WORKDIR /app/webui
 COPY webui/package.json webui/package-lock.json ./
 RUN npm ci
-COPY webui/index.html webui/tsconfig.json webui/vite.config.ts ./
+COPY webui/index.html webui/app.html webui/tsconfig.json webui/vite.config.ts ./
 COPY webui/src ./src
 RUN npm run build
 
