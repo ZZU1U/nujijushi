@@ -64,18 +64,23 @@ secure_cookies = true   # the proxy terminates TLS
 
 ## Mobile web app and Telegram Mini App
 
-The bundled frontend also has a phone-first admin screen at `/app`. It uses the
-same archive API as the desktop admin, so imports, review, queues and publishing
-all keep working the same way.
+The bundled frontend also has a phone-first app at `/app`. Admins get the same
+archive tools as the desktop UI, so imports, review, queues and publishing keep
+working the same way. Guests who submit through the bot get their own
+submissions, rating and rank instead.
 
 * Open `https://your-host/app` (or `https://your-host/archive/app` with
   `[web] base_path`) in a browser and sign in with the UI token.
 * To use it inside Telegram, serve it over HTTPS and set the app URL as the
   bot's menu button in @BotFather (Bot Settings → Menu Button). No extra
   configuration is needed.
-* In Telegram the app validates `initData` with `[telegram] bot_token` and only
-  admits admins from `[access] admins` or the database. Other users see their
-  Telegram ID so you can add it.
+* In Telegram the app validates `initData` with `[telegram] bot_token`. Admins
+  from `[access] admins` or the database get the admin app. Listed guests and
+  public-access users get a private page with their own submissions, rating and
+  anonymous rank; other users see their Telegram ID so you can add it.
+* The guest rating page needs `[bot] guest_reputation = true` to show points.
+  Without it, guests still see their submissions and review states. Rank is an
+  aggregate only: the API never returns another user's name or balance.
 * The mobile app uses a short-lived bearer session and media ticket instead of
   cookies, so it also works in Telegram Web iframes. Publishing still goes
   through the same queue, lease and job worker.

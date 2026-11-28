@@ -70,13 +70,19 @@ cookies:
 1. The Telegram SDK exposes `initData` for the current launch.
 2. The app posts it to `/api/v1/app/session`.
 3. nujijushi verifies the HMAC with `[telegram] bot_token`, rejects data older
-   than 24 hours, resolves the user through the normal access rules, and admits
-   admins only.
-4. The response contains a 12-hour bearer token, the CSRF value, and a 12-hour
-   media ticket. The app sends the bearer on `/api/v1/*` calls and appends
-   `?t=…` to `/thumb` and `/media` URLs.
-5. Guests and banned users receive the Telegram ID they should ask the owner to
-   add.
+   than 24 hours, and resolves the user through the normal access rules.
+4. Admins receive a 12-hour admin token, the CSRF value, and a 12-hour media
+   ticket. Guests receive a token scoped to `/api/v1/app/me` only, with no media
+   ticket. Banned/unknown users receive the Telegram ID they should ask the
+   owner to add.
+5. The admin app sends the bearer on `/api/v1/*` calls and appends `?t=…` to
+   `/thumb` and `/media` URLs.
+6. A guest token opens a private dashboard: the user's own submissions, review
+   states, reputation balance, and aggregate rank. The endpoint never returns
+   another user's name or balance; the rank query only counts how many ranked
+   contributors are ahead. Guest media is not served.
+7. Rating values require `[bot] guest_reputation = true`. With scoring off,
+   guests can still see their submissions and states but not points or rank.
 
 To launch it from Telegram, serve the web UI over HTTPS (Telegram requires it)
 and set the app URL in @BotFather: Bot Settings → Menu Button → Configure menu
