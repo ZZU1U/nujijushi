@@ -1,6 +1,6 @@
-# Deploy with Docker
+# Docker
 
-Install Docker Engine and the Compose plugin on your Linux server. Run these commands from a directory containing [compose.yaml](../compose.yaml). The image includes the admin UI, gallery-dl, and FFmpeg. For a private package, sign in to GitHub Container Registry before pulling. [Image tags and registry access](#choose-an-image)
+Install Docker Engine and the Compose plugin on your Linux server. Run these commands from a directory containing [`compose.yaml`](https://github.com/ZZU1U/nujijushi/blob/main/compose.yaml). The image includes the admin UI, gallery-dl, and FFmpeg. For a private package, sign in to GitHub Container Registry before pulling. [Image tags and registry access](#choose-an-image)
 
 ```sh
 sudo install -d -m 0700 -o 10001 -g 10001 data
@@ -10,15 +10,15 @@ docker compose run --rm nujijushi doctor --offline
 docker compose up -d
 ```
 
-Save the UI token printed by `init`. Edit `data/config.toml` with `sudoedit` to set `[telegram] bot_token` when you’re ready to connect Telegram and `[access] admins` if you want to use bot commands. Put site cookies in `data/cookies/`. After changing the configuration, run `docker compose restart nujijushi`.
+Save the UI token printed by `init`. Edit `data/config.toml` with `sudoedit` to set `[telegram] bot_token` when you're ready to connect Telegram and `[access] admins` if you want to use bot commands. Put site cookies in `data/cookies/`. After changing the configuration, run `docker compose restart nujijushi`.
 
-The admin UI is published on the server’s loopback interface. From another machine, forward the port over SSH and open `http://127.0.0.1:8788` in your browser.
+The admin UI is published on the server's loopback interface. From another machine, forward the port over SSH and open `http://127.0.0.1:8788` in your browser.
 
 ```sh
 ssh -L 8788:127.0.0.1:8788 user@server
 ```
 
-For Telegram webhooks, use a host reverse proxy. [Webhook proxy setup](operations.md#polling-or-webhook)
+For Telegram webhooks, use a host reverse proxy. [Webhook proxy setup](webhook.md)
 
 The default command runs the Telegram scheduler and the admin UI. To run the UI and background jobs on their own, set `command: ["serve"]` under `nujijushi` in `compose.yaml`. Use `docker compose logs -f nujijushi` to check startup.
 
@@ -47,7 +47,7 @@ docker compose stop
 docker compose up -d
 ```
 
-On a replacement server, use a fresh `data/` directory and restore the backup before starting the service. An existing native install can be moved the same way by copying its whole data directory into `data/` while it’s stopped. Keep one running instance per archive and update any host-specific paths in `data/config.toml` to their container equivalents.
+On a replacement server, use a fresh `data/` directory and restore the backup before starting the service. An existing native install can be moved the same way by copying its whole data directory into `data/` while it's stopped. Keep one running instance per archive and update any host-specific paths in `data/config.toml` to their container equivalents.
 
 ```sh
 sudo install -d -m 0700 -o 10001 -g 10001 data

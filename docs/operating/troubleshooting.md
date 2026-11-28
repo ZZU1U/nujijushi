@@ -1,0 +1,21 @@
+# Troubleshooting
+
+| symptom | cause / fix |
+|---|---|
+| `nujijushi doctor` reports a missing tool | install `gallery-dl`, `ffmpeg`, or `curl` on the `PATH` the service uses; `--offline` skips the network checks |
+| `gallery-dl produced no media` | wrong URL form, `Cloudflare challenge`, or login required → add `cookies/<site>.txt` and retry |
+| `Skipping post … 403 Forbidden` (`api.fanbox.cc`) | FANBOX blocks gallery-dl's HTTP client when a session is attached (use `fanbox_backend = "native"`), and its API pins a session to the IP that created it: create the session through the import host's exit (an SSH SOCKS tunnel or a sticky proxy). [FANBOX](../importing/fanbox.md) |
+| `[danbooru][error] ChallengeError` | Cloudflare challenged the request. Try a fresh cookie export for the site |
+| `not enough rights to send photos` | bot is not an admin with "post messages" in that channel |
+| `chat not found` | wrong id; use the numeric `-100…` id for private channels |
+| `curl: tlsv1 unrecognized name` when testing your own domain | a local proxy (Clash/sing-box TUN, fake-IP) is intercepting it: the handshake never reaches your server. Test from the VPS, or add `DOMAIN-SUFFIX,<your-domain>,DIRECT` + a `fake-ip-filter` entry and reload the profile |
+| an older X import shows the wrong artist name or handle | re-import the URL with `nujijushi import <url>` to refresh the stored author fields. The importer handles both gallery-dl user metadata formats and can recover the handle from the post URL |
+| bot refuses `/publish` | publishing from Telegram is admin-only *and* opt-in: your effective role must be admin and `[access] allow_publish` must be `true`. `/whoami` shows the id and the role the bot actually uses; `nujijushi doctor` prints the effective switches and the config file it read |
+| a user listing shows `admin` and `db: guest` | `[access] admins` sets the effective role to admin even when the database row says guest. Config edits take effect on restart. `/grant <id> admin` takes effect immediately. [Telegram bot](bot.md) |
+| a post the platform flagged sensitive is stored as `sfw` | re-import to refresh the source rating, including nested and per-media sensitivity flags. To set a manual override, run `nujijushi nsfw <id> yes` or use the NSFW action in the web grid |
+| `webhook registered` but the bot never answers | registration only stores the URL — Telegram only fails *later*, when it POSTs. `nujijushi doctor` prints a `webhook delivery` line with Telegram's last error (e.g. `Wrong response from the webhook: 502 Bad Gateway`); no error but still silence means nothing reaches nginx. Also: commands only work in a **private chat** with the bot, channel posts are ignored by design. [Webhooks](webhook.md) |
+| webhook cannot work at all | the host must accept inbound HTTPS from Telegram. If you are behind CGNAT, cannot port-forward, or your ISP blocks 80/88/443/8443, use `[bot] mode = "polling"` (the default): outbound only, works anywhere, and the next `nujijushi run` deletes the stale webhook |
+| a full queue never drains | the dashboard banner says whether the scheduler is alive. `serve` does not schedule — run `nujijushi run`. If it *is* running, the channel's own state (paused, outside active hours, daily cap, `next_due_at`) is on the dashboard and in `nujijushi channel ls` |
+| channel paused itself | 3 consecutive send failures — fix the cause, then `nujijushi channel resume` |
+| unconfirmed send after a crash | check the channel, then resolve it in the dashboard. [Scheduling](../using/scheduling.md) |
+| import jobs never start | the worker runs inside `nujijushi run`/`serve`; check **jobs** in the UI and the process log |

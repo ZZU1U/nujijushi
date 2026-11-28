@@ -1,0 +1,11 @@
+# Scheduling
+
+Set the interval, time zone, active hours, daily cap, jitter, and artist cooldown per channel. Active hours can span midnight. The scheduler picks pinned posts first and uses priority, recent tags, and artist history to choose among the rest.
+
+Use `nujijushi preview <alias>` or the channel's **preview** page to see what the scheduler is likely to send. Queue or policy changes can affect the result. `nujijushi run` starts the scheduler. `nujijushi serve` starts the admin UI and its background jobs.
+
+Three consecutive failed publishing attempts pause a channel. A partial delivery is marked unconfirmed immediately. On `nujijushi run` startup, a send left in progress for more than 10 minutes is also marked unconfirmed. Check Telegram, then use **Confirm delivered** or **Requeue entire post** on the dashboard or channel queue. Confirming delivery accepts an optional Telegram message ID. Requeueing sends the entire post on the next attempt.
+
+`push --dry-run` renders the selected payload without sending it. It can still mark policy-vetoed queue items as skipped. Use `preview` to inspect the queue without changing it.
+
+See the [publishing flow](https://github.com/ZZU1U/nujijushi/blob/main/codebase.md#flow-2--publishing-the-important-one) for selection, leases, and retries.

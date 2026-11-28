@@ -1,0 +1,47 @@
+# Configuration
+
+`nujijushi init` creates `config.toml` in `~/.nujijushi`. Set `NUJIJUSHI_HOME` to use a different directory. `init` writes the file with mode `0600`. The [example config](https://github.com/ZZU1U/nujijushi/blob/main/config.example.toml) lists the core settings with their defaults.
+
+You can override the data directory, Telegram and web settings, gallery-dl path, and proxy settings with environment variables. See [`.env.example`](https://github.com/ZZU1U/nujijushi/blob/main/.env.example) for the full list of overrides.
+
+## Data layout
+
+```
+$NUJIJUSHI_HOME/
+├── config.toml           # 0600
+├── nujijushi.sqlite3     # archive metadata and operational state (SQLite WAL)
+├── blobs/aa/<hash>.ext   # content-addressed originals and derivatives
+├── thumbs/aa/<hash>.webp
+├── cookies/             # site cookies in Netscape format
+├── staging/             # transient imports and worker lock files
+└── export/              # backups
+```
+
+Everything an instance needs lives in this directory, so a full backup is a copy of it while the service is stopped. `nujijushi export` takes a consistent snapshot without stopping it.
+
+## Serve under a URL prefix
+
+Set `base_path = "/archive"` under your existing `[web]` section, or set `NUJIJUSHI_WEB_BASE_PATH=/archive`, then restart nujijushi. Use an empty value in the file or `/` to serve at the root. Nested prefixes such as `/tools/archive` work too. Configure the reverse proxy to forward paths and query strings with the prefix intact. For nginx, use `proxy_pass` with a bare upstream address.
+
+```nginx
+location = /archive {
+    proxy_pass http://127.0.0.1:8788;
+}
+location /archive/ {
+    proxy_pass http://127.0.0.1:8788;
+}
+```
+
+Open `https://example.com/archive/`. API requests use `/archive/api/v1/…`, metrics are at `/archive/metrics`, and the local Telegram webhook is at `/archive/tg/webhook`. With `[bot] webhook_url = "https://example.com"`, nujijushi registers `https://example.com/archive/tg/webhook`. You can also provide a public base URL with a path or the full public webhook URL. Paths carried inside admin JSON and form data, such as an action's `location` and a login form's `next`, are relative to the application root.
+
+If the proxy terminates TLS, set `secure_cookies = true` under `[web]`. The [webhook guide](../operating/webhook.md) has complete Caddy and nginx examples.
+
+## Settings that are not in one place
+
+Most keys are documented in the example config. A few appear where they belong:
+
+- cookies and native backends: [Importing](../importing/cookies.md)
+- `[proxy]`: [Outbound proxy](../operating/proxy.md)
+- `[storage]`: [Storage mirrors](../operating/storage.md)
+- `[bot]`, `[access]`, and roles: [Telegram bot](../operating/bot.md)
+- `[import] max_concurrent`, `auto_fit_telegram`, and public Telegram fallback: [Admin UI](../using/admin-ui.md) and [Telegram limits](../using/telegram-limits.md)

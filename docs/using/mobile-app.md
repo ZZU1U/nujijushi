@@ -1,0 +1,32 @@
+# Mobile app and Telegram Mini App
+
+The bundled frontend has a second, phone-first admin entry at `/app`. With a base path it lives at `/archive/app`. The desktop admin at `/` is unchanged. Admins get the same archive tools as the desktop UI, so imports, review, queues and publishing keep working the same way. Guests who submit through the bot get their own submissions, rating and rank instead.
+
+## Open it
+
+* In a browser, open `https://your-host/app` (or `https://your-host/archive/app` with `[web] base_path`) and sign in with the UI token.
+* In Telegram, serve the web UI over HTTPS (Telegram requires it) and set the app URL as the bot's menu button in @BotFather: Bot Settings → Menu Button → Configure menu button, for example `https://example.com/archive/app`. No extra configuration is needed.
+
+## How it authenticates
+
+Telegram opens the app in its own WebView or an iframe on Telegram Web, where third-party cookies are not reliable. The app therefore authenticates without cookies:
+
+1. The Telegram SDK exposes `initData` for the current launch.
+2. The app posts it to `/api/v1/app/session`.
+3. nujijushi verifies the HMAC with `[telegram] bot_token`, rejects data older than 24 hours, and resolves the user through the normal access rules.
+4. Admins receive a 12-hour admin token, the CSRF value, and a 12-hour media ticket. Guests receive a token scoped to `/api/v1/app/me` only, with no media ticket. Banned/unknown users receive the Telegram ID they should ask the owner to add.
+5. The admin app sends the bearer on `/api/v1/*` calls and appends `?t=…` to `/thumb` and `/media` URLs.
+6. A guest token opens a private dashboard: the user's own submissions, review states, reputation balance, and aggregate rank. The endpoint never returns another user's name or balance; the rank query only counts how many ranked contributors are ahead. Guest media is not served.
+7. Rating values require `[bot] guest_reputation = true`. With scoring off, guests can still see their submissions and states but not points or rank.
+
+The mobile app uses a short-lived bearer session and media ticket instead of cookies, so it also works in Telegram Web iframes. Publishing still goes through the same queue, lease and job worker.
+
+## Access
+
+Admins from `[access] admins` or the database get the admin app. Listed guests and public-access users get a private page with their own submissions, rating and anonymous rank; other users see their Telegram ID so you can add it.
+
+## Notes
+
+Reopening the app generates fresh `initData`; rotating the UI token invalidates outstanding app sessions and tickets. Sessions and tickets are stateless and last up to 12 hours, so removing an admin takes effect for new sign-ins immediately but an already-issued session can remain valid until it expires.
+
+The app document allows `https://telegram.org` for the SDK and Telegram iframes in `frame-ancestors`; the admin document keeps `frame-ancestors 'none'` and `X-Frame-Options: DENY`. If a reverse proxy adds its own CSP, preserve the Telegram allowances for `/app`.

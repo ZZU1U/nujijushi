@@ -1,0 +1,74 @@
+# Admin UI
+
+`nujijushi run` (or `nujijushi serve`) serves it on `127.0.0.1:8788`. Auth is a single token (`[web] token`) exchanged for an HttpOnly cookie; forms carry a CSRF token. Binding to a non-loopback address is possible but logs a warning.
+
+Before upgrading an existing archive, stop older nujijushi workers and take a full backup with `nujijushi export --with-media --out <backup-directory>`. The new binary applies pending SQLite migrations when it opens the archive.
+
+The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). Scripted access is documented under [Admin API](admin-api.md).
+
+## Pages
+
+Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs) · posts grid with filters + bulk approve/reject/NSFW/queue/delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create · channel editor with live next-slot preview · ordered queue with pin/skip/requeue/remove · next-slots preview · import box with job progress · **jobs** (every action, live) · **users** (roles, quotas, ban/promote).
+
+When you add a channel or change its Telegram destination in the UI, it verifies that the destination is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
+
+## Posts grid
+
+On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first. Open **Tags** to browse popular tags and see the active filter. Use **Settings → Default queue channel** to preselect a destination for web queue actions.
+
+Click a post card to select it, or click its post number to open it. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
+
+The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive.
+
+## Editing a post
+
+The **Post details** panel autosaves edits. Clear the title or description to remove its text. Edits survive re-imports, and future captions use the saved text wherever the channel template includes it. In the header next to **Delete post**, use **State** to approve, reject, or archive a post. **New** is reserved for incoming posts. Guest approvals and rejections use explicit actions in the same menu.
+
+Use **Add a tag** to pick a matching archive tag or enter a new one. Remove tags with the × on each chip or use **Remove all tags** to clear the list. Hover over a chip to see whether it came from the source, a manual edit, or both. Removing a source tag keeps it hidden after re-import. Restore it under **Removed source tags** if the most recent import still supplied it. **Discard all suggestions** clears the remaining suggestions from the current review.
+
+Compressing an image and fitting it to Telegram is covered under [Telegram limits](telegram-limits.md#compressing-after-import).
+
+## Artwork order and merges
+
+Drag artwork tiles to reorder them, or choose **Move earlier** and **Move later** from a tile's corner menu. The saved order applies to future Telegram sends, mirrors, and share exports. Use the same menu to hide or restore an item in outgoing copies. Hidden artwork appears dimmed and grayscale. **Posted on Telegram** links to the latest confirmed delivery in each channel.
+
+Use **Include in merge** in the corner menu to select still images of the same height, then choose **Merge side by side** above the gallery. **Undo merge** restores the source panels. Re-imports preserve the order and visibility of matching images and retain a merge when every source panel is still present.
+
+## Caption presets
+
+Channel caption presets include **Default**, **Compact**, and **Detailed**. Compact shows title, credit, tags, and source attribution in fewer lines. Detailed includes an available description and artist handle. Both use the channel's tag and attribution settings. Templates and variables are covered under [Captions](captions.md).
+
+## Sharing
+
+Use `nujijushi export --share --out <new-directory>` to copy outgoing images and their `post.json` files. The regular backup retains all original images and the visibility settings.
+
+## Publishing on demand
+
+**Publishing on demand** is available from the dashboard and the queue.
+
+* dashboard → **publish next** per channel — sends the next queued post,
+* a channel's queue page → **publish** per item — sends exactly that post.
+
+Both ask for confirmation and bypass the schedule, active hours, and daily cap. The channel's NSFW rules, media grouping, and lease protections still apply. A successful manual send advances the channel's next slot. The CLI equivalent of **publish next** is `nujijushi push --channel <alias> --force`.
+
+The request queues a background job. Open **jobs** to see progress or retry a failed import. Imports default to two concurrent jobs, configurable with `[import] max_concurrent`. See the [web UI flow](https://github.com/ZZU1U/nujijushi/blob/main/codebase.md#flow-3--the-web-ui) for job lifecycle and API details.
+
+## Flush a channel queue
+
+Open a channel's **queue**, choose **Flush queue**, and confirm the Telegram destination. The queue page shows the background job and its progress. From the CLI, run `nujijushi flush --channel <alias>` and wait for the result.
+
+The flush takes the items already queued when it starts and publishes them one after another. Pinned items go first, then higher priority, then oldest first. The flush bypasses the interval, active hours, daily cap, and the channel's paused or disabled schedule. Channel content policy still applies. Held previews and unconfirmed deliveries require their usual review.
+
+The flush stops on a send failure after the usual Telegram retries. The queue retains the remaining posts. A partial delivery stays unconfirmed. Successful sends advance the next scheduled slot as usual, and posts queued after the flush starts wait for a regular slot or another manual action. If a publish is already in progress when the flush tries to start, let it finish and try again.
+
+## Storage cleanup
+
+In **Settings**, use **Preview cleanup** to see the number of eligible posts, unsaved tag suggestions, and estimated disk space. The default is 30 days since the latest confirmed send. Cleanup skips posts with outstanding deliveries, mirrors, gallery edits, or tag suggestion jobs.
+
+**Apply cleanup** keeps the gallery you see, including hidden images, and removes the original files and intermediate versions kept only for undo. Saved tags, send history, and files shared with other posts are retained. Re-import from the source to download the originals and replace the compacted gallery. Plain `gc` can retry failed file removals.
+
+The CLI equivalents are `nujijushi gc --sent --older-than-days 30` to preview and `nujijushi gc --sent --older-than-days 30 --yes` to apply. Set the age to `0` to include recently confirmed sends.
+
+## Duplicate review
+
+Open **Review duplicates** from **Posts** to see exact files shared by distinct posts, including posts from the same source. Exact matches appear as soon as the files are archived. The worker also checks still JPEG, PNG, and WebP images for likely resize or recompression matches across sources. It processes the oldest pending images first. The inbox shows pending and failed visual checks. Failed checks retry automatically, and **Retry failed checks** makes them eligible immediately. **Dismiss pair** hides a suggestion even after a re-import.

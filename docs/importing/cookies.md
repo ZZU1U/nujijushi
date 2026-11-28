@@ -1,0 +1,33 @@
+# Sources and cookies
+
+nujijushi imports artwork URLs, local folders, and Telegram posts. Gallery sites go through `gallery-dl` by default. Pixiv, X, FANBOX, and RedNote also have native importers that run inside nujijushi. Most public posts import without any cookie file.
+
+## Cookie files
+
+Export cookies for the site in Netscape format (e.g. with the "Get cookies.txt" browser extension) into `$NUJIJUSHI_HOME/cookies/`:
+
+```
+cookies/pixiv.txt      cookies/fanbox.txt      cookies/twitter.txt
+cookies/danbooru.txt   cookies/gelbooru.txt    cookies/artstation.txt
+cookies/deviantart.txt cookies/bluesky.txt     cookies/tumblr.txt
+cookies/rednote.txt
+```
+
+For these supported sites, the importer looks up the site filename first and then falls back to a file named after the exact host, such as `cookies/x.com.txt`. For `fanbox.cc` and creator subdomains, export the cookies from your signed-in FANBOX session to `cookies/fanbox.txt`. The export must include `FANBOXSESSID`.
+
+`nujijushi doctor` reports each cookie file's age — refresh anything older than ~30 days. Public content (many sites) imports fine without cookies.
+
+## Per source
+
+| source | route | setup |
+|---|---|---|
+| Pixiv | gallery-dl, optional native backend | [Pixiv](pixiv.md) |
+| FANBOX | gallery-dl for watches, optional native backend for single posts | [FANBOX](fanbox.md) |
+| X | gallery-dl for profiles and guest access, optional native backend for single posts | [X](x.md) |
+| RedNote | native | [RedNote](rednote.md) |
+| Danbooru, Gelbooru, ArtStation, DeviantArt, Bluesky, Tumblr | gallery-dl | the cookie files above |
+| local folders and Telegram posts | built in | [Quick start](../getting-started/quickstart.md) · [Telegram bot](../operating/bot.md) |
+
+## Watching a creator
+
+A watch re-checks an artist page or a newest-first tag search on a schedule and imports new posts. Watches use gallery-dl and the same cookie files as regular imports. See [Watched sources](watches.md).

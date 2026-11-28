@@ -6,7 +6,8 @@
 //! native (`nujijushi_sources::fanbox`); the API call and media downloads go
 //! through the system `curl` binary. That is the one deliberate exception to
 //! "network egress goes through the shared client": `[proxy]` is still passed
-//! with `http::proxy_args`, and the reason is documented in `docs/operations.md`.
+//! with `http::proxy_args`, and the reason is documented in
+//! `docs/importing/fanbox.md`.
 //!
 //! Watches stay on gallery-dl; this module handles individual post URLs.
 
