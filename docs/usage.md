@@ -209,7 +209,8 @@ posts and queue the ones you want to publish.
 
 Use `https://creator.fanbox.cc/` or `https://www.fanbox.cc/@creator` for a FANBOX watch. The watch
 uses `cookies/fanbox.txt` for posts your signed-in account can access, including supporter posts. Set up the
-session before the first check so it can discover those posts.
+session before the first check so it can discover those posts. Watch scans use gallery-dl even when
+`[import] fanbox_backend = "native"`; see [Native FANBOX](operations.md#native-fanbox).
 
 Open **Review duplicates** from **Posts** to see exact files shared by distinct posts, including posts from the same source.
 Exact matches appear as soon as the files are archived. The worker also checks still JPEG, PNG, and WebP images for

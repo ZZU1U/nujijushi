@@ -21,21 +21,27 @@ impl GalleryDlSource {
         Self { cfg }
     }
 
-    /// Cookie file for a URL: `cookies/<site>.txt` in the nujijushi home.
+    /// Cookie file for a URL: `cookies/<site>.txt`, then `cookies/<host>.txt`.
     pub fn cookie_file(&self, url: &str) -> Option<PathBuf> {
-        let host = url::Url::parse(url)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))?;
-        let site = cookie_site(&host)?;
-        let dir = self.cfg.cookies_dir();
-        for candidate in [format!("{site}.txt"), format!("{host}.txt")] {
-            let path = dir.join(candidate);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        None
+        self::cookie_file(&self.cfg, url)
     }
+}
+
+/// Cookie file for a URL: `cookies/<site>.txt` first, then `cookies/<host>.txt`.
+/// Shared by every importer that reads a site session.
+pub fn cookie_file(cfg: &Config, target: &str) -> Option<PathBuf> {
+    let host = url::Url::parse(target)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))?;
+    let site = cookie_site(&host)?;
+    let dir = cfg.cookies_dir();
+    for candidate in [format!("{site}.txt"), format!("{host}.txt")] {
+        let path = dir.join(candidate);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// Map a host onto the cookie file base name users actually export.

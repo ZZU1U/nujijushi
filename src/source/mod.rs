@@ -2,6 +2,7 @@
 
 mod cookies;
 mod fanbox;
+pub(crate) mod fanbox_native;
 pub mod gallerydl;
 pub mod localdir;
 pub mod normalize;
@@ -140,6 +141,9 @@ pub async fn fetch_with(cfg: &Config, target: &str) -> Result<Vec<NormalizedPost
     if let Some(posts) = rednote::fetch(cfg, target).await? {
         return Ok(posts);
     }
+    if let Some(posts) = fanbox_native::fetch(cfg, target).await? {
+        return Ok(posts);
+    }
     for source in registry(cfg) {
         if source.supports(target) {
             tracing::debug!(source = source.kind(), target, "dispatching import");
@@ -171,6 +175,9 @@ pub(crate) async fn fetch_watched(cfg: &Config, url: &str) -> Result<Vec<Normali
     if let Some(posts) = pixiv::fetch(cfg, url).await? {
         return Ok(posts);
     }
+    if let Some(posts) = fanbox_native::fetch(cfg, url).await? {
+        return Ok(posts);
+    }
     gallerydl::GalleryDlSource::new(cfg.clone())
         .fetch_complete(url)
         .await
@@ -191,7 +198,8 @@ pub(crate) fn cleanup_staging(cfg: &Config, posts: &[NormalizedPost]) {
                 .strip_prefix(gallerydl::STAGING_PREFIX)
                 .or_else(|| name.strip_prefix(pixiv::STAGING_PREFIX))
                 .or_else(|| name.strip_prefix(twitter::STAGING_PREFIX))
-                .or_else(|| name.strip_prefix(rednote::STAGING_PREFIX))?;
+                .or_else(|| name.strip_prefix(rednote::STAGING_PREFIX))
+                .or_else(|| name.strip_prefix(fanbox_native::STAGING_PREFIX))?;
             uuid::Uuid::parse_str(id).ok()?;
             Some(root)
         })

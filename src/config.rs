@@ -41,6 +41,7 @@ pub struct Config {
     pub gallery_dl: String,
     pub pixiv_backend: PixivBackend,
     pub twitter_backend: TwitterBackend,
+    pub fanbox_backend: FanboxBackend,
     /// Create a Telegram-safe JPEG derivative when an imported photo exceeds the limits.
     pub auto_fit_telegram: bool,
     #[cfg(test)]
@@ -49,6 +50,9 @@ pub struct Config {
     pub(crate) twitter_test_origin: Option<url::Url>,
     #[cfg(test)]
     pub(crate) rednote_test_origin: Option<url::Url>,
+    /// Override the `curl` binary for native FANBOX tests.
+    #[cfg(test)]
+    pub(crate) fanbox_curl: Option<String>,
     pub ffmpeg: String,
     pub import_timeout_secs: u64,
     pub max_concurrent_imports: usize,
@@ -67,6 +71,14 @@ pub enum PixivBackend {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TwitterBackend {
+    #[default]
+    GalleryDl,
+    Native,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FanboxBackend {
     #[default]
     GalleryDl,
     Native,
@@ -236,6 +248,8 @@ struct ImportSection {
     pixiv_backend: PixivBackend,
     #[serde(default)]
     twitter_backend: TwitterBackend,
+    #[serde(default)]
+    fanbox_backend: FanboxBackend,
     ffmpeg: Option<String>,
     timeout_secs: Option<u64>,
     max_concurrent: Option<usize>,
@@ -434,6 +448,7 @@ impl Config {
                 .unwrap_or_else(|| "gallery-dl".to_string()),
             pixiv_backend: file.import.pixiv_backend,
             twitter_backend: file.import.twitter_backend,
+            fanbox_backend: file.import.fanbox_backend,
             auto_fit_telegram: file.import.auto_fit_telegram.unwrap_or(false),
             #[cfg(test)]
             pixiv_test_origin: None,
@@ -441,6 +456,8 @@ impl Config {
             twitter_test_origin: None,
             #[cfg(test)]
             rednote_test_origin: None,
+            #[cfg(test)]
+            fanbox_curl: None,
             ffmpeg: file.import.ffmpeg.unwrap_or_else(|| "ffmpeg".to_string()),
             import_timeout_secs: file.import.timeout_secs.unwrap_or(1800),
             max_concurrent_imports: file.import.max_concurrent.unwrap_or(2).max(1),
@@ -555,6 +572,8 @@ pixiv_backend = "gallery-dl"  # "native" for Pixiv artwork and creator watches
 # Native Pixiv uses cookies/pixiv.txt with PHPSESSID for signed-in access.
 twitter_backend = "gallery-dl"  # "native" for signed-in individual X posts
 # Native X uses cookies/twitter.txt (or cookies/x.com.txt) with auth_token and ct0.
+fanbox_backend = "gallery-dl"  # "native" for individual FANBOX posts (needs curl)
+# Native FANBOX uses cookies/fanbox.txt with FANBOXSESSID; watches stay on gallery-dl.
 ffmpeg = "ffmpeg"
 timeout_secs = {timeout}
 max_concurrent = 2
@@ -827,6 +846,7 @@ mod tests {
         assert_eq!(cfg.gallery_dl, "gallery-dl");
         assert_eq!(cfg.pixiv_backend, PixivBackend::GalleryDl);
         assert_eq!(cfg.twitter_backend, TwitterBackend::GalleryDl);
+        assert_eq!(cfg.fanbox_backend, FanboxBackend::GalleryDl);
         assert!(cfg.bot_token.is_none());
         assert!(!cfg.proxy_enabled());
         assert!(cfg.bot_enabled);
@@ -903,6 +923,17 @@ mod tests {
         let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
         assert_eq!(cfg.pixiv_backend, PixivBackend::Native);
         std::fs::write(&path, "[import]\npixiv_backend = \"other\"\n").unwrap();
+        assert!(Config::load_from_home(dir.path().to_path_buf()).is_err());
+    }
+
+    #[test]
+    fn fanbox_backend_is_opt_in_and_rejects_unknown_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[import]\nfanbox_backend = \"native\"\n").unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.fanbox_backend, FanboxBackend::Native);
+        std::fs::write(&path, "[import]\nfanbox_backend = \"other\"\n").unwrap();
         assert!(Config::load_from_home(dir.path().to_path_buf()).is_err());
     }
 

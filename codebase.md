@@ -98,7 +98,10 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
    maps typed artwork data into `NormalizedPost`. Ugoira routes to gallery-dl.
    With `[import] twitter_backend = "native"` and an X session file, individual
    X status URLs use the same crate's signed-in post client. X profile watches
-   use gallery-dl.
+   use gallery-dl. With `[import] fanbox_backend = "native"`, individual FANBOX
+   post URLs are parsed in the crate and fetched through the system `curl`:
+   FANBOX's Cloudflare edge rejects the rustls and gallery-dl fingerprints once
+   a `FANBOXSESSID` cookie is attached. FANBOX watch scans stay on gallery-dl.
    Individual RedNote note links use the native RedNote client. It resolves app
    share links and reads the note page, then stages the complete gallery or
    direct video and archives it under the RedNote note ID.

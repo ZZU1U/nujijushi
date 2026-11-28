@@ -21,7 +21,7 @@ RUN NUJIJUSHI_REQUIRE_WEBUI=1 cargo build --release --locked
 FROM debian:bookworm-slim
 ARG GALLERY_DL_VERSION=1.32.21
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates ffmpeg python3-venv tini tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg python3-venv tini tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/gallery-dl \
     && /opt/gallery-dl/bin/pip install --no-cache-dir "gallery-dl==${GALLERY_DL_VERSION}" PySocks==1.7.1 \

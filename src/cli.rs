@@ -982,6 +982,9 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
 
     checks.push(tool_check("gallery-dl", &cfg.gallery_dl, &["--version"]).await);
     checks.push(tool_check("ffmpeg", &cfg.ffmpeg, &["-version"]).await);
+    if cfg.fanbox_backend == crate::config::FanboxBackend::Native {
+        checks.push(tool_check("curl", "curl", &["--version"]).await);
+    }
     checks.push(Check {
         level: Level::Ok,
         label: "auto-fit photos".into(),
@@ -1020,6 +1023,23 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
     };
     checks.push(Check {
         label: "X backend".into(),
+        level,
+        detail,
+    });
+    let (level, detail) = match cfg.fanbox_backend {
+        crate::config::FanboxBackend::GalleryDl => (Level::Ok, "gallery-dl".into()),
+        crate::config::FanboxBackend::Native => crate::source::fanbox_native::session(&cfg)
+            .map(|session| match session {
+                Some(_) => (Level::Ok, "native with cookies/fanbox.txt".into()),
+                None => (
+                    Level::Ok,
+                    "native, public posts only (no cookies/fanbox.txt)".into(),
+                ),
+            })
+            .unwrap_or_else(|error| (Level::Warn, error.to_string())),
+    };
+    checks.push(Check {
+        label: "Fanbox backend".into(),
         level,
         detail,
     });

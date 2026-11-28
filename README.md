@@ -46,6 +46,14 @@ twitter_backend = "native"
 
 Export your signed-in x.com cookies in Netscape format to `cookies/twitter.txt`, including `auth_token` and `ct0`. Guest imports and profile watches use gallery-dl. [X import setup](docs/operations.md#native-x)
 
+To import individual FANBOX posts without gallery-dl, set this under the same section:
+
+```toml
+fanbox_backend = "native"
+```
+
+Native FANBOX needs `curl` on `PATH` and reads `cookies/fanbox.txt` (`FANBOXSESSID`) for supporter posts. FANBOX blocks gallery-dl's HTTP client when a session cookie is attached. Creator watches keep using gallery-dl. [FANBOX import setup](docs/operations.md#native-fanbox)
+
 Individual RedNote and Xiaohongshu note links, including app share links, import natively. Use `cookies/rednote.txt` for notes that require a signed-in account. [RedNote import setup](docs/operations.md#rednote)
 
 A Rust-only source build works with `cargo install --path . --locked`.
