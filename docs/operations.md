@@ -58,6 +58,39 @@ without a Git checkout can set `NUJIJUSHI_BUILD_REVISION` and
 `NUJIJUSHI_BUILD_DIRTY` at compile time. The response is marked `no-store` so
 each check identifies the currently running binary.
 
+### Mobile app and Telegram Mini App
+
+The bundled frontend has a second, phone-first admin entry at `/app`. With a
+base path it lives at `/archive/app`. The desktop admin at `/` is unchanged.
+
+Telegram opens the app in its own WebView or an iframe on Telegram Web, where
+third-party cookies are not reliable. The app therefore authenticates without
+cookies:
+
+1. The Telegram SDK exposes `initData` for the current launch.
+2. The app posts it to `/api/v1/app/session`.
+3. nujijushi verifies the HMAC with `[telegram] bot_token`, rejects data older
+   than 24 hours, resolves the user through the normal access rules, and admits
+   admins only.
+4. The response contains a 12-hour bearer token, the CSRF value, and a 12-hour
+   media ticket. The app sends the bearer on `/api/v1/*` calls and appends
+   `?t=…` to `/thumb` and `/media` URLs.
+5. Guests and banned users receive the Telegram ID they should ask the owner to
+   add.
+
+To launch it from Telegram, serve the web UI over HTTPS (Telegram requires it)
+and set the app URL in @BotFather: Bot Settings → Menu Button → Configure menu
+button, for example `https://example.com/archive/app`. Reopening the app
+generates fresh `initData`; rotating the UI token invalidates outstanding app
+sessions and tickets. Sessions and tickets are stateless and last up to 12
+hours, so removing an admin takes effect for new sign-ins immediately but an
+already-issued session can remain valid until it expires.
+
+The app document allows `https://telegram.org` for the SDK and Telegram iframes
+in `frame-ancestors`; the admin document keeps `frame-ancestors 'none'` and
+`X-Frame-Options: DENY`. If a reverse proxy adds its own CSP, preserve the
+Telegram allowances for `/app`.
+
 ### Admin API access
 
 The WebUI token from `[web] token` or `NUJIJUSHI_UI_TOKEN` can also authenticate

@@ -210,6 +210,17 @@ to require that bundle at build time. A Rust-only build still starts the HTTP se
 and job worker. Known admin pages return 503 with build instructions. Assets,
 metrics, and the Telegram webhook have their own routes.
 
+The same bundle also builds `webui/app.html`, a phone-first admin entry served at
+`/app` and `/app/*` (under `[web] base_path` too). It uses path routing rather
+than a hash so Telegram's launch fragment is left alone, and it calls the same
+`/api/v1/*` JSON endpoints as the desktop admin. Inside Telegram it validates
+`Telegram.WebApp.initData` with `[telegram] bot_token`, resolves the user through
+`bot::access`, and requires an admin. The exchange returns a stateless HMAC
+bearer token plus a media ticket instead of a cookie: API calls use
+`Authorization: Bearer`, and `/thumb`/`/media` accept `?t=` because `<img>` and
+`<video>` cannot set headers. The app document's CSP allows the Telegram SDK and
+Telegram iframes; the admin document keeps its strict frame policy.
+
 `[web] base_path` mounts the whole router under one prefix. Axum strips the
 mount before dispatch, and the shell passes the prefix to React for browser
 URLs. Admin JSON and form paths stay relative to the app root.
@@ -364,8 +375,9 @@ decides from the Bot API message, `is_retryable` drives the retry policy.
 | unit tests in each module | parsing, layout, scheduling math, truncation, access matrix, sinks |
 | `tests/flow.rs` | import → queue → publish, incl. idempotency, partial delivery, `publish_item` |
 | `tests/bot.rs` | roles, commands, discovery, t.me ingest, quotas, forwarding |
-| `tests/web.rs` | session/CSRF, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, watches, duplicate review |
+| `tests/web.rs` | session/CSRF, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, watches, duplicate review, Telegram Mini App sign-in and media tickets |
 | `tests/webhook.rs` | Telegram webhook authentication and update delivery |
 | `tests/storage.rs` | sinks vs. a real WebDAV server, proxy routing, backfill, failures |
 | `tests/captions.rs` + `tests/snapshots/` | the exact caption text per channel configuration |
 | `webui/tests/admin.spec.ts` | React workflows, queue updates, gallery edits, full-resolution images and cached grid thumbnails, and responsive layout |
+| `webui/tests/app.spec.ts` | mobile app sign-in (token and Telegram `initData`), posts review, queues, import, jobs, guest rejection and mobile layout |
