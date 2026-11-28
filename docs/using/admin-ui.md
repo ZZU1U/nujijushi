@@ -1,6 +1,6 @@
 # Admin UI
 
-`nujijushi run` (or `nujijushi serve`) serves it on `127.0.0.1:8788`. Auth is a single token (`[web] token`) exchanged for an HttpOnly cookie; forms carry a CSRF token. Binding to a non-loopback address is possible but logs a warning.
+`nujijushi run` (or `nujijushi serve`) serves it on `127.0.0.1:8788`. Auth is a single token (`[web] token`) exchanged for an HttpOnly cookie; forms carry a CSRF token. Binding to a non-loopback address is possible but logs a warning. The UI follows the browser's light or dark preference; there is no separate theme setting.
 
 Before upgrading an existing archive, stop older nujijushi workers and take a full backup with `nujijushi export --with-media --out <backup-directory>`. The new binary applies pending SQLite migrations when it opens the archive.
 

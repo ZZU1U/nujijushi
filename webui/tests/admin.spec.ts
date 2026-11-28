@@ -1094,3 +1094,17 @@ test('jobs and imports load older pages', async ({ page }) => {
   await page.getByRole('button', { name: 'Load older jobs' }).click()
   await expect.poll(() => importRows.count()).toBeGreaterThan(10)
 })
+
+
+test('the admin follows the browser colour scheme', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' })
+  await signIn(page, '/')
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).backgroundColor))
+    .toBe('rgb(247, 241, 230)')
+
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).backgroundColor))
+    .toBe('rgb(27, 23, 18)')
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).color))
+    .toBe('rgb(236, 227, 211)')
+})
