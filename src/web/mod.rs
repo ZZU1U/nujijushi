@@ -1,6 +1,8 @@
-//! Embedded React admin and HTTP endpoints over the same services as the CLI.
+//! Embedded React admin/mobile apps and HTTP endpoints over the same services as the CLI.
 
 mod admin;
+mod app_auth;
+mod app_me;
 pub mod auth;
 mod curation;
 mod data;
@@ -22,6 +24,10 @@ pub struct WebState {
     pub session: String,
     /// CSRF token embedded in every form.
     pub csrf: String,
+    /// HMAC key for mobile-app bearer sessions.
+    pub(super) app_session_key: [u8; 32],
+    /// HMAC key for short-lived media URLs used by the mobile app.
+    pub(super) app_media_key: [u8; 32],
     /// Mark session cookies `Secure` (set when a TLS proxy serves the UI).
     pub secure_cookies: bool,
     /// Expected `X-Telegram-Bot-Api-Secret-Token`; `None` unless webhook mode is on.
@@ -40,6 +46,8 @@ impl WebState {
             })?;
         let session = auth::derive_at(token, "session", &app.cfg.web_base_path);
         let csrf = auth::derive_at(token, "csrf", &app.cfg.web_base_path);
+        let app_session_key = auth::key_at(token, "app-session", &app.cfg.web_base_path);
+        let app_media_key = auth::key_at(token, "app-media", &app.cfg.web_base_path);
         let webhook_secret = if app.cfg.bot_mode == crate::config::BotMode::Webhook {
             Some(crate::bot::webhook_secret(&app)?)
         } else {
@@ -50,6 +58,8 @@ impl WebState {
             app,
             session,
             csrf,
+            app_session_key,
+            app_media_key,
             secure_cookies,
             webhook_secret,
         }))
@@ -83,6 +93,9 @@ pub async fn serve(state: AppState, bind: Option<String>) -> Result<()> {
         println!("admin UI   http://{socket}{}", ws.url("/"));
     } else {
         tracing::info!("admin UI assets missing; HTTP service listening on {socket}");
+    }
+    if admin::app_available() {
+        println!("web app    http://{socket}{}", ws.url("/app"));
     }
     if ws.webhook_secret.is_some() {
         let app = ws.app.clone();

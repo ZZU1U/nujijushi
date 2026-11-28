@@ -1,0 +1,254 @@
+import {
+  useCallback, useEffect, useRef, useState,
+  type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent,
+} from 'react'
+import {
+  api, expired, friendly,
+  type ActionFields, type Card, type CardsPage, type PostsPage,
+} from '../../api'
+import { Badge } from '../../components/Badge'
+import { ChannelSelect } from '../../components/ChannelSelect'
+import { Actions, useActions } from '../../context'
+import { ActionForm } from '../../ui'
+import { capitalize } from '../../utils'
+import { AppLink, AppThumb, Empty, FilterChip } from '../components'
+
+interface Filters {
+  search: string
+  state: string
+  nsfw: string
+  sent: string
+}
+
+const initialFilters: Filters = { search: '', state: '', nsfw: '', sent: '' }
+
+function query(filters: Filters): string {
+  const params = new URLSearchParams({ per_page: '24' })
+  if (filters.search.trim()) params.set('search', filters.search.trim())
+  if (filters.state) params.set('state', filters.state)
+  if (filters.nsfw) params.set('nsfw', filters.nsfw)
+  if (filters.sent) params.set('sent', filters.sent)
+  return params.toString()
+}
+
+export function Posts() {
+  const page = useActions()
+  const [filters, setFilters] = useState<Filters>(initialFilters)
+  const [applied, setApplied] = useState<Filters>(initialFilters)
+  const [data, setData] = useState<PostsPage>()
+  const [cards, setCards] = useState<Card[]>([])
+  const [cursor, setCursor] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(true)
+  const [moreBusy, setMoreBusy] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const [selecting, setSelecting] = useState(false)
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [queueChannel, setQueueChannel] = useState('')
+  const request = useRef<AbortController | null>(null)
+  const refresh = useCallback(() => setRevision((value) => value + 1), [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    request.current?.abort()
+    request.current = controller
+    setBusy(true)
+    setError('')
+    api<PostsPage>('/posts?' + query(applied), { signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted) return
+      setData(result)
+      setCards(result.cards)
+      setCursor(result.next_cursor)
+    }).catch((next) => {
+      if (controller.signal.aborted) return
+      if (expired(next)) page.expire()
+      else setError(friendly(next))
+    }).finally(() => {
+      if (!controller.signal.aborted) setBusy(false)
+    })
+    return () => controller.abort()
+  }, [applied, revision])
+
+  function cancelSelection() {
+    setSelecting(false)
+    setSelected(new Set())
+  }
+
+  useEffect(() => {
+    cancelSelection()
+  }, [applied])
+
+  async function more() {
+    if (!cursor || moreBusy) return
+    setMoreBusy(true)
+    try {
+      const result = await api<CardsPage>('/posts/cards?' + query(applied) + '&cursor=' + encodeURIComponent(cursor))
+      const seen = new Set(cards.map((card) => card.id))
+      setCards(cards.concat(result.cards.filter((card) => !seen.has(card.id))))
+      setCursor(result.next_cursor)
+    } catch (next) {
+      if (expired(next)) page.expire()
+      else setError(friendly(next))
+    } finally {
+      setMoreBusy(false)
+    }
+  }
+
+  function apply(next: Filters) {
+    setFilters(next)
+    setApplied(next)
+  }
+
+  function toggle(id: number) {
+    setSelected((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const bulkFields: ActionFields = { back: '/posts' }
+  for (const id of selected) bulkFields['sel_' + id] = 'on'
+  if (queueChannel) bulkFields.channel = queueChannel
+
+  return <Actions.Provider value={{ ...page, refresh }}>
+    <div className="app-stack">
+      <form className="app-filters" onSubmit={(event) => { event.preventDefault(); apply(filters) }}>
+        <input type="search" placeholder="Search title, tags, artist" value={filters.search}
+          onChange={(event) => setFilters({ ...filters, search: event.target.value })} />
+        <button type="submit">Search</button>
+      </form>
+
+      <div className="app-chips" aria-label="Post state">
+        <FilterChip active={!applied.state} onClick={() => apply({ ...filters, state: '' })}>Not rejected</FilterChip>
+        <FilterChip active={applied.state === 'all'} onClick={() => apply({ ...filters, state: 'all' })}>Any</FilterChip>
+        {(data?.states ?? []).map((state) => <FilterChip key={state} active={applied.state === state}
+          onClick={() => apply({ ...filters, state })}>{capitalize(state)}</FilterChip>)}
+      </div>
+      <div className="app-chips" aria-label="Content filters">
+        <FilterChip active={!applied.nsfw} onClick={() => apply({ ...filters, nsfw: '' })}>Any rating</FilterChip>
+        <FilterChip active={applied.nsfw === 'yes'} onClick={() => apply({ ...filters, nsfw: 'yes' })}>NSFW</FilterChip>
+        <FilterChip active={applied.nsfw === 'no'} onClick={() => apply({ ...filters, nsfw: 'no' })}>SFW</FilterChip>
+        <FilterChip active={applied.sent === 'all'} onClick={() => apply({ ...filters, sent: applied.sent === 'all' ? '' : 'all' })}>Sent</FilterChip>
+      </div>
+
+      <div className="app-posts-meta">
+        <span className="hint">{data ? `${data.total} post${data.total === 1 ? '' : 's'}` : ''}</span>
+        <button type="button" className="ghost small" onClick={() => {
+          if (selecting) cancelSelection()
+          else setSelecting(true)
+        }}>{selecting ? 'Done' : 'Select'}</button>
+      </div>
+
+      {selecting && <section className="app-bulkbar" aria-label="Bulk actions">
+        <div className="app-row">
+          <strong>{selected.size} selected</strong>
+          <button type="button" className="ghost small" onClick={() => setSelected(new Set(cards.map((card) => card.id)))}>All loaded</button>
+          <button type="button" className="ghost small" onClick={cancelSelection}>Cancel</button>
+        </div>
+        <ActionForm action="/posts" fields={bulkFields} className="app-bulk-actions" onSaved={cancelSelection}>
+          <button name="action" value="approve" disabled={selected.size === 0}>Approve</button>
+          <button name="action" value="reject" className="ghost" disabled={selected.size === 0}>Reject</button>
+          <ChannelSelect channels={data?.channels ?? []} name="channel" aria-label="Destination channel"
+            emptyLabel="Choose channel" value={queueChannel}
+            onChange={(event) => setQueueChannel(event.target.value)} />
+          <button name="action" value="queue" disabled={selected.size === 0 || !queueChannel}>Queue</button>
+        </ActionForm>
+        <p className="hint">Tap posts to select them. Long-press works too.</p>
+      </section>}
+
+      {error && <div className="app-error" role="alert">{error} <button className="ghost small" onClick={refresh}>Retry</button></div>}
+      {busy && cards.length === 0 ? <p className="hint">Loading…</p> : cards.length === 0 && !error
+        ? <Empty>No posts match these filters.</Empty>
+        : <div className="app-posts">
+          {cards.map((card) => <PostCard key={card.id} card={card} selecting={selecting}
+            selected={selected.has(card.id)}
+            onToggle={() => toggle(card.id)}
+            onLongPress={() => {
+              setSelecting(true)
+              setSelected((current) => new Set(current).add(card.id))
+            }} />)}
+        </div>}
+      {cursor && <button type="button" className="app-more" onClick={more} disabled={moreBusy}>
+        {moreBusy ? 'Loading…' : 'Load more'}
+      </button>}
+    </div>
+  </Actions.Provider>
+}
+
+function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
+  card: Card
+  selecting: boolean
+  selected: boolean
+  onToggle: () => void
+  onLongPress: () => void
+}) {
+  const timer = useRef(0)
+  const origin = useRef<{ x: number; y: number } | null>(null)
+  const longPressed = useRef(false)
+
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  function cancelTimer() {
+    window.clearTimeout(timer.current)
+    origin.current = null
+  }
+
+  function down(event: ReactPointerEvent<HTMLElement>) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    longPressed.current = false
+    origin.current = { x: event.clientX, y: event.clientY }
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => {
+      longPressed.current = true
+      try { navigator.vibrate?.(10) } catch { /* not supported */ }
+      onLongPress()
+    }, 500)
+  }
+
+  function move(event: ReactPointerEvent<HTMLElement>) {
+    const start = origin.current
+    if (start && (Math.abs(event.clientX - start.x) > 10 || Math.abs(event.clientY - start.y) > 10)) {
+      cancelTimer()
+    }
+  }
+
+  function click(event: ReactMouseEvent<HTMLElement>) {
+    if (longPressed.current) {
+      event.preventDefault()
+      event.stopPropagation()
+      longPressed.current = false
+      return
+    }
+    if (selecting) {
+      event.preventDefault()
+      event.stopPropagation()
+      onToggle()
+    }
+  }
+
+  return <article
+    className={'app-post-card' + (card.delivered ? ' pushed' : '') + (selected ? ' selected' : '')}
+    onPointerDown={down} onPointerMove={move} onPointerUp={cancelTimer}
+    onPointerCancel={cancelTimer} onPointerLeave={cancelTimer}
+    onClickCapture={click}
+    onContextMenu={(event) => { if (selecting || longPressed.current) event.preventDefault() }}>
+    {selecting && <span className="app-select-dot" aria-hidden="true">{selected ? '✓' : ''}</span>}
+    <AppLink className="app-post-thumb" to={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
+      {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">no media</span>}
+      {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}
+      {card.nsfw && <Badge tone="red" className="app-corner">nsfw</Badge>}
+    </AppLink>
+    <div className="app-post-meta">
+      <div className="app-row">
+        <AppLink className="app-post-id" to={'/posts/' + card.id}>#{card.id}</AppLink>
+        <Badge className={'state-' + card.state}>{capitalize(card.state)}</Badge>
+        <Badge>{card.rating}</Badge>
+      </div>
+      <div className="hint">{card.artist || card.source}</div>
+      <div className="app-snippet">{card.snippet}</div>
+      <div className="hint">{card.imported}</div>
+    </div>
+  </article>
+}

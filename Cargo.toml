@@ -29,6 +29,9 @@ image = { version = "0.25", default-features = false, features = [
 minijinja = "3"
 nujijushi-sources = { path = "crates/nujijushi-sources", version = "0.1.0" }
 rand = "0.9"
+# Already in the dependency graph through rustls. Used for Telegram initData
+# HMAC validation and the stateless Mini App credentials.
+ring = "0.17"
 # Already used by tracing-subscriber. Reuse its Unicode character classes for Telegram tags.
 regex-automata = { version = "0.4", default-features = false, features = ["meta", "syntax", "unicode-gencat"] }
 # same version teloxide-core uses, so the two unify

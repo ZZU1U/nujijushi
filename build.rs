@@ -7,11 +7,28 @@ fn main() -> io::Result<()> {
     let dist = Path::new("webui/dist");
     let manifest = env::current_dir()?.join(dist);
     let mut definitions = String::new();
-    if manifest.join("index.html").is_file() {
-        definitions.push_str(&format!(
-            "const SHELL: Option<&str> = Some(include_str!({:?}));\n",
-            manifest.join("index.html")
-        ));
+    let admin = manifest.join("index.html");
+    let app = manifest.join("app.html");
+    let has_admin = admin.is_file();
+    let has_app = app.is_file();
+    if env::var_os("NUJIJUSHI_REQUIRE_WEBUI").is_some() && !(has_admin && has_app) {
+        panic!("Build the web UI with npm ci --prefix webui && npm run build --prefix webui");
+    }
+    if has_admin || has_app {
+        if has_admin {
+            definitions.push_str(&format!(
+                "const SHELL: Option<&str> = Some(include_str!({admin:?}));\n"
+            ));
+        } else {
+            definitions.push_str("const SHELL: Option<&str> = None;\n");
+        }
+        if has_app {
+            definitions.push_str(&format!(
+                "const APP_SHELL: Option<&str> = Some(include_str!({app:?}));\n"
+            ));
+        } else {
+            definitions.push_str("const APP_SHELL: Option<&str> = None;\n");
+        }
         definitions.push_str("const ASSETS: &[(&str, &[u8])] = &[\n");
         for entry in fs::read_dir(manifest.join("assets"))? {
             let entry = entry?;
@@ -25,12 +42,10 @@ fn main() -> io::Result<()> {
         }
         definitions.push_str("];\n");
     } else {
-        assert!(
-            env::var_os("NUJIJUSHI_REQUIRE_WEBUI").is_none(),
-            "Build the admin with npm ci --prefix webui && npm run build --prefix webui"
+        definitions.push_str(
+            "const SHELL: Option<&str> = None;\nconst APP_SHELL: Option<&str> = None;\n\
+             const ASSETS: &[(&str, &[u8])] = &[];\n",
         );
-        definitions
-            .push_str("const SHELL: Option<&str> = None;\nconst ASSETS: &[(&str, &[u8])] = &[];\n");
     }
     let out = env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("missing Cargo OUT_DIR"))?;
     fs::write(Path::new(&out).join("admin_assets.rs"), definitions)

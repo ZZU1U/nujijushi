@@ -52,6 +52,24 @@ A Rust-only source build works with `cargo install --path . --locked`.
 If the Vite bundle is absent, the admin pages return build instructions and
 the CLI, bot, webhook, metrics, and job worker remain available.
 
+## Development commands
+
+The checkout includes a [`justfile`](justfile) for the common local tasks. Run
+`just` to list everything.
+
+```bash
+just check          # build the UI, then fmt, clippy, and cargo tests
+just e2e            # build the binary and run the Playwright suite
+just serve          # serve the UI and background jobs
+just run            # schedules, web UI, and bot
+just zigbuild       # Linux x86_64 release via cargo-zigbuild
+```
+
+`just zigbuild` defaults to `x86_64-unknown-linux-gnu` and writes
+`target/x86_64-unknown-linux-gnu/release/nujijushi`. Install the cross
+toolchain once with `just zigbuild-setup` (or `rustup target add
+x86_64-unknown-linux-gnu` and `cargo install cargo-zigbuild`).
+
 Release binaries embed the frontend and run with the usual `nujijushi run` or `nujijushi serve` command. Stop older processes and back up your archive before upgrading a database used by an older binary.
 
 To serve nujijushi at a URL like `https://example.com/archive/`, set this in `config.toml` and forward the full path through your reverse proxy. [Reverse proxy setup](docs/operations.md#serve-under-a-url-prefix)
@@ -61,6 +79,29 @@ To serve nujijushi at a URL like `https://example.com/archive/`, set this in `co
 base_path = "/archive"
 secure_cookies = true   # the proxy terminates TLS
 ```
+
+## Mobile web app and Telegram Mini App
+
+The bundled frontend also has a phone-first app at `/app`. Admins get the same
+archive tools as the desktop UI, so imports, review, queues and publishing keep
+working the same way. Guests who submit through the bot get their own
+submissions, rating and rank instead.
+
+* Open `https://your-host/app` (or `https://your-host/archive/app` with
+  `[web] base_path`) in a browser and sign in with the UI token.
+* To use it inside Telegram, serve it over HTTPS and set the app URL as the
+  bot's menu button in @BotFather (Bot Settings → Menu Button). No extra
+  configuration is needed.
+* In Telegram the app validates `initData` with `[telegram] bot_token`. Admins
+  from `[access] admins` or the database get the admin app. Listed guests and
+  public-access users get a private page with their own submissions, rating and
+  anonymous rank; other users see their Telegram ID so you can add it.
+* The guest rating page needs `[bot] guest_reputation = true` to show points.
+  Without it, guests still see their submissions and review states. Rank is an
+  aggregate only: the API never returns another user's name or balance.
+* The mobile app uses a short-lived bearer session and media ticket instead of
+  cookies, so it also works in Telegram Web iframes. Publishing still goes
+  through the same queue, lease and job worker.
 
 ## Quick start
 

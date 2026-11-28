@@ -150,6 +150,8 @@ pub(super) struct JobsPage {
     pub jobs: Vec<JobView>,
     pub parallel: usize,
     pub waiting: i64,
+    /// Id to pass as `?before=` for the next older page.
+    pub next_cursor: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -158,6 +160,8 @@ pub(super) struct ImportPage {
     pub parallel: usize,
     pub waiting: i64,
     pub cookies: String,
+    /// Id to pass as `?before=` for the next older page.
+    pub next_cursor: Option<i64>,
 }
 
 #[derive(Serialize)]

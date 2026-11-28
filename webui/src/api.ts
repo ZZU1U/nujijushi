@@ -1,7 +1,7 @@
 export interface Session { csrf: string }
 export interface ActionResult { location?: string; message: string; job_ids: number[] }
 export type ActionFields = Record<string, string | number | boolean | null | undefined>
-export { action, api, expired, friendly, RequestError } from './api/client'
+export { action, api, expired, friendly, RequestError, setBearer } from './api/client'
 
 export interface Job {
   id: number
@@ -151,7 +151,7 @@ export interface PreviewPage {
   held: (Pick<PreviewItem, 'queue_id' | 'post_id' | 'caption' | 'media' | 'messages'> & { allowed: boolean; reason: string }) | null
   stopped: boolean; enable_item: { queue_id: number; post_id: number } | null; items: PreviewItem[]
 }
-export interface JobsPage { jobs: Job[]; parallel: number; waiting: number }
+export interface JobsPage { jobs: Job[]; parallel: number; waiting: number; next_cursor: number | null }
 export interface ImportPage extends JobsPage { cookies: string }
 export interface WatchesPage {
   watches: { id: number; name: string; url: string; initial_batch: number; enabled: boolean; last_run_at: string | null; job: Job | null }[]

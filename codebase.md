@@ -210,6 +210,26 @@ to require that bundle at build time. A Rust-only build still starts the HTTP se
 and job worker. Known admin pages return 503 with build instructions. Assets,
 metrics, and the Telegram webhook have their own routes.
 
+The same bundle also builds `webui/app.html`, a phone-first entry served at
+`/app` and `/app/*` (under `[web] base_path` too). It uses path routing rather
+than a hash so Telegram's launch fragment is left alone, and it calls the same
+`/api/v1/*` JSON endpoints as the desktop admin. Inside Telegram it validates
+`Telegram.WebApp.initData` with `[telegram] bot_token` and resolves the user
+through `bot::access`. The exchange returns a stateless HMAC bearer token; the
+signed payload carries the user id and one of two roles. Admin sessions can use
+the whole `/api/v1/*` surface and receive a media ticket (`?t=`) because
+`<img>`/`<video>` cannot set headers. Guest sessions only reach
+`GET /api/v1/app/me`, which returns that user's own submissions, review states,
+`reputation::balance`, and `reputation::standing` (rank plus the participant
+count, never another user's identity or balance). Guests never receive a media
+ticket. The app document's CSP allows the Telegram SDK and Telegram iframes; the
+admin document keeps its strict frame policy.
+
+Job lists use an exclusive id cursor (`?limit=…&before=…`) so the admin and
+mobile Jobs/Import screens can append older pages while new jobs keep appearing
+at the top. The mobile post grid also supports long-press selection and the
+existing `POST /api/v1/posts` bulk actions (`sel_<id>` plus approve/reject/queue).
+
 `[web] base_path` mounts the whole router under one prefix. Axum strips the
 mount before dispatch, and the shell passes the prefix to React for browser
 URLs. Admin JSON and form paths stay relative to the app root.
@@ -364,8 +384,9 @@ decides from the Bot API message, `is_retryable` drives the retry policy.
 | unit tests in each module | parsing, layout, scheduling math, truncation, access matrix, sinks |
 | `tests/flow.rs` | import → queue → publish, incl. idempotency, partial delivery, `publish_item` |
 | `tests/bot.rs` | roles, commands, discovery, t.me ingest, quotas, forwarding |
-| `tests/web.rs` | session/CSRF, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, watches, duplicate review |
+| `tests/web.rs` | session/CSRF, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, watches, duplicate review, Mini App admin/guest sign-in, guest-scoped dashboard, media tickets and job pagination |
 | `tests/webhook.rs` | Telegram webhook authentication and update delivery |
 | `tests/storage.rs` | sinks vs. a real WebDAV server, proxy routing, backfill, failures |
 | `tests/captions.rs` + `tests/snapshots/` | the exact caption text per channel configuration |
 | `webui/tests/admin.spec.ts` | React workflows, queue updates, gallery edits, full-resolution images and cached grid thumbnails, and responsive layout |
+| `webui/tests/app.spec.ts` | mobile app admin/guest sign-in, long-press bulk review, queues, import, jobs pagination, guest rating/rank privacy and mobile layout |

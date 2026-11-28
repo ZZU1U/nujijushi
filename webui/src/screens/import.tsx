@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { ActionForm, TextArea, PageLink } from '../ui'
-import { JobTable, useLiveJobs } from '../components/JobTable'
+import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
 import type { ImportPage } from '../api'
 
 export function Import({ data }: { data: ImportPage }) {
   const { parallel, waiting, cookies } = data
-  const jobs = useLiveJobs(data.jobs)
+  const { jobs, cursor, busy, failed, load } = useJobPages(data, '/import', 10)
   const [targets, setTargets] = useState('')
   return <>
     <section className="panel">
@@ -36,6 +36,7 @@ export function Import({ data }: { data: ImportPage }) {
     <section className="panel">
       <h2>Jobs <PageLink className="hint" href="/jobs">all jobs →</PageLink></h2>
       <JobTable jobs={jobs} layout="imports" empty={<p className="hint">No jobs yet.</p>} />
+      <LoadOlderJobs cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />
       {jobs.length > 0 && <p className="hint" data-live-hint="">this list updates itself while something is running</p>}
     </section>
   </>

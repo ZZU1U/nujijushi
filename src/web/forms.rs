@@ -11,6 +11,22 @@ pub struct LoginForm {
     pub next: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AppLoginForm {
+    /// Raw `Telegram.WebApp.initData` query string.
+    pub init_data: String,
+}
+
+/// Cursor pagination for job lists. The app uses 10–20 rows per page; the
+/// desktop admin keeps its previous larger default.
+#[derive(Debug, Default, Deserialize)]
+pub struct JobPageQuery {
+    #[serde(default)]
+    pub before: Option<i64>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct PostFilter {
     #[serde(default)]

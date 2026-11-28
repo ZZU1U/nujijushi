@@ -1,0 +1,142 @@
+import { useState } from 'react'
+import { api, friendly, type PostDeletePage, type PostDetailPage } from '../../api'
+import { Badge } from '../../components/Badge'
+import { CaptionPreview } from '../../components/CaptionPreview'
+import { ChannelSelect } from '../../components/ChannelSelect'
+import { ActionForm } from '../../ui'
+import { capitalize } from '../../utils'
+import { AppLink, AppMedia, ConfirmSubmit, Empty } from '../components'
+
+export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
+  const { post, media, channels, captions, queues } = data
+  const visible = media.filter((item) => !item.hidden)
+  return <div className="app-stack">
+    <AppLink to="/posts" className="hint">← Posts</AppLink>
+    <header className="app-post-heading">
+      <h1>{post.title || 'Post #' + post.id}</h1>
+      <div className="app-row">
+        <Badge className={'state-' + post.state}>{capitalize(post.state)}</Badge>
+        {post.nsfw && <Badge tone="red">nsfw</Badge>}
+        <Badge>{post.rating}</Badge>
+        <span className="hint">#{post.id} · {post.source}</span>
+      </div>
+      {post.artist && <p className="hint">{post.artist}{post.url && <> · <a href={post.url} target="_blank" rel="noopener noreferrer">source</a></>}</p>}
+      {data.guest_review && <p className="hint">Submitted through Telegram by a guest; review before queuing.</p>}
+    </header>
+
+    <section className="app-panel">
+      <h2>Artwork <span className="hint">{data.media_total}</span></h2>
+      {visible.length === 0 ? <Empty>No visible media.</Empty> : <div className="app-media-strip">
+        {visible.map((item) => <div key={item.id} className="app-media-item">
+          <AppMedia hash={item.hash} thumb={item.thumb} video={item.is_video} alt="" />
+          {item.is_video && <Badge>video</Badge>}
+        </div>)}
+      </div>}
+      {media.length !== visible.length && <p className="hint">{media.length - visible.length} hidden item(s) are not published.</p>}
+    </section>
+
+    <section className="app-panel">
+      <h2>Queue</h2>
+      {data.outgoing_count === 0
+        ? <p className="hint">No outgoing media yet.</p>
+        : channels.length === 0
+          ? <p className="hint">Add a channel in the admin UI first.</p>
+          : <ActionForm action={'/posts/' + post.id + '/queue'} className="app-form">
+            <label>Destination
+              <ChannelSelect channels={channels} defaultValue={data.default_channel ?? ''} name="channel" required />
+            </label>
+            <button type="submit">{data.guest_review && post.state === 'new' ? 'Approve and queue' : 'Add to queue'}</button>
+          </ActionForm>}
+      {queues.length === 0 ? <p className="hint">Not queued anywhere.</p> : <div className="app-list">
+        {queues.map((queue) => <div key={queue.channel_id} className="app-delivery">
+          <div className="app-row">
+            <Badge tone={queue.state === 'sent' ? 'green' : queue.state === 'unknown' || queue.state === 'failed' ? 'red' : 'accent'}>
+              {queue.state_label}
+            </Badge>
+            <span>{queue.alias || queue.channel}</span>
+            {queue.eta && <span className="hint">in {queue.eta_in}</span>}
+          </div>
+          {queue.url && <a href={queue.url} target="_blank" rel="noopener noreferrer" className="hint">Open message ↗</a>}
+          <AppLink className="hint" to={'/queue/' + queue.channel_id}>Open queue</AppLink>
+        </div>)}
+      </div>}
+    </section>
+
+    <section className="app-panel">
+      <h2>Details</h2>
+      <ActionForm action={'/posts/' + post.id} className="app-form">
+        <label>Title<input name="title" defaultValue={post.title ?? ''} /></label>
+        <label>Description<textarea name="description" rows={4} defaultValue={post.description ?? ''} /></label>
+        <div className="app-form-grid">
+          <label>Rating
+            <select name="rating" defaultValue={post.rating}>
+              {data.ratings.map((rating) => <option key={rating} value={rating}>{rating}</option>)}
+            </select>
+          </label>
+          <label>NSFW
+            <select name="nsfw" defaultValue={post.nsfw_override || 'auto'}>
+              <option value="auto">auto</option>
+              <option value="yes">yes</option>
+              <option value="no">no</option>
+            </select>
+          </label>
+        </div>
+        <label>Tags<input name="tags" defaultValue={post.manual_tags} placeholder="tag1, tag2" autoComplete="off" /></label>
+        <label>Notes<textarea name="notes" rows={2} defaultValue={post.notes ?? ''} /></label>
+        <button type="submit">Save changes</button>
+      </ActionForm>
+    </section>
+
+    <section className="app-panel">
+      <h2>Review</h2>
+      <div className="app-review">
+        {data.states.filter((state) => state !== 'new').map((state) =>
+          <ActionForm key={state} action={'/posts/' + post.id} className="app-inline-form" fields={{ state }}>
+            <button type="submit" className={state === 'rejected' ? 'danger' : state === 'approved' ? '' : 'ghost'}>
+              {state === 'approved' ? 'Approve' : state === 'rejected' ? 'Reject' : capitalize(state)}
+            </button>
+          </ActionForm>)}
+      </div>
+      <p className="hint">A queued item still follows the channel schedule; publish it immediately from the queue.</p>
+    </section>
+
+    <section className="app-panel">
+      <h2>Captions</h2>
+      {captions.length === 0 ? <p className="hint">Add a channel to preview captions.</p> : captions.map((caption) => <details key={caption.tg_id} className="app-caption">
+        <summary>
+          <span>{caption.channel}</span>
+          <Badge tone={caption.allowed ? 'green' : 'red'}>{caption.allowed ? 'sendable' : 'vetoed'}</Badge>
+          {caption.spoiler && <Badge>spoiler</Badge>}
+        </summary>
+        <CaptionPreview caption={caption.caption} />
+        <p className="hint">{caption.length} chars · {caption.messages} message(s) · {caption.verdict}</p>
+      </details>)}
+    </section>
+
+    <DeletePost id={post.id} />
+  </div>
+}
+
+function DeletePost({ id }: { id: number }) {
+  const [page, setPage] = useState<PostDeletePage>()
+  const [error, setError] = useState('')
+  if (!page) {
+    return <section className="app-panel app-danger-zone">
+      <h2>Danger zone</h2>
+      {error && <p className="action-error" role="alert">{error}</p>}
+      <button type="button" className="danger" onClick={() => {
+        api<PostDeletePage>('/posts/' + id + '/delete').then(setPage).catch((next) => setError(friendly(next)))
+      }}>Delete post…</button>
+    </section>
+  }
+  return <section className="app-panel app-danger-zone">
+    <h2>Delete post</h2>
+    {page.sending
+      ? <p className="action-error">This post is being sent right now. Try again after the send settles.</p>
+      : <p className="hint">Delete “{page.title || 'post #' + id}” and its archived media? This cannot be undone.</p>}
+    <ActionForm action={'/posts/' + id + '/delete'} fields={{ imported_at: page.imported_at }} className="app-form-actions">
+      <ConfirmSubmit label={page.sending ? 'Sending…' : 'Delete post'} confirmLabel="Delete permanently" className="danger" />
+    </ActionForm>
+    <button type="button" className="ghost" onClick={() => setPage(undefined)}>Cancel</button>
+  </section>
+}

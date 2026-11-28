@@ -146,6 +146,50 @@ pub fn balance(conn: &Connection, user: i64) -> Result<i64> {
         .unwrap_or(0))
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    /// Competition rank among users with reputation events; `None` when this
+    /// user has no scored event yet.
+    pub rank: Option<i64>,
+    pub participants: i64,
+}
+
+/// The caller's position without exposing anybody else's balance. The result
+/// contains only an aggregate count and the caller's own rank.
+pub fn standing(conn: &Connection, user: i64) -> Result<Standing> {
+    let participants: i64 = conn.query_row(
+        "SELECT COUNT(DISTINCT user_id) FROM reputation_events",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_events: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM reputation_events WHERE user_id = ?1)",
+        [user],
+        |row| row.get(0),
+    )?;
+    if !has_events || participants == 0 {
+        return Ok(Standing {
+            rank: None,
+            participants,
+        });
+    }
+    let mine = balance(conn, user)?;
+    let ahead: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM (
+             SELECT e.balance
+               FROM reputation_events e
+               JOIN (SELECT user_id, MAX(id) AS id FROM reputation_events GROUP BY user_id) last
+                 ON last.id = e.id
+         ) WHERE balance > ?1",
+        [mine],
+        |row| row.get(0),
+    )?;
+    Ok(Standing {
+        rank: Some(ahead + 1),
+        participants,
+    })
+}
+
 pub fn format_points(cents: i64) -> String {
     let magnitude = cents.unsigned_abs();
     let sign = if cents < 0 { "−" } else { "" };
@@ -384,6 +428,48 @@ mod tests {
                 assert_eq!(balance(tx, 9)?, -150);
                 Ok(())
             })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn standing_ranks_without_exposing_other_balances() {
+        let (_home, db, cfg) = setup();
+        db.with(|conn| {
+            let first = posts::store_import(
+                conn,
+                &NormalizedPost::new("pixiv", "1"),
+                &[media("s1")],
+                Some(10),
+                false,
+                &cfg,
+            )?
+            .post_id
+            .unwrap();
+            let second = posts::store_import(
+                conn,
+                &NormalizedPost::new("pixiv", "2"),
+                &[media("s2")],
+                Some(20),
+                false,
+                &cfg,
+            )?
+            .post_id
+            .unwrap();
+            super::super::transaction(conn, |tx| {
+                review(tx, first, PostState::Approved, true, true, Some(20))?;
+                review(tx, second, PostState::Approved, true, true, Some(10))?;
+                Ok(())
+            })?;
+            assert_eq!(balance(conn, 10)?, 2000);
+            assert_eq!(balance(conn, 20)?, 1000);
+            let top = standing(conn, 10)?;
+            assert_eq!(top.rank, Some(1));
+            assert_eq!(top.participants, 2);
+            let second_place = standing(conn, 20)?;
+            assert_eq!(second_place.rank, Some(2));
+            assert_eq!(standing(conn, 30)?.rank, None);
+            Ok(())
         })
         .unwrap();
     }

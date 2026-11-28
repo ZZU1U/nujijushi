@@ -5,12 +5,23 @@ export class RequestError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
 
+// The mobile app authenticates with a bearer token because Telegram may run it
+// in a context where cookies are blocked. The admin never sets this.
+let bearer: string | null = null
+
+export function setBearer(token: string | null) {
+  bearer = token
+}
+
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers)
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json')
+  if (bearer && !headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + bearer)
   const response = await fetch(apiUrl(path), {
     ...options,
     credentials: 'same-origin',
     cache: 'no-store',
-    headers: { Accept: 'application/json', ...options.headers },
+    headers,
   })
   const result = await response.json().catch(() => null)
   if (!response.ok) throw new RequestError(response.status, result?.error || 'Request failed (' + response.status + ')')

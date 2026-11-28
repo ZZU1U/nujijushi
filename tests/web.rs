@@ -3,10 +3,12 @@
 //! The point of these tests is that a POST returns *before* Telegram is touched
 //! and that the worker then does the send exactly once.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use ring::hmac;
 use tower::ServiceExt;
 
 use nujijushi::config::Config;
@@ -31,6 +33,7 @@ bot_token = "1:test"
 token = "{UI_TOKEN}"
 [access]
 admins = [1]
+guests = [9]
 "#
     )
 }
@@ -5173,4 +5176,299 @@ async fn thumbnails_are_cached_privately_and_revalidate_the_webp() {
     let regenerated = h.send(request(Some(&tag), true)).await;
     assert_eq!(regenerated.status(), StatusCode::OK);
     assert_ne!(regenerated.headers()[header::ETAG], tag);
+}
+
+// ---------------------------------------------------------------- mobile app
+
+const TEST_BOT_TOKEN: &str = "1:test";
+
+fn url_form(pairs: &[(&str, &str)]) -> String {
+    let mut form = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in pairs {
+        form.append_pair(key, value);
+    }
+    form.finish()
+}
+
+fn test_init_data(user_id: i64, auth_date: i64) -> String {
+    let user = format!(
+        r#"{{"id":{user_id},"first_name":"Test","username":"tester","language_code":"en"}}"#
+    );
+    let mut fields = BTreeMap::new();
+    fields.insert("auth_date".to_string(), auth_date.to_string());
+    fields.insert("query_id".to_string(), "AAHtest".to_string());
+    fields.insert("user".to_string(), user);
+    let data_check = fields
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let secret = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, b"WebAppData"),
+        TEST_BOT_TOKEN.as_bytes(),
+    );
+    let tag = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, secret.as_ref()),
+        data_check.as_bytes(),
+    );
+    let hash = tag
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    url_form(&[
+        ("auth_date", &auth_date.to_string()),
+        ("query_id", "AAHtest"),
+        ("user", fields.get("user").unwrap()),
+        ("hash", &hash),
+    ])
+}
+
+#[tokio::test]
+async fn mobile_app_signs_in_a_telegram_admin_without_cookies() {
+    let h = harness();
+    let now = chrono::Utc::now().timestamp();
+    let init_data = test_init_data(1, now);
+    let response = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &init_data)])))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let session = Harness::json(&response).clone();
+    let token = session["token"].as_str().unwrap();
+    assert_eq!(session["csrf"].as_str(), Some(h.ws.csrf.as_str()));
+    assert_eq!(session["user"]["id"].as_i64(), Some(1));
+    assert_eq!(session["role"], "admin");
+    let ticket = session["media_ticket"].as_str().unwrap();
+    assert!(!ticket.is_empty());
+
+    let authorized = h.send(h.bearer("/api/v1/session", token, None)).await;
+    assert_eq!(authorized.status(), StatusCode::OK);
+    let dashboard = h.send(h.bearer("/api/v1/dashboard", token, None)).await;
+    assert_eq!(dashboard.status(), StatusCode::OK);
+
+    // A bearer credential still has to include the CSRF field on writes.
+    let write = url_form(&[("targets", "/tmp/example")]);
+    let denied = h
+        .send(h.bearer("/api/v1/import", token, Some(&write)))
+        .await;
+    assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+
+    let bytes = encode_image(artwork(), image::ImageFormat::Png);
+    let blob = h.state.blobs.ingest_bytes(&bytes, "png").unwrap();
+    h.state
+        .blobs
+        .write_thumb(&blob.hash, &bytes, 64)
+        .unwrap()
+        .unwrap();
+    let image = h
+        .send(
+            Request::get(format!("/thumb/{}?t={ticket}", blob.hash))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(image.status(), StatusCode::OK);
+    let no_ticket = h
+        .send(
+            Request::get(format!("/thumb/{}", blob.hash))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(no_ticket.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn mobile_app_rejects_unknown_users_and_bad_init_data() {
+    let h = harness();
+    let now = chrono::Utc::now().timestamp();
+    let unknown = test_init_data(77, now);
+    let response = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &unknown)])))
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(Harness::message(&response).contains("77"));
+
+    let tampered = test_init_data(1, now).replace("tester", "someone");
+    let response = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &tampered)])))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let expired = test_init_data(1, now - 86_400 - 1);
+    let response = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &expired)])))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn mobile_app_guest_sees_only_own_submissions() {
+    let h = harness();
+    let now = chrono::Utc::now().timestamp();
+    let guest = test_init_data(9, now);
+    let response = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &guest)])))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = Harness::json(&response).clone();
+    assert_eq!(session["role"], "guest");
+    assert_eq!(session["media_ticket"].as_str(), Some(""));
+    let token = session["token"].as_str().unwrap();
+
+    let dashboard = h.send(h.bearer("/api/v1/dashboard", token, None)).await;
+    assert_eq!(dashboard.status(), StatusCode::UNAUTHORIZED);
+    let posts = h.send(h.bearer("/api/v1/posts", token, None)).await;
+    assert_eq!(posts.status(), StatusCode::UNAUTHORIZED);
+
+    let mine = h.post_only("guest-a").await;
+    let also_mine = h.post_only("guest-b").await;
+    let other = h.post_only("guest-c").await;
+    h.state
+        .db
+        .call(move |conn| {
+            nujijushi::db::posts::set_submitted_by(conn, mine, 9)?;
+            nujijushi::db::posts::set_state(conn, mine, PostState::Approved)?;
+            nujijushi::db::posts::set_submitted_by(conn, also_mine, 9)?;
+            nujijushi::db::posts::set_state(conn, also_mine, PostState::Rejected)?;
+            nujijushi::db::posts::set_submitted_by(conn, other, 8)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let response = h.send(h.bearer("/api/v1/app/me", token, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = Harness::json(&response).clone();
+    assert_eq!(page["user"]["id"].as_i64(), Some(9));
+    assert_eq!(page["reputation"]["enabled"], false);
+    assert_eq!(page["submissions"]["total"], 2);
+    assert_eq!(page["submissions"]["approved"], 1);
+    assert_eq!(page["submissions"]["rejected"], 1);
+    assert_eq!(page["posts"].as_array().unwrap().len(), 2);
+    assert_eq!(page["posts"][0]["id"].as_i64(), Some(also_mine));
+    assert_eq!(page["posts"][0]["state"].as_str(), Some("rejected"));
+    assert_eq!(page["next_cursor"], serde_json::Value::Null);
+
+    let first = h
+        .send(h.bearer("/api/v1/app/me?limit=1", token, None))
+        .await;
+    let first = Harness::json(&first).clone();
+    assert_eq!(first["posts"].as_array().unwrap().len(), 1);
+    let cursor = first["next_cursor"].as_i64().expect("cursor");
+    let second = h
+        .send(h.bearer(
+            &format!("/api/v1/app/me?limit=1&before={cursor}"),
+            token,
+            None,
+        ))
+        .await;
+    let second = Harness::json(&second).clone();
+    assert_eq!(second["posts"][0]["id"].as_i64(), Some(mine));
+    assert_ne!(second["posts"][0]["id"], first["posts"][0]["id"]);
+    assert!(page.get("participants").is_none());
+    assert!(!page.to_string().contains("guest-c"));
+}
+
+#[tokio::test]
+async fn job_lists_page_without_duplicating_or_skipping() {
+    let h = harness();
+    let ids: Vec<i64> = h
+        .state
+        .db
+        .call(|conn| {
+            let mut ids = Vec::new();
+            for index in 0..25 {
+                ids.push(job_db::create(conn, "import", &format!("/tmp/{index}"), 1)?);
+            }
+            Ok(ids)
+        })
+        .await
+        .unwrap();
+    let first = h.page("/jobs?limit=10").await;
+    let first_jobs = first["jobs"].as_array().unwrap();
+    assert_eq!(first_jobs.len(), 10);
+    let cursor = first["next_cursor"].as_i64().expect("next cursor");
+    assert_eq!(first_jobs.last().unwrap()["id"].as_i64(), Some(cursor));
+
+    let second = h.page(&format!("/jobs?limit=10&before={cursor}")).await;
+    let second_jobs = second["jobs"].as_array().unwrap();
+    assert_eq!(second_jobs.len(), 10);
+    let first_ids: Vec<i64> = first_jobs
+        .iter()
+        .filter_map(|job| job["id"].as_i64())
+        .collect();
+    let second_ids: Vec<i64> = second_jobs
+        .iter()
+        .filter_map(|job| job["id"].as_i64())
+        .collect();
+    assert!(second_ids.iter().all(|id| !first_ids.contains(id)));
+    assert_eq!(second["next_cursor"].as_i64(), second_ids.last().copied());
+    assert_eq!(first_jobs[0]["id"].as_i64(), ids.last().copied());
+}
+
+#[tokio::test]
+async fn mobile_app_reports_a_missing_bot_token() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("[web]\ntoken = \"{UI_TOKEN}\"\n"),
+    )
+    .unwrap();
+    let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+    let state = AppState::open(cfg, None).unwrap();
+    let ws = WebState::new(state).unwrap();
+    let response = routes::router(ws)
+        .oneshot(
+            Request::post("/api/v1/app/session")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("init_data=unused"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn app_shell_is_public_and_telegram_can_frame_it() {
+    for prefix in ["", "/archive"] {
+        let h = harness_at(prefix);
+        let response = h
+            .send(
+                Request::get(format!("{prefix}/app"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
+            ),
+            "{}",
+            response.status()
+        );
+        let csp = response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("https://telegram.org"), "{csp}");
+        assert!(
+            csp.contains("frame-ancestors 'self' https://*.telegram.org"),
+            "{csp}"
+        );
+        assert!(!response.headers().contains_key(header::X_FRAME_OPTIONS));
+
+        let admin = h
+            .send(
+                Request::get(format!("{prefix}/"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(admin.headers()[header::X_FRAME_OPTIONS], "DENY");
+        let csp = admin.headers()["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    }
 }

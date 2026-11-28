@@ -15,8 +15,8 @@ use super::auth;
 use super::data::*;
 use super::forms;
 use super::forms::{
-    ChannelForm, FormMap, ImportForm, LoginForm, POST_PAGE_SIZES, PostDelete, PostDetailQuery,
-    PostEdit, PostFilter, PostTagAction, QueueAction, post_page_size,
+    AppLoginForm, ChannelForm, FormMap, ImportForm, JobPageQuery, LoginForm, POST_PAGE_SIZES,
+    PostDelete, PostDetailQuery, PostEdit, PostFilter, PostTagAction, QueueAction, post_page_size,
 };
 use crate::db::{
     channels as channel_db, jobs as job_db, posts as post_db, queue as queue_db, tags as tag_db,
@@ -108,6 +108,8 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/logout", post(logout))
         .route("/session", get(session))
         .route("/login", get(login_challenge).post(login_submit))
+        .route("/app/session", post(app_session))
+        .route("/app/me", get(super::app_me::page))
         .route("/posts/cards", get(posts_more))
         .route("/jobs/{id}/status", get(super::admin::job))
         .route("/channels/{id}/queue/status", get(super::queue_status::get))
@@ -217,6 +219,109 @@ async fn login_submit(
         }
     }
     response
+}
+
+#[derive(serde::Serialize)]
+struct AppUserView {
+    id: i64,
+    label: String,
+}
+
+#[derive(serde::Serialize)]
+struct AppSessionView {
+    token: String,
+    csrf: String,
+    media_ticket: String,
+    expires_in: i64,
+    role: &'static str,
+    user: AppUserView,
+}
+
+/// Sign the mobile app in from Telegram's signed `initData`.
+///
+/// This is an authentication endpoint like `/login`, not an admin action: it
+/// takes no CSRF field and is reachable without a session. Admins receive a
+/// token for the whole admin API; guests receive a token for their own
+/// submissions dashboard only. Banned/unknown users get their Telegram id so
+/// the owner can add them.
+async fn app_session(State(ws): State<Arc<WebState>>, Form(form): Form<AppLoginForm>) -> Response {
+    let Some(bot_token) = ws
+        .app
+        .cfg
+        .bot_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return super::admin::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Telegram sign-in needs [telegram] bot_token",
+        );
+    };
+    let now = chrono::Utc::now().timestamp();
+    let user = match super::app_auth::validate_init_data(&form.init_data, bot_token, now) {
+        Ok(user) => user,
+        Err(err) => {
+            tracing::warn!(reason = %err, "mobile app sign-in rejected");
+            return super::admin::error(
+                StatusCode::UNAUTHORIZED,
+                "This Telegram sign-in is invalid or expired. Reopen the app from Telegram.",
+            );
+        }
+    };
+    let access = crate::bot::access::Access::new(ws.app.cfg.access.clone());
+    let bot_user = crate::tg::botapi::BotUser {
+        id: user.id,
+        username: user.username.clone(),
+        first_name: user.first_name.clone(),
+        is_bot: false,
+    };
+    let role = match access.resolve(&ws.app, &bot_user).await {
+        Ok(role) => role,
+        Err(err) => return WebError::from(err).into_response(),
+    };
+    if matches!(role, crate::bot::access::Role::Banned) {
+        return super::admin::error(
+            StatusCode::FORBIDDEN,
+            format!(
+                "This app is for archive members. Your Telegram ID is {}. \
+                 Ask the owner to add it to [access] guests or admins.",
+                user.id
+            ),
+        );
+    }
+    let admin = role.is_admin();
+    let app_role = if admin {
+        super::app_auth::AppRole::Admin
+    } else {
+        super::app_auth::AppRole::Guest
+    };
+    let token = match super::app_auth::mint_session(&ws.app_session_key, user.id, app_role, now) {
+        Ok(token) => token,
+        Err(err) => return WebError::from(err).into_response(),
+    };
+    // Only admins get archive-wide media access. Guests see metadata about
+    // their own submissions, never arbitrary blobs.
+    let media_ticket = if admin {
+        match super::app_auth::mint_media_ticket(&ws.app_media_key, now) {
+            Ok(ticket) => ticket,
+            Err(err) => return WebError::from(err).into_response(),
+        }
+    } else {
+        String::new()
+    };
+    Json(AppSessionView {
+        token,
+        csrf: ws.csrf.clone(),
+        media_ticket,
+        expires_in: super::app_auth::SESSION_TTL_SECS,
+        role: if admin { "admin" } else { "guest" },
+        user: AppUserView {
+            id: user.id,
+            label: bot_user.label(),
+        },
+    })
+    .into_response()
 }
 
 fn session_path(ws: &WebState) -> &str {
@@ -2334,10 +2439,19 @@ fn kind_label(kind: &str) -> &str {
     }
 }
 
-async fn jobs_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<JobsPage>> {
+async fn jobs_page(
+    State(ws): State<Arc<WebState>>,
+    Query(query): Query<JobPageQuery>,
+) -> WebResult<Json<JobsPage>> {
     let app = &ws.app;
     let now = chrono::Utc::now();
-    let jobs = app.db.call(|conn| job_db::list(conn, 50)).await?;
+    let limit = job_page_limit(query.limit, 50);
+    let before = query.before.filter(|id| *id > 0);
+    let jobs = app
+        .db
+        .call(move |conn| job_db::list_before(conn, limit, before))
+        .await?;
+    let next_cursor = next_job_cursor(&jobs, limit);
     let waiting = app
         .db
         .call(|conn| job_db::count_pending(conn, crate::jobs::KIND_IMPORT))
@@ -2349,7 +2463,20 @@ async fn jobs_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<JobsPage>>
             .collect::<Vec<_>>(),
         parallel: app.cfg.max_concurrent_imports,
         waiting,
+        next_cursor,
     }))
+}
+
+fn job_page_limit(requested: Option<i64>, default: i64) -> i64 {
+    requested.unwrap_or(default).clamp(1, 100)
+}
+
+fn next_job_cursor(jobs: &[job_db::Job], limit: i64) -> Option<i64> {
+    if jobs.len() as i64 == limit {
+        jobs.last().map(|job| job.id)
+    } else {
+        None
+    }
 }
 
 /// Re-run a failed import as a new job row, so the history keeps both attempts.
@@ -2499,10 +2626,19 @@ pub async fn status_payload(app: &AppState) -> crate::error::Result<Value> {
 
 // ---------------------------------------------------------------- import
 
-async fn import_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<ImportPage>> {
+async fn import_page(
+    State(ws): State<Arc<WebState>>,
+    Query(query): Query<JobPageQuery>,
+) -> WebResult<Json<ImportPage>> {
     let app = &ws.app;
     let now = chrono::Utc::now();
-    let jobs = app.db.call(|conn| job_db::list(conn, 15)).await?;
+    let limit = job_page_limit(query.limit, 15);
+    let before = query.before.filter(|id| *id > 0);
+    let jobs = app
+        .db
+        .call(move |conn| job_db::list_before(conn, limit, before))
+        .await?;
+    let next_cursor = next_job_cursor(&jobs, limit);
     let waiting = app
         .db
         .call(|conn| job_db::count_pending(conn, crate::jobs::KIND_IMPORT))
@@ -2515,6 +2651,7 @@ async fn import_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<ImportPa
         parallel: app.cfg.max_concurrent_imports,
         waiting,
         cookies: app.cfg.cookies_dir().display().to_string(),
+        next_cursor,
     }))
 }
 
