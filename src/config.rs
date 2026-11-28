@@ -42,6 +42,9 @@ pub struct Config {
     pub pixiv_backend: PixivBackend,
     pub twitter_backend: TwitterBackend,
     pub fanbox_backend: FanboxBackend,
+    /// User-Agent for native FANBOX requests; FANBOX ties a session to the
+    /// browser that minted it, so this should match that browser when set.
+    pub fanbox_user_agent: Option<String>,
     /// Create a Telegram-safe JPEG derivative when an imported photo exceeds the limits.
     pub auto_fit_telegram: bool,
     #[cfg(test)]
@@ -250,6 +253,7 @@ struct ImportSection {
     twitter_backend: TwitterBackend,
     #[serde(default)]
     fanbox_backend: FanboxBackend,
+    fanbox_user_agent: Option<String>,
     ffmpeg: Option<String>,
     timeout_secs: Option<u64>,
     max_concurrent: Option<usize>,
@@ -449,6 +453,11 @@ impl Config {
             pixiv_backend: file.import.pixiv_backend,
             twitter_backend: file.import.twitter_backend,
             fanbox_backend: file.import.fanbox_backend,
+            fanbox_user_agent: file
+                .import
+                .fanbox_user_agent
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
             auto_fit_telegram: file.import.auto_fit_telegram.unwrap_or(false),
             #[cfg(test)]
             pixiv_test_origin: None,
@@ -574,6 +583,8 @@ twitter_backend = "gallery-dl"  # "native" for signed-in individual X posts
 # Native X uses cookies/twitter.txt (or cookies/x.com.txt) with auth_token and ct0.
 fanbox_backend = "gallery-dl"  # "native" for individual FANBOX posts (needs curl)
 # Native FANBOX uses cookies/fanbox.txt with FANBOXSESSID; watches stay on gallery-dl.
+# Set this to the exporting browser's navigator.userAgent if FANBOX rejects the session.
+# fanbox_user_agent = ""
 ffmpeg = "ffmpeg"
 timeout_secs = {timeout}
 max_concurrent = 2
@@ -847,6 +858,7 @@ mod tests {
         assert_eq!(cfg.pixiv_backend, PixivBackend::GalleryDl);
         assert_eq!(cfg.twitter_backend, TwitterBackend::GalleryDl);
         assert_eq!(cfg.fanbox_backend, FanboxBackend::GalleryDl);
+        assert!(cfg.fanbox_user_agent.is_none());
         assert!(cfg.bot_token.is_none());
         assert!(!cfg.proxy_enabled());
         assert!(cfg.bot_enabled);
@@ -935,6 +947,26 @@ mod tests {
         assert_eq!(cfg.fanbox_backend, FanboxBackend::Native);
         std::fs::write(&path, "[import]\nfanbox_backend = \"other\"\n").unwrap();
         assert!(Config::load_from_home(dir.path().to_path_buf()).is_err());
+    }
+
+    #[test]
+    fn fanbox_user_agent_trims_and_ignores_blank_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[import]\nfanbox_user_agent = \"  Mozilla/5.0 Test  \"\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.fanbox_user_agent.as_deref(), Some("Mozilla/5.0 Test"));
+        std::fs::write(&path, "[import]\nfanbox_user_agent = \"   \"\n").unwrap();
+        assert!(
+            Config::load_from_home(dir.path().to_path_buf())
+                .unwrap()
+                .fanbox_user_agent
+                .is_none()
+        );
     }
 
     #[test]

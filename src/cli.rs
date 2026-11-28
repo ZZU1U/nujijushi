@@ -1043,6 +1043,16 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
         level,
         detail,
     });
+    if cfg.fanbox_backend == crate::config::FanboxBackend::Native {
+        checks.push(Check {
+            level: Level::Ok,
+            label: "Fanbox user agent".into(),
+            detail: cfg
+                .fanbox_user_agent
+                .clone()
+                .unwrap_or_else(|| "browser default (Firefox)".into()),
+        });
+    }
     let (level, detail) =
         match crate::source::rednote::session(&cfg, chrono::Utc::now().timestamp()) {
             Ok(Some(_)) => (Level::Ok, "native with cookies/rednote.txt".into()),

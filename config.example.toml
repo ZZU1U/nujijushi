@@ -27,6 +27,9 @@ twitter_backend = "gallery-dl"
 # Use "native" for individual FANBOX posts; needs curl on PATH and keeps watches on gallery-dl.
 # For supporter posts, export FANBOXSESSID in Netscape format to cookies/fanbox.txt.
 fanbox_backend = "gallery-dl"
+# FANBOX ties a session to the browser that minted it. Match that browser here
+# (navigator.userAgent) if the native import still gets 403 Forbidden.
+# fanbox_user_agent = ""
 ffmpeg = "ffmpeg"
 # Hard limit for one gallery-dl run, native post import, or native Pixiv feed scan.
 timeout_secs = 1800

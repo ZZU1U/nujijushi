@@ -26,6 +26,16 @@ use crate::error::{Error, Result};
 pub(super) const STAGING_PREFIX: &str = "fanbox-";
 const WEB_REFERER: &str = "https://www.fanbox.cc/";
 const JSON_ACCEPT: &str = "application/json, text/plain, */*";
+/// FANBOX ties a session to the browser that minted it, so present Firefox
+/// (the same headers gallery-dl's FANBOX extractor uses) instead of curl's UA.
+const DEFAULT_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0";
+
+fn user_agent(cfg: &Config) -> &str {
+    cfg.fanbox_user_agent
+        .as_deref()
+        .unwrap_or(DEFAULT_USER_AGENT)
+}
 
 pub(crate) struct Session {
     path: PathBuf,
@@ -165,6 +175,8 @@ async fn api_post(
         "-H".to_string(),
         format!("Accept: {JSON_ACCEPT}"),
         "-H".to_string(),
+        format!("User-Agent: {}", user_agent(cfg)),
+        "-H".to_string(),
         "Origin: https://www.fanbox.cc".to_string(),
         "-H".to_string(),
         format!("Referer: {WEB_REFERER}"),
@@ -212,6 +224,8 @@ async fn download(
         cfg.import_timeout_secs.to_string(),
         "--output".to_string(),
         path.display().to_string(),
+        "-H".to_string(),
+        format!("User-Agent: {}", user_agent(cfg)),
         "-H".to_string(),
         format!("Referer: {referer}"),
     ];
@@ -466,8 +480,28 @@ esac
         );
         assert!(log.contains("Origin: https://www.fanbox.cc\n"), "{log}");
         assert!(
+            log.contains(&format!("User-Agent: {DEFAULT_USER_AGENT}\n")),
+            "{log}"
+        );
+        assert!(
             log.contains("https://downloads.fanbox.cc/images/post/501/a.png\n"),
             "{log}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_custom_user_agent_matches_the_browser_that_minted_the_cookie() {
+        let fixture = Fixture::new();
+        let mut cfg = fixture.cfg();
+        cfg.fanbox_user_agent = Some("Mozilla/5.0 Custom/1.0".into());
+        fetch(&cfg, "https://www.fanbox.cc/@paper-bird/posts/501")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            fixture
+                .log()
+                .contains("User-Agent: Mozilla/5.0 Custom/1.0\n")
         );
     }
 
