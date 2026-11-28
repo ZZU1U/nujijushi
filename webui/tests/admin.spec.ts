@@ -594,8 +594,8 @@ test('table headers align with their rows and stick to the table scrollport', as
     post_id: null, active: false, retryable: false, track: false,
   }))
   const jobPage = { jobs, parallel: 2, waiting: 0 }
-  await page.route('**/api/v1/jobs', (route) => route.fulfill({ json: jobPage }))
-  await page.route('**/api/v1/import', (route) => route.fulfill({ json: { ...jobPage, cookies: '/archive/cookies' } }))
+  await page.route(/\/api\/v1\/jobs\?/, (route) => route.fulfill({ json: { ...jobPage, next_cursor: null } }))
+  await page.route(/\/api\/v1\/import\?/, (route) => route.fulfill({ json: { ...jobPage, cookies: '/archive/cookies', next_cursor: null } }))
   await page.setViewportSize({ width: 390, height: 740 })
   await signIn(page, '/jobs')
 
@@ -1067,4 +1067,30 @@ test('duplicate review shows same-source exact matches and retries failed visual
   }).toBe(0)
   await page.getByRole('button', { name: 'Refresh matches' }).click()
   await expect(status).toContainText('0 pending')
+})
+
+test('jobs and imports load older pages', async ({ page }) => {
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    db.exec('PRAGMA busy_timeout = 5000')
+    const stamp = new Date().toISOString()
+    const insert = db.prepare("INSERT INTO jobs (kind, payload, state, progress, total, created_at, updated_at) VALUES ('import', ?, 'done', 0, 0, ?, ?)")
+    for (let index = 0; index < 30; index++) insert.run('/tmp/paged-' + index, stamp, stamp)
+  } finally {
+    db.close()
+  }
+
+  await signIn(page, '/jobs')
+  const history = page.getByRole('table', { name: 'Job history' })
+  const rows = history.locator('tbody tr')
+  await expect(rows).toHaveCount(25)
+  await page.getByRole('button', { name: 'Load older jobs' }).click()
+  await expect.poll(() => rows.count()).toBeGreaterThan(25)
+
+  await page.getByRole('link', { name: 'import', exact: true }).click()
+  const imports = page.getByRole('table', { name: 'Import jobs' })
+  const importRows = imports.locator('tbody tr')
+  await expect(importRows).toHaveCount(10)
+  await page.getByRole('button', { name: 'Load older jobs' }).click()
+  await expect.poll(() => importRows.count()).toBeGreaterThan(10)
 })

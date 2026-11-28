@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react'
-import type { Job } from '../api'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { api, expired, type Job, type JobsPage } from '../api'
 import { ActionForm, JobBar, JobState, useActions, PageLink } from '../ui'
 import { Badge } from './Badge'
 import { DataTable, type Column } from './DataTable'
@@ -69,4 +69,60 @@ export function JobTable({ jobs, layout, empty }: {
 }) {
   return <DataTable {...layouts[layout]} rows={jobs} compact hideHeader={layout === 'recent'} empty={empty}
     rowKey={(job) => job.id} rowAttributes={(job) => ({ 'data-job': job.id, 'data-state': job.state })} />
+}
+
+
+/** Job-list paging shared by the Jobs and Import screens. */
+export function useJobPages<T extends JobsPage>(data: T, path: string, limit: number) {
+  const page = useActions()
+  const [extra, setExtra] = useState<Job[]>([])
+  const [cursor, setCursor] = useState<number | null>(data.next_cursor ?? null)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    setExtra([])
+    setCursor(data.next_cursor ?? null)
+    setFailed(false)
+  }, [data])
+
+  const jobs = useLiveJobs([...data.jobs, ...extra])
+
+  const load = useCallback(async () => {
+    if (!cursor || busy) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      const next = await api<T>(`${path}?limit=${limit}&before=${cursor}`)
+      const seen = new Set([...data.jobs, ...extra].map((job) => job.id))
+      const fresh = next.jobs.filter((job) => !seen.has(job.id))
+      setExtra((current) => [...current, ...fresh])
+      setCursor(next.next_cursor ?? null)
+      for (const job of fresh) {
+        if (job.active) void page.follow(job.id)
+      }
+    } catch (error) {
+      if (expired(error)) page.expire()
+      else setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }, [busy, cursor, data, extra, limit, page, path])
+
+  return { jobs, cursor, busy, failed, load }
+}
+
+export function LoadOlderJobs({ cursor, busy, failed, onLoad }: {
+  cursor: number | null
+  busy: boolean
+  failed: boolean
+  onLoad: () => void
+}) {
+  if (!cursor) return null
+  return <p className="load-older">
+    {failed && <span className="hint err">Could not load older jobs.</span>}{' '}
+    <button type="button" className="small ghost" onClick={onLoad} disabled={busy}>
+      {busy ? 'Loading…' : failed ? 'Retry' : 'Load older jobs'}
+    </button>
+  </p>
 }

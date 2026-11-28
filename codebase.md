@@ -225,10 +225,10 @@ count, never another user's identity or balance). Guests never receive a media
 ticket. The app document's CSP allows the Telegram SDK and Telegram iframes; the
 admin document keeps its strict frame policy.
 
-Job lists use an exclusive id cursor (`?limit=…&before=…`) so the mobile Jobs
-and Import screens can append older pages while new jobs keep appearing at the
-top. The React post grid also supports long-press selection and the existing
-`POST /api/v1/posts` bulk actions (`sel_<id>` plus approve/reject/queue).
+Job lists use an exclusive id cursor (`?limit=…&before=…`) so the admin and
+mobile Jobs/Import screens can append older pages while new jobs keep appearing
+at the top. The mobile post grid also supports long-press selection and the
+existing `POST /api/v1/posts` bulk actions (`sel_<id>` plus approve/reject/queue).
 
 `[web] base_path` mounts the whole router under one prefix. Axum strips the
 mount before dispatch, and the shell passes the prefix to React for browser

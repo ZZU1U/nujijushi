@@ -1,10 +1,10 @@
 import { PageLink } from '../components/PageLink'
 import type { JobsPage } from '../api'
-import { JobTable, useLiveJobs } from '../components/JobTable'
+import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
 
 export function Jobs({ data }: { data: JobsPage }) {
   const { parallel, waiting } = data
-  const jobs = useLiveJobs(data.jobs)
+  const { jobs, cursor, busy, failed, load } = useJobPages(data, '/jobs', 25)
   return <section className="panel">
     <h2>Jobs</h2>
     <p className="hint">
@@ -15,6 +15,7 @@ export function Jobs({ data }: { data: JobsPage }) {
     </p>
     <JobTable jobs={jobs} layout="history"
       empty={<p className="hint">No jobs yet. <PageLink href="/import">Import something</PageLink> or publish from the dashboard.</p>} />
+    <LoadOlderJobs cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />
     {jobs.length > 0 && <p className="hint" data-live-hint="">this list updates itself while something is running</p>}
   </section>
 }
