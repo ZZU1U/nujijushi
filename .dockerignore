@@ -16,6 +16,7 @@ webui/**
 !webui/package.json
 !webui/package-lock.json
 !webui/index.html
+!webui/app.html
 !webui/tsconfig.json
 !webui/vite.config.ts
 !webui/src/
