@@ -1,7 +1,7 @@
 export interface Session { csrf: string }
 export interface ActionResult { location?: string; message: string; job_ids: number[] }
 export type ActionFields = Record<string, string | number | boolean | null | undefined>
-export { action, api, expired, friendly, RequestError } from './api/client'
+export { action, api, expired, friendly, RequestError, setBearer } from './api/client'
 
 export interface Job {
   id: number

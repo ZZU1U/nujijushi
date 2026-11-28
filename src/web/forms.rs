@@ -11,6 +11,12 @@ pub struct LoginForm {
     pub next: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AppLoginForm {
+    /// Raw `Telegram.WebApp.initData` query string.
+    pub init_data: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct PostFilter {
     #[serde(default)]

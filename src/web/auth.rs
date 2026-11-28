@@ -1,12 +1,12 @@
 //! Admin authentication using the UI token or its derived session cookie.
 
 use axum::extract::{Request, State};
-use axum::http::{Uri, header};
+use axum::http::{Method, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use std::sync::Arc;
 
-use super::WebState;
+use super::{WebState, app_auth};
 
 pub const COOKIE: &str = "nujijushi_session";
 
@@ -27,6 +27,22 @@ pub(super) fn derive_at(token: &str, purpose: &str, base_path: &str) -> String {
     hasher.update(purpose.as_bytes());
     hasher.update(token.as_bytes());
     format!("{purpose}:{}", hasher.finalize().to_hex())
+}
+
+/// Raw 32-byte key for the stateless mobile-app credentials. This is separate
+/// from the cookie values so a token can never be replayed as a session cookie.
+pub(super) fn key_at(token: &str, purpose: &str, base_path: &str) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    if !base_path.is_empty() {
+        hasher.update(b"nujijushi-web-base-path\0");
+        hasher.update(base_path.as_bytes());
+        hasher.update(b"\0");
+    }
+    hasher.update(b"nujijushi-app-key-v1\0");
+    hasher.update(purpose.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(token.as_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -73,12 +89,28 @@ fn check_bearer(req: &Request, ws: &WebState) -> bool {
     values.next().is_none()
         && scheme.eq_ignore_ascii_case("bearer")
         && !token.is_empty()
-        && ws
+        && (ws
             .app
             .cfg
             .ui_token
             .as_deref()
             .is_some_and(|expected| constant_time_eq(token, expected.trim()))
+            || app_auth::verify_session(&ws.app_session_key, token, chrono::Utc::now().timestamp())
+                .is_some())
+}
+
+/// A media ticket in `?t=` authenticates `<img>` and `<video>` URLs, which
+/// cannot set an Authorization header inside the Telegram web view.
+fn media_ticket(req: &Request) -> Option<String> {
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        return None;
+    }
+    let path = req.uri().path();
+    if !(path.starts_with("/thumb/") || path.starts_with("/media/")) {
+        return None;
+    }
+    url::form_urlencoded::parse(req.uri().query()?.as_bytes())
+        .find_map(|(key, value)| (key == "t" && !value.is_empty()).then(|| value.into_owned()))
 }
 
 /// Middleware: everything except the login page and static assets requires a session.
@@ -91,11 +123,17 @@ pub async fn require_session(
     // Monitoring endpoints expose only health, build metadata and counts.
     if path == "/login"
         || path == "/api/v1/login"
+        || path == "/api/v1/app/session"
         || path.starts_with("/admin-assets/")
         || path == "/metrics"
         || path == "/healthz"
         || path == crate::bot::WEBHOOK_PATH
     {
+        return next.run(req).await;
+    }
+    if media_ticket(&req).is_some_and(|ticket| {
+        app_auth::verify_media_ticket(&ws.app_media_key, &ticket, chrono::Utc::now().timestamp())
+    }) {
         return next.run(req).await;
     }
     let api = path.starts_with("/api/v1/") || path == "/api/status";
@@ -174,6 +212,15 @@ mod tests {
         assert!(constant_time_eq("abc", "abc"));
         assert!(!constant_time_eq("abc", "abd"));
         assert!(!constant_time_eq("abc", "ab"));
+    }
+
+    #[test]
+    fn app_keys_are_scoped_and_stable() {
+        let key = key_at("secret", "app-session", "");
+        assert_eq!(key, key_at("secret", "app-session", ""));
+        assert_ne!(key, key_at("secret", "app-media", ""));
+        assert_ne!(key, key_at("other", "app-session", ""));
+        assert_ne!(key, key_at("secret", "app-session", "/archive"));
     }
 
     #[test]

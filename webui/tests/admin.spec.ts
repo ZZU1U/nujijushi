@@ -147,7 +147,7 @@ test('the admin works at a nested URL prefix', async ({ page }) => {
     const grid = url + '/posts?source=local'
     await page.goto(grid)
     await expect(page).toHaveURL(url + '/login?next=%2Fposts%3Fsource%3Dlocal')
-    await expect(page.locator('link[rel="stylesheet"]')).toHaveAttribute('href', new RegExp('^' + prefix + '/admin-assets/'))
+    await expect(page.locator('link[rel="stylesheet"]').first()).toHaveAttribute('href', new RegExp('^' + prefix + '/admin-assets/'))
     await page.getByLabel('ui token').fill(token)
     await page.getByRole('button', { name: 'unlock' }).click()
     await expect(page).toHaveURL(grid)

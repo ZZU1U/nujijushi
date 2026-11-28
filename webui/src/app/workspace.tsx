@@ -1,0 +1,178 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, expired, friendly, type ChannelsPage, type DashboardPage, type Job, type JobsPage, type PostDetailPage } from '../api'
+import { Actions, type PageActions } from '../context'
+import { Resource } from '../resource'
+import { setBackButton } from './telegram'
+import { readRoute, useLocation, type Route } from './router'
+import { AppLink, Empty } from './components'
+import type { AppSession } from './auth'
+import { Dashboard } from './screens/dashboard'
+import { Posts } from './screens/posts'
+import { PostDetail } from './screens/post_detail'
+import { QueueScreen, Queues } from './screens/queue'
+import { ImportScreen } from './screens/import'
+import { Jobs } from './screens/jobs'
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/** The API's own path for this route, used by ActionForm's refresh decision. */
+function serverPath(route: Route): string {
+  switch (route.name) {
+    case 'dashboard': return '/'
+    case 'posts': return '/posts'
+    case 'post': return '/posts/' + route.id
+    case 'queues': return '/channels'
+    case 'queue': return '/channels/' + route.id + '/queue'
+    case 'import': return '/import'
+    case 'jobs': return '/jobs'
+    default: return '/'
+  }
+}
+
+const tabs: { path: string; label: string; match: string[] }[] = [
+  { path: '/', label: 'Home', match: ['dashboard'] },
+  { path: '/posts', label: 'Posts', match: ['posts', 'post'] },
+  { path: '/queue', label: 'Queue', match: ['queues', 'queue'] },
+  { path: '/import', label: 'Import', match: ['import'] },
+  { path: '/jobs', label: 'Jobs', match: ['jobs'] },
+]
+
+export function Workspace({ session, onExpire, onSignOut }: {
+  session: AppSession
+  onExpire: () => void
+  onSignOut: () => void
+}) {
+  const { path, navigate } = useLocation()
+  const [notice, setNotice] = useState('')
+  const [jobs, setJobs] = useState(new Map<number, Job>())
+  const polling = useRef(new Map<number, { task: Promise<Job | undefined>; controller: AbortController }>())
+  const reported = useRef(new Set<number>())
+  const mounted = useRef(true)
+  const route = readRoute(path)
+  const routeKey = route.name + ('id' in route ? ':' + route.id : '')
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      for (const { controller } of polling.current.values()) controller.abort()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(''), 5000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  useEffect(() => {
+    setBackButton(route.name !== 'dashboard')
+  }, [route.name])
+
+  useEffect(() => {
+    document.title = 'nujijushi · ' + (route.name === 'dashboard' ? 'home' : route.name)
+  }, [route.name])
+
+  const follow = useCallback((id: number) => {
+    const existing = polling.current.get(id)
+    if (existing) return existing.task
+    const controller = new AbortController()
+    const task = (async () => {
+      try {
+        while (mounted.current) {
+          if (document.hidden) {
+            await sleep(1200)
+            continue
+          }
+          const job = await api<Job>('/jobs/' + id + '/status', { signal: controller.signal })
+          if (!mounted.current) return
+          setJobs((previous) => new Map(previous).set(id, job))
+          if (!job.active) {
+            if (!reported.current.has(id)) {
+              reported.current.add(id)
+              setNotice(job.message || job.kind_label + ' ' + job.state)
+            }
+            return job
+          }
+          await sleep(job.kind.includes('import') ? 1800 : 1000)
+        }
+      } catch (error) {
+        if (mounted.current) {
+          if (expired(error)) onExpire()
+          else setNotice('Could not check job status. ' + friendly(error))
+        }
+      } finally {
+        polling.current.delete(id)
+      }
+    })()
+    polling.current.set(id, { task, controller })
+    return task
+  }, [onExpire])
+
+  const page: PageActions = {
+    csrf: session.csrf,
+    path: serverPath(route),
+    navigate,
+    refresh: () => {},
+    guardNavigation: () => () => {},
+    expire: onExpire,
+    notice: setNotice,
+    follow,
+    jobs,
+    onReady: () => {},
+  }
+
+  return <Actions.Provider value={page}>
+    <div className="app-shell">
+      <header className="app-top">
+        <span className="app-brand"><span className="dot" />nujijushi</span>
+        <span className="app-top-title">{route.name === 'dashboard' ? 'Archive' : route.name}</span>
+        <button type="button" className="app-signout" onClick={onSignOut} title="Sign out">Sign out</button>
+      </header>
+      <main className="app-main" key={routeKey}>
+        <Screen route={route} />
+      </main>
+      <nav className="app-nav" aria-label="Main navigation">
+        {tabs.map((tab) => <AppLink key={tab.path} to={tab.path}
+          className={tab.match.includes(route.name) ? 'active' : ''}
+          aria-current={tab.match.includes(route.name) ? 'page' : undefined}>
+          <span className="app-nav-label">{tab.label}</span>
+        </AppLink>)}
+      </nav>
+      {notice && <div className="toasts" aria-live="polite">
+        <div className="toast"><span>{notice}</span><button type="button" className="ghost small" onClick={() => setNotice('')}>Dismiss</button></div>
+      </div>}
+    </div>
+  </Actions.Provider>
+}
+
+function Screen({ route }: { route: Route }) {
+  if (route.name === 'dashboard') {
+    return <Resource<DashboardPage> path="/dashboard" initialJobs={(data) => data.jobs}>
+      {(data) => <Dashboard data={data} />}
+    </Resource>
+  }
+  if (route.name === 'posts') return <Posts />
+  if (route.name === 'post') {
+    return <Resource<PostDetailPage> path={'/posts/' + route.id}
+      initialJobs={(data) => [data.merge_job, data.tag_review?.job ?? null]}>
+      {(data, reload) => <PostDetail data={data} reload={reload} />}
+    </Resource>
+  }
+  if (route.name === 'queues') {
+    return <Resource<ChannelsPage> path="/channels">
+      {(data) => <Queues data={data} />}
+    </Resource>
+  }
+  if (route.name === 'queue') return <QueueScreen id={route.id} />
+  if (route.name === 'import') return <ImportScreen />
+  if (route.name === 'jobs') {
+    return <Resource<JobsPage> path="/jobs" initialJobs={(data) => data.jobs}>
+      {(data) => <Jobs data={data} />}
+    </Resource>
+  }
+  return <div className="app-stack">
+    <Empty>That page does not exist.</Empty>
+    <AppLink className="button" to="/">Back to the dashboard</AppLink>
+  </div>
+}

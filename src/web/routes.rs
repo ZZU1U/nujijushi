@@ -15,8 +15,8 @@ use super::auth;
 use super::data::*;
 use super::forms;
 use super::forms::{
-    ChannelForm, FormMap, ImportForm, LoginForm, POST_PAGE_SIZES, PostDelete, PostDetailQuery,
-    PostEdit, PostFilter, PostTagAction, QueueAction, post_page_size,
+    AppLoginForm, ChannelForm, FormMap, ImportForm, LoginForm, POST_PAGE_SIZES, PostDelete,
+    PostDetailQuery, PostEdit, PostFilter, PostTagAction, QueueAction, post_page_size,
 };
 use crate::db::{
     channels as channel_db, jobs as job_db, posts as post_db, queue as queue_db, tags as tag_db,
@@ -108,6 +108,7 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/logout", post(logout))
         .route("/session", get(session))
         .route("/login", get(login_challenge).post(login_submit))
+        .route("/app/session", post(app_session))
         .route("/posts/cards", get(posts_more))
         .route("/jobs/{id}/status", get(super::admin::job))
         .route("/channels/{id}/queue/status", get(super::queue_status::get))
@@ -217,6 +218,93 @@ async fn login_submit(
         }
     }
     response
+}
+
+#[derive(serde::Serialize)]
+struct AppUserView {
+    id: i64,
+    label: String,
+}
+
+#[derive(serde::Serialize)]
+struct AppSessionView {
+    token: String,
+    csrf: String,
+    media_ticket: String,
+    expires_in: i64,
+    user: AppUserView,
+}
+
+/// Sign the mobile app in from Telegram's signed `initData`.
+///
+/// This is an authentication endpoint like `/login`, not an admin action: it
+/// takes no CSRF field and is reachable without a session. It admits admins
+/// only; everyone else gets their Telegram id so the owner can add them.
+async fn app_session(State(ws): State<Arc<WebState>>, Form(form): Form<AppLoginForm>) -> Response {
+    let Some(bot_token) = ws
+        .app
+        .cfg
+        .bot_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return super::admin::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Telegram sign-in needs [telegram] bot_token",
+        );
+    };
+    let now = chrono::Utc::now().timestamp();
+    let user = match super::app_auth::validate_init_data(&form.init_data, bot_token, now) {
+        Ok(user) => user,
+        Err(err) => {
+            tracing::warn!(reason = %err, "mobile app sign-in rejected");
+            return super::admin::error(
+                StatusCode::UNAUTHORIZED,
+                "This Telegram sign-in is invalid or expired. Reopen the app from Telegram.",
+            );
+        }
+    };
+    let access = crate::bot::access::Access::new(ws.app.cfg.access.clone());
+    let bot_user = crate::tg::botapi::BotUser {
+        id: user.id,
+        username: user.username.clone(),
+        first_name: user.first_name.clone(),
+        is_bot: false,
+    };
+    let role = match access.resolve(&ws.app, &bot_user).await {
+        Ok(role) => role,
+        Err(err) => return WebError::from(err).into_response(),
+    };
+    if !role.is_admin() {
+        return super::admin::error(
+            StatusCode::FORBIDDEN,
+            format!(
+                "This app is for archive admins. Your Telegram ID is {}. \
+                 Ask the owner to add it to [access] admins.",
+                user.id
+            ),
+        );
+    }
+    let token = match super::app_auth::mint_session(&ws.app_session_key, user.id, now) {
+        Ok(token) => token,
+        Err(err) => return WebError::from(err).into_response(),
+    };
+    let media_ticket = match super::app_auth::mint_media_ticket(&ws.app_media_key, now) {
+        Ok(ticket) => ticket,
+        Err(err) => return WebError::from(err).into_response(),
+    };
+    Json(AppSessionView {
+        token,
+        csrf: ws.csrf.clone(),
+        media_ticket,
+        expires_in: super::app_auth::SESSION_TTL_SECS,
+        user: AppUserView {
+            id: user.id,
+            label: bot_user.label(),
+        },
+    })
+    .into_response()
 }
 
 fn session_path(ws: &WebState) -> &str {
