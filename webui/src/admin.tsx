@@ -142,7 +142,11 @@ function Screen({ path, grids }: { path: string; grids: Map<string, GridSnapshot
   if (route === '/duplicates') return <Resource<DuplicatesPage> path={endpoint}>{(data) => <Duplicates data={data} />}</Resource>
   if (route === '/users') return <Resource<UsersPage> path={endpoint}>{(data) => <Users data={data} />}</Resource>
   if (route === '/settings') return <Resource<SettingsPage> path={endpoint}>{(data) => <Settings data={data} />}</Resource>
-  return <p>Page not found.</p>
+  return <section className="panel not-found">
+    <h1>Page not found</h1>
+    <p className="hint">There is no admin screen at <code>{route}</code>.</p>
+    <p><PageLink href="/">Back to the dashboard</PageLink></p>
+  </section>
 }
 
 function Workspace({ session, signOut }: { session: Session; signOut: (path: string) => void }) {

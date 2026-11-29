@@ -126,9 +126,35 @@ fn ui_page(path: &str) -> bool {
     ) || match path.split('/').collect::<Vec<_>>().as_slice() {
         ["", "posts", id]
         | ["", "posts", id, "delete"]
-        | ["", "channels", id, "edit" | "queue" | "preview"] => id.parse::<i64>().is_ok(),
+        | ["", "channels", id, "edit" | "queue" | "preview" | "delete"] => {
+            id.parse::<i64>().is_ok()
+        }
         _ => false,
     }
+}
+
+/// A browser navigating to a page, as opposed to `fetch`, an `<img>` or a
+/// stylesheet asking for a same-origin resource.
+fn browser_navigation_accepts(accept: Option<&str>) -> bool {
+    accept.is_some_and(|value| value.contains("text/html"))
+}
+
+fn document_navigation(req: &Request) -> bool {
+    matches!(*req.method(), Method::GET | Method::HEAD)
+        && browser_navigation_accepts(
+            req.headers()
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok()),
+        )
+}
+
+/// Paths that are resources, not browser screens: they must keep their own
+/// (usually JSON) responses instead of receiving the admin shell.
+fn resource_path(path: &str) -> bool {
+    ["/api/", "/admin-assets/", "/thumb/", "/media/"]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+        || matches!(path, "/healthz" | "/metrics")
 }
 
 pub(super) async fn navigation(
@@ -137,18 +163,28 @@ pub(super) async fn navigation(
     next: Next,
 ) -> Response {
     if matches!(*req.method(), Method::GET | Method::HEAD) {
-        let path = req.uri().path();
-        if app_page(path) {
+        let page = req.uri().path().trim_end_matches('/');
+        let page = if page.is_empty() { "/" } else { page };
+        let page = page.to_string();
+        if app_page(&page) {
             return match APP_SHELL {
                 Some(shell) => serve_shell(shell, &ws),
                 None => missing_shell(MISSING_APP_ASSETS),
             };
         }
-        if ui_page(path) {
+        if ui_page(&page) {
             return match SHELL {
                 Some(shell) => serve_shell(shell, &ws),
                 None => missing_shell(MISSING_ASSETS),
             };
+        }
+        // Every other browser navigation is the SPA's own "not found" screen.
+        // API clients and resource requests keep the fallback below them.
+        if document_navigation(&req)
+            && !resource_path(&page)
+            && let Some(shell) = SHELL
+        {
+            return serve_shell(shell, &ws);
         }
     }
     next.run(req).await
@@ -231,4 +267,69 @@ pub(super) async fn security_headers(req: Request, next: Next) -> Response {
         HeaderValue::from_static("same-origin"),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{browser_navigation_accepts, resource_path, ui_page};
+
+    #[test]
+    fn every_admin_link_resolves_to_the_browser_shell() {
+        for path in [
+            "/",
+            "/login",
+            "/posts",
+            "/posts/7",
+            "/posts/7/delete",
+            "/channels",
+            "/channels/7/edit",
+            "/channels/7/queue",
+            "/channels/7/preview",
+            "/channels/7/delete",
+            "/jobs",
+            "/import",
+            "/duplicates",
+            "/watches",
+            "/users",
+            "/settings",
+        ] {
+            assert!(ui_page(path), "{path} should serve the admin shell");
+        }
+        for path in [
+            "/posts/abc",
+            "/channels/abc/edit",
+            "/channels/7/delete/more",
+            "/setup",
+        ] {
+            assert!(!ui_page(path), "{path} is not an admin page");
+        }
+    }
+
+    #[test]
+    fn api_and_resource_paths_keep_their_own_responses() {
+        for path in [
+            "/api/v1/posts",
+            "/api/status",
+            "/admin-assets/assets/admin.js",
+            "/thumb/abc",
+            "/media/abc",
+            "/healthz",
+            "/metrics",
+        ] {
+            assert!(resource_path(path), "{path} is a resource");
+        }
+        for path in ["/posts", "/channels/7/delete", "/not-found"] {
+            assert!(!resource_path(path), "{path} is a page path");
+        }
+    }
+
+    #[test]
+    fn only_document_requests_get_the_shell_fallback() {
+        assert!(browser_navigation_accepts(Some(
+            "text/html,application/xhtml+xml,*/*"
+        )));
+        assert!(!browser_navigation_accepts(Some("application/json")));
+        assert!(!browser_navigation_accepts(Some("*/*")));
+        assert!(!browser_navigation_accepts(None));
+    }
 }

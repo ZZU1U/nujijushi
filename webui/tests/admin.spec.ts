@@ -232,6 +232,9 @@ test('a channel can be removed from its confirmation page', async ({ page }) => 
   }
   await signIn(page, '/channels/' + id + '/delete')
   await expect(page.getByRole('heading', { name: /Remove channel delete-me/ })).toBeVisible()
+  // A refresh is a real server navigation to the delete screen, not the SPA route.
+  await page.reload()
+  await expect(page.getByRole('heading', { name: /Remove channel delete-me/ })).toBeVisible()
   await expect(page.getByText(/cancel/i)).toBeVisible()
   await page.getByRole('button', { name: 'Remove channel' }).click()
   await expect(page).toHaveURL(base + '/channels')
@@ -455,6 +458,14 @@ for (const width of [390, 1440]) test('every admin screen fits a ' + width + 'px
     await expect(page.locator('.admin-shell main :is(h1, h2, form)').first(), { message: path }).toBeAttached()
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), { message: path }).toBe(width)
   }
+})
+
+test('unknown admin URLs show the not-found screen', async ({ page }) => {
+  await signIn(page, '/')
+  await page.goto(base + '/no-such-page')
+  await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible()
+  await page.getByRole('link', { name: 'Back to the dashboard' }).click()
+  await expect(page).toHaveURL(base + '/')
 })
 
 test('wide dashboard job columns scroll inside the table on mobile', async ({ page }) => {
