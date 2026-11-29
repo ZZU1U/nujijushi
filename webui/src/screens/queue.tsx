@@ -47,9 +47,10 @@ export function Queue({ data }: { data: QueuePage }) {
     </ul>}
     <QueueTable channel={channel} activity={activity} items={items} now={now} />
     {items.length > 0 && <p className="hint">
-      <b>est.</b> is when that post would go out if nobody interferes: the order is the
-      scheduler's own selection, the times come from the interval, the active hours and the
-      daily cap{eta_hint && <> — {eta_hint}</>}. Times are shown in {channel.tz}.
+      <b>order</b> is the scheduler's projected pick order and <b>est.</b> is when that post
+      would go out if nobody interferes; the actual draw is fresh at send time. The times come
+      from the interval, the active hours and the daily cap{eta_hint && <> — {eta_hint}</>}.
+      Times are shown in {channel.tz}.
     </p>}
   </section>
 }
@@ -88,6 +89,7 @@ function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel'
         data-live-state={item.state}>{item.state_label}</Badge>,
     },
     { label: 'prio', cell: (item) => item.priority },
+    { label: 'order', title: 'projected order if nobody interferes', cell: (item) => item.projected ?? '—' },
     { label: 'attempts', cell: (item) => item.attempts },
     { label: 'added', className: 'hint', cell: (item) => formatDateTime(item.added_at) },
     {

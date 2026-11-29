@@ -501,6 +501,7 @@ pub(super) struct QueueRow {
     pub stale_sending: bool,
     pub delivery: Option<queue_db::UnconfirmedDelivery>,
     pub priority: i64,
+    pub projected: Option<usize>,
     pub pinned: bool,
     pub attempts: i64,
     pub error: Option<String>,

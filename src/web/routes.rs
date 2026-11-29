@@ -2069,12 +2069,17 @@ async fn queue_page(
     // projection, so the ETA column and the preview page cannot disagree.
     let now = chrono::Utc::now();
     let stale_cutoff = now - chrono::Duration::seconds(crate::queue::lease::STALE_LEASE_SECS);
-    let planned: std::collections::HashMap<i64, chrono::DateTime<chrono::Utc>> =
-        crate::tg::publish::project_queue(app, &channel, entries.len().min(200))
-            .await?
-            .into_iter()
-            .map(|projected| (projected.queue_id, projected.slot))
-            .collect();
+    let projection =
+        crate::tg::publish::project_queue(app, &channel, entries.len().min(200)).await?;
+    let planned: std::collections::HashMap<i64, chrono::DateTime<chrono::Utc>> = projection
+        .iter()
+        .map(|projected| (projected.queue_id, projected.slot))
+        .collect();
+    let projected_order: std::collections::HashMap<i64, usize> = projection
+        .iter()
+        .enumerate()
+        .map(|(index, projected)| (projected.queue_id, index + 1))
+        .collect();
 
     let items: Vec<QueueRow> = entries
         .iter()
@@ -2095,6 +2100,7 @@ async fn queue_page(
                 stale_sending,
                 delivery: unresolved.remove(&entry.item.id),
                 priority: entry.item.priority,
+                projected: projected_order.get(&entry.item.id).copied(),
                 pinned: entry.item.pinned,
                 attempts: entry.item.attempts,
                 error: entry.item.last_error.clone(),

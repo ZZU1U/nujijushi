@@ -1624,6 +1624,11 @@ async fn the_queue_and_post_pages_show_when_a_post_goes_out() {
     let queue = h.page(&format!("/channels/{}/queue", channel.id)).await;
     let items = queue["items"].as_array().unwrap();
     assert!(items.iter().any(|item| item["eta_in"] == "30m"));
+    assert!(
+        items
+            .iter()
+            .all(|item| item["projected"].as_u64().is_some())
+    );
     let detail = h.page(&format!("/posts/{post_id}")).await;
     let item = items
         .iter()

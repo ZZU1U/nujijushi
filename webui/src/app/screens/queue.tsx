@@ -138,7 +138,7 @@ function QueueItem({ item, channel, now }: { item: QueueRow; channel: QueuePage[
       </div>
       <div className="hint">{item.artist}</div>
       <div className="app-snippet">{item.snippet}</div>
-      <div className="hint">{item.eta_at ? 'est. ' + formatChannelSlot(item.eta_at, channel.tz, now) + ' · ' + formatCountdown(item.eta_at, now) : 'not scheduled'}</div>
+      <div className="hint">{item.projected ? '#' + item.projected + ' · ' : ''}{item.eta_at ? 'est. ' + formatChannelSlot(item.eta_at, channel.tz, now) + ' · ' + formatCountdown(item.eta_at, now) : 'not scheduled'}</div>
       {item.error && <p className="hint err">{item.error}</p>}
       {busy
         ? <p className="hint">Send in progress…</p>
