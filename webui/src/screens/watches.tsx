@@ -42,7 +42,13 @@ export function Watches({ data, reload }: { data: WatchesPage; reload: (quiet?: 
           <p><a href={externalUrl(watch.url)} target="_blank" rel="noopener noreferrer">{watch.url}</a></p>
           <p className="hint">Last run {watch.last_run_at
             ? <time dateTime={watch.last_run_at}>{formatDateTime(watch.last_run_at)}</time>
-            : 'Never'}</p>
+            : 'Never'}
+            {watch.enabled && (watch.job && (watch.job.state === 'pending' || watch.job.state === 'running')
+              ? ' · checking now'
+              : watch.next_run_at
+                ? <> · next <time dateTime={watch.next_run_at}>{formatDateTime(watch.next_run_at)}</time></>
+                : ' · first check queued')}
+          </p>
           {watch.job ? <>
             <p><JobProgress initial={watch.job} /></p>
           </> : <>

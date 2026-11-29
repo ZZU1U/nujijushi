@@ -167,7 +167,7 @@ export interface PreviewPage {
 export interface JobsPage { jobs: Job[]; parallel: number; waiting: number; next_cursor: number | null }
 export interface ImportPage extends JobsPage { cookies: string }
 export interface WatchesPage {
-  watches: { id: number; name: string; url: string; initial_batch: number; enabled: boolean; last_run_at: string | null; job: Job | null }[]
+  watches: { id: number; name: string; url: string; initial_batch: number; enabled: boolean; last_run_at: string | null; next_run_at: string | null; job: Job | null }[]
 }
 export interface DuplicatePost {
   id: number; title: string | null; artist: string; source: string; url: string | null; state: string

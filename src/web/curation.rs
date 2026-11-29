@@ -46,6 +46,11 @@ pub async fn watches_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Wat
                         initial_batch: watch.initial_batch,
                         enabled: watch.enabled,
                         last_run_at: watch.last_run_at,
+                        next_run_at: if watch.enabled {
+                            watch.last_run_at.map(|at| at + chrono::Duration::days(1))
+                        } else {
+                            None
+                        },
                         job: job.as_ref().map(|job| job_view(job, now)),
                     })
                 })

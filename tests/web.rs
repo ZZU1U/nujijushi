@@ -1901,6 +1901,7 @@ fi
             .contains("1 added · 0 skipped (already archived) · 1 failed · 1 pending")
     );
     assert!(first_check["last_run_at"].as_str().is_some());
+    assert!(first_check["next_run_at"].as_str().is_some());
 
     let toggle_url = format!("/watches/{watch_id}/toggle");
     assert_eq!(
@@ -1914,7 +1915,9 @@ fi
         .await;
     assert_eq!(Harness::message(&pause), "Watch paused");
     assert_eq!(h.send(check(&h)).await.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(h.page("/watches").await["watches"][0]["enabled"], false);
+    let paused = h.page("/watches").await;
+    assert_eq!(paused["watches"][0]["enabled"], false);
+    assert!(paused["watches"][0]["next_run_at"].is_null());
 
     std::fs::remove_file(base.join("fail-2")).unwrap();
     let already_archived = h.post_only("6").await;
