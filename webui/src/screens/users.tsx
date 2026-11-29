@@ -1,6 +1,7 @@
 import type { UsersPage } from '../api'
 import { Badge } from '../components/Badge'
 import { DataTable, type Column } from '../components/DataTable'
+import { InfoTip } from '../components/InfoTip'
 import { ActionForm } from '../ui'
 import { formatDateTime } from '../time'
 
@@ -37,12 +38,17 @@ const columns: Column<UsersPage['users'][number]>[] = [
 
 export function Users({ data }: { data: UsersPage }) {
   return <section className="panel">
-    <h2>Bot users</h2>
-    <p className="hint">
-      Admins come from <code>[access] admins</code> in <code>config.toml</code> (or <code>$NUJIJUSHI_ADMINS</code>)
-      and cannot be demoted here. Everyone else is a row in the <code>users</code> table.
-      Guests only get what the <code>allow_*</code> switches permit — import by default.
-    </p>
+    <div className="panel-heading">
+      <h2>Bot users</h2>
+      <InfoTip label="How bot access works">
+        <p>
+          Admins come from <code>[access] admins</code> in <code>config.toml</code> (or <code>$NUJIJUSHI_ADMINS</code>)
+          and cannot be demoted here. Everyone else is a row in the <code>users</code> table.
+        </p>
+        <p>Guests only get what the <code>allow_*</code> switches permit — import by default.</p>
+        <p><b>today (UTC)</b> counts bot imports and queue actions against the configured daily quotas; admins are exempt.</p>
+      </InfoTip>
+    </div>
     <DataTable label="Bot users" rows={data.users} columns={columns} rowKey={(user) => user.tg_id}
       empty={<p className="hint">Nobody has messaged the bot yet.</p>} />
   </section>

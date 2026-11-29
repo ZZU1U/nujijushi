@@ -1338,6 +1338,27 @@ test('import feedback follows job state and celebrates observed success once', a
   expect(await effects()).toBe('100001 ')
 })
 
+test('page explanations open in a closable info tip', async ({ page }) => {
+  await signIn(page, '/jobs')
+  const jobs = page.getByLabel('About background jobs')
+  const jobsNote = page.getByRole('note').filter({ hasText: 'Publishing, uploading and importing' })
+  await expect(jobsNote).toBeHidden()
+  await jobs.click()
+  await expect(jobsNote).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(jobsNote).toBeHidden()
+
+  await page.goto(base + '/import')
+  await page.getByLabel('Import targets and options').click()
+  await expect(page.getByRole('note').filter({ hasText: 'One target per line' })).toBeVisible()
+  await page.mouse.click(5, 5)
+  await expect(page.getByRole('note').filter({ hasText: 'One target per line' })).toBeHidden()
+
+  await page.goto(base + '/users')
+  await page.getByLabel('How bot access works').click()
+  await expect(page.getByRole('note').filter({ hasText: 'today (UTC)' })).toBeVisible()
+})
+
 test('dashboard counters show exact totals on load and after a live refresh', async ({ page }) => {
   let job = browserJob(100099)
   let posts = 98

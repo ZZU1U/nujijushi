@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, expired, type JobsPage } from '../api'
+import { InfoTip } from '../components/InfoTip'
 import { PageLink } from '../components/PageLink'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
 import { useActions } from '../ui'
@@ -58,13 +59,20 @@ export function Jobs({ data }: { data: JobsPage }) {
   }
 
   return <section className="panel">
-    <h2>Jobs</h2>
-    <p className="hint">
-      Publishing, uploading and importing all happen here, in the background: the page you
-      clicked from returned at once and this list shows the real progress.
-      {' '}{parallel} import{parallel === 1 ? '' : 's'} run in parallel{waiting > 0 ? ', ' + waiting + ' waiting' : ''}
-      {' '}· raise <code>[import] max_concurrent</code> to do more at once.
-    </p>
+    <div className="panel-heading">
+      <h2>Jobs</h2>
+      <InfoTip label="About background jobs">
+        <p>
+          Publishing, uploading and importing all happen here, in the background: the page you
+          clicked from returned at once and this list shows the real progress.
+        </p>
+        <p>
+          {parallel} import{parallel === 1 ? '' : 's'} run in parallel{waiting > 0 ? ', ' + waiting + ' waiting' : ''}.
+          Raise <code>[import] max_concurrent</code> to do more at once.
+        </p>
+        <p>Active jobs update in place; new jobs started elsewhere appear with the banner above.</p>
+      </InfoTip>
+    </div>
     <form className="filters panel" onSubmit={(event) => event.preventDefault()}>
       <select name="kind" aria-label="Job kind" value={kind} onChange={(event) => apply('kind', event.target.value)}>
         <option value="">all kinds</option>
@@ -74,7 +82,7 @@ export function Jobs({ data }: { data: JobsPage }) {
         <option value="">all states</option>
         {(data.states ?? []).map((value) => <option key={value} value={value}>{value}</option>)}
       </select>
-      <span className="hint">{jobs.length} shown</span>
+      <span className="hint">{jobs.length} shown{waiting > 0 ? ' · ' + waiting + ' waiting' : ''}</span>
     </form>
     {newCount > 0 && <div className="new-posts" role="status">
       <span><b>{newCount}</b> new job{newCount === 1 ? '' : 's'} {newCount === 1 ? 'matches' : 'match'} this view.</span>
@@ -84,6 +92,5 @@ export function Jobs({ data }: { data: JobsPage }) {
     <JobTable jobs={jobs} layout="history"
       empty={<p className="hint">{kind || state ? 'No jobs match these filters.' : <>No jobs yet. <PageLink href="/import">Import something</PageLink> or publish from the dashboard.</>}</p>} />
     <LoadOlderJobs cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />
-    {jobs.length > 0 && <p className="hint" data-live-hint="">active jobs update in place; new jobs appear with the banner above</p>}
   </section>
 }

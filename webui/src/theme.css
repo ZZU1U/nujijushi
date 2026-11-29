@@ -107,6 +107,77 @@ td.mini img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; 
 
 .hint { color: var(--muted); font-size: .85rem; }
 .hint.err { color: var(--err); }
+
+.panel-heading { display: flex; align-items: center; gap: .45rem; margin-bottom: .75rem; }
+.panel-heading h2 { margin: 0; }
+.info-tip { position: relative; display: inline-flex; }
+.info-tip > summary {
+  list-style: none;
+  display: grid;
+  place-items: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--muted);
+  font: italic 700 .7rem/1 ui-serif, Georgia, serif;
+  cursor: pointer;
+  user-select: none;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.info-tip > summary::-webkit-details-marker { display: none; }
+.info-tip > summary:hover,
+.info-tip[open] > summary {
+  color: var(--accent);
+  border-color: rgba(125, 211, 252, .45);
+  background: rgba(125, 211, 252, .1);
+}
+.info-tip-body {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + .55rem);
+  left: 0;
+  width: min(24rem, calc(100vw - 2.5rem));
+  padding: .6rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 14px 34px #000a;
+  color: var(--muted);
+  font-size: .82rem;
+  font-weight: 400;
+  line-height: 1.5;
+  text-transform: none;
+  letter-spacing: 0;
+  animation: info-tip-in 120ms ease-out;
+}
+.info-tip-body::before {
+  content: "";
+  position: absolute;
+  top: -.38rem;
+  left: .5rem;
+  width: .62rem;
+  height: .62rem;
+  transform: rotate(45deg);
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+}
+.info-tip-body p { margin: 0; }
+.info-tip-body p + p { margin-top: .45rem; }
+.info-tip-body code { color: var(--text); }
+@keyframes info-tip-in {
+  from { opacity: 0; transform: translateY(-.2rem) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+@media (max-width: 640px) {
+  .info-tip-body { left: auto; right: 0; }
+  .info-tip-body::before { left: auto; right: .5rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .info-tip-body { animation: none; }
+}
 .badge { display: inline-block; padding: .05rem .45rem; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); font-size: .72rem; color: var(--muted); text-transform: lowercase; }
 .badge.green { color: var(--ok); border-color: #14532d; }
 .badge.red { color: var(--err); border-color: #7f1d1d; }
