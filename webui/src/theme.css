@@ -318,7 +318,7 @@ label input, label select, label textarea { margin-top: .25rem; color: var(--tex
 .grid-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 .8rem; }
 .fieldrow { display: flex; flex-wrap: wrap; gap: .8rem; align-items: flex-end; margin: .4rem 0; }
 .fieldrow label { margin-bottom: 0; min-width: 160px; }
-.form-actions { grid-column: 1 / -1; margin-top: .4rem; }
+.form-actions { grid-column: 1 / -1; margin-top: .4rem; display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
 
 .filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .new-posts {

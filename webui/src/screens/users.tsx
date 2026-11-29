@@ -30,7 +30,9 @@ const columns: Column<UsersPage['users'][number]>[] = [
   },
   {
     label: 'actions', hideLabel: true, className: 'actions',
-    cell: (user) => !user.config_admin && <ActionForm action="/users" className="inline" fields={{ tg_id: user.tg_id }}>
+    cell: (user) => user.config_admin
+      ? <span className="hint" title="Admins listed in [access] are managed in config.toml">Managed in config</span>
+      : <ActionForm action="/users" className="inline" fields={{ tg_id: user.tg_id }}>
       <button name="role" value="admin" className="small ghost" disabled={user.role === 'admin'}>Make admin</button>
       <button name="role" value="guest" className="small ghost" disabled={user.role === 'guest'}>Make guest</button>
       <button name="role" value="banned" className="small danger" disabled={user.role === 'banned'} data-confirm="Ban this user? They lose bot access until you set them back to Guest.">Ban</button>

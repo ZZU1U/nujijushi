@@ -162,11 +162,11 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
             <SwitchField name="silent" label="Silent" defaultChecked={channel.silent} />
             <SwitchField name="protect" label="Protect content" defaultChecked={channel.protect} />
           </div>
-          <div className="form-actions"><button type="submit">Save channel</button></div>
+          <div className="form-actions">
+            <button type="submit">Save channel</button>
+            <PageLink className="button small ghost" href={text('/channels/', channel.id, '/delete')}>Remove channel…</PageLink>
+          </div>
         </ActionForm>
-        <p className="hint danger-zone">
-          <PageLink href={text('/channels/', channel.id, '/delete')}>Remove channel…</PageLink>
-        </p>
       </section>
 
       <aside className="panel" data-live-caption="">
