@@ -7,11 +7,12 @@ import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
 import { AppLink, AppThumb, ConfirmSubmit, Empty } from '../components'
 import { formatChannelSlot, formatCountdown, useNow } from '../../time'
+import { ACTION } from '../../labels'
 
 export function Queues({ data }: { data: ChannelsPage }) {
   const now = useNow(30_000)
   return <div className="app-stack">
-    <h1 className="app-page-title">Queues</h1>
+    <h1 className="app-page-title">Queue</h1>
     {data.channels.length === 0
       ? <Empty>No channels yet. Add one in the admin UI.</Empty>
       : <div className="app-list">{data.channels.map((channel) => <AppLink key={channel.id} className="app-channel" to={'/queue/' + channel.id}>
@@ -20,8 +21,8 @@ export function Queues({ data }: { data: ChannelsPage }) {
           <span className="hint">{channel.tg_id} · next {channel.next_at ? formatCountdown(channel.next_at, now) : channel.next}</span>
         </span>
         <span className="app-row">
-          {channel.paused && <Badge tone="red">paused</Badge>}
-          {!channel.enabled && <Badge>off</Badge>}
+          {channel.paused && <Badge tone="red">Paused</Badge>}
+          {!channel.enabled && <Badge>Off</Badge>}
           <Badge tone="accent">{channel.queued}</Badge>
         </span>
       </AppLink>)}</div>}
@@ -73,13 +74,13 @@ function LiveQueue({ data, reload }: {
     && (job.state === 'pending' || job.state === 'running'))
 
   return <div className="app-stack">
-    <AppLink to="/queue" className="hint">← Queues</AppLink>
+    <AppLink to="/queue" className="hint">← Queue</AppLink>
     <header className="app-post-heading">
       <h1>{channel.title}</h1>
       <div className="app-row">
         <span className="hint">{channel.tg_id}</span>
-        {channel.paused && <Badge tone="red">paused</Badge>}
-        {!channel.enabled && <Badge>scheduling off</Badge>}
+        {channel.paused && <Badge tone="red">Paused</Badge>}
+        {!channel.enabled && <Badge>Scheduling off</Badge>}
         <Badge tone="accent">{activity.queued} queued</Badge>
       </div>
     </header>
@@ -127,25 +128,25 @@ function QueueItem({ item, channel, now }: { item: QueueRow; channel: QueuePage[
   const review = item.state === 'unknown' || item.stale_sending
   return <article className="app-queue-item">
     <div className="app-queue-art">
-      {item.thumb ? <AppThumb hash={item.thumb} /> : <span className="app-noimg">no media</span>}
-      {item.nsfw && <Badge tone="red" className="app-corner">nsfw</Badge>}
+      {item.thumb ? <AppThumb hash={item.thumb} /> : <span className="app-noimg">No media</span>}
+      {item.nsfw && <Badge tone="red" className="app-corner">NSFW</Badge>}
     </div>
     <div className="app-queue-main">
       <div className="app-row">
         <AppLink to={'/posts/' + item.post_id}>#{item.post_id}</AppLink>
         <Badge tone={review ? 'red' : undefined}>{item.state_label}</Badge>
-        {item.pinned && <Badge>pinned</Badge>}
+        {item.pinned && <Badge>Pinned</Badge>}
       </div>
       <div className="hint">{item.artist}</div>
       <div className="app-snippet">{item.snippet}</div>
-      <div className="hint">{item.projected ? '#' + item.projected + ' · ' : ''}{item.eta_at ? 'est. ' + formatChannelSlot(item.eta_at, channel.tz, now) + ' · ' + formatCountdown(item.eta_at, now) : 'not scheduled'}</div>
+      <div className="hint">{item.projected ? '#' + item.projected + ' · ' : ''}{item.eta_at ? 'Est. ' + formatChannelSlot(item.eta_at, channel.tz, now) + ' · ' + formatCountdown(item.eta_at, now) : 'not scheduled'}</div>
       {item.error && <p className="hint err">{item.error}</p>}
       {busy
         ? <p className="hint">Send in progress…</p>
         : <div className="app-queue-actions">
           {item.state === 'queued' && <ActionForm action="/publish" className="app-inline-form"
             fields={{ queue_id: item.id, back: '/channels/' + channel.id + '/queue' }}>
-            <ConfirmSubmit label="Publish now" confirmLabel="Send this post" />
+            <ConfirmSubmit label={ACTION.publishNow} confirmLabel="Send this post" />
           </ActionForm>}
           {review && <ActionForm action="/queue/action" className="app-inline-form"
             fields={{ id: item.id, channel: channel.id }}>

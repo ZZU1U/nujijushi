@@ -127,7 +127,7 @@ function SystemPanel({ system }: { system: SettingsPage['system'] }) {
         <dl className="facts">
           <dt>version</dt><dd>{system.version}</dd>
           {system.revision && <><dt>revision</dt><dd><code>{system.revision}</code></dd></>}
-          <dt>source</dt><dd>{system.dirty === true ? <Badge tone="amber">dirty build</Badge> : 'clean build'}</dd>
+          <dt>source</dt><dd>{system.dirty === true ? <Badge tone="amber">Dirty build</Badge> : 'clean build'}</dd>
         </dl>
       </div>
 
@@ -135,7 +135,7 @@ function SystemPanel({ system }: { system: SettingsPage['system'] }) {
         <h3>Scheduler</h3>
         <dl className="facts">
           <dt>state</dt>
-          <dd>{scheduler.stale ? <Badge tone="red">not running</Badge> : <Badge tone="green">running</Badge>}</dd>
+          <dd>{scheduler.stale ? <Badge tone="red">Not running</Badge> : <Badge tone="green">Running</Badge>}</dd>
           <dt>last tick</dt>
           <dd>{scheduler.last_tick ? <>{formatDateTime(scheduler.last_tick)} <span className="hint">({scheduler.age} ago)</span></> : 'never'}</dd>
         </dl>
@@ -146,15 +146,15 @@ function SystemPanel({ system }: { system: SettingsPage['system'] }) {
         <dl className="facts">
           <dt>bot</dt><dd>{system.bot_enabled ? `enabled · ${system.bot_mode}` : 'disabled'}</dd>
           <dt>token</dt>
-          <dd>{system.bot_token ? <Badge tone="green">present</Badge> : <Badge tone="red">missing</Badge>}</dd>
+          <dd>{system.bot_token ? <Badge tone="green">Present</Badge> : <Badge tone="red">Missing</Badge>}</dd>
         </dl>
       </div>
 
       <div className="system-card">
         <h3>Access</h3>
         <dl className="facts">
-          <dt>reputation</dt><dd>{system.guest_reputation ? 'guest reputation on' : 'guest reputation off'}</dd>
-          <dt>alerts</dt><dd>{system.queue_alerts ? 'queue alerts on' : 'queue alerts off'}</dd>
+          <dt>reputation</dt><dd>{system.guest_reputation ? 'Guest reputation on' : 'Guest reputation off'}</dd>
+          <dt>alerts</dt><dd>{system.queue_alerts ? 'Queue alerts on' : 'Queue alerts off'}</dd>
         </dl>
       </div>
 
@@ -162,16 +162,16 @@ function SystemPanel({ system }: { system: SettingsPage['system'] }) {
         <h3>Storage</h3>
         <dl className="facts">
           <dt>sinks</dt>
-          <dd>{system.storage_sinks.length > 0 ? system.storage_sinks.join(', ') : 'none configured'}</dd>
+          <dd>{system.storage_sinks.length > 0 ? system.storage_sinks.join(', ') : 'None configured'}</dd>
         </dl>
       </div>
 
       <div className="system-card">
         <h3>Instance</h3>
         <dl className="facts">
-          <dt>proxy</dt><dd>{system.proxy ? 'configured' : 'direct connection'}</dd>
+          <dt>proxy</dt><dd>{system.proxy ? 'Configured' : 'Direct connection'}</dd>
           <dt>base path</dt><dd><code>{system.base_path || '/'}</code></dd>
-          <dt>cookies</dt><dd>{system.secure_cookies ? 'secure' : 'not secure'}</dd>
+          <dt>cookies</dt><dd>{system.secure_cookies ? 'Secure' : 'Not secure'}</dd>
           <dt>data</dt><dd><code>{system.home}</code></dd>
         </dl>
       </div>

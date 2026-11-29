@@ -5,6 +5,7 @@ import { CaptionPreview } from '../../components/CaptionPreview'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
+import { ACTION, postStateLabel, ratingLabel } from '../../labels'
 import { formatCountdown, useNow } from '../../time'
 import { plural } from '../../utils'
 import { useThumbnailsOnly } from '../../preferences'
@@ -20,9 +21,9 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
     <header className="app-post-heading">
       <h1>{post.title || 'Post #' + post.id}</h1>
       <div className="app-row">
-        <Badge className={'state-' + post.state}>{capitalize(post.state)}</Badge>
-        {post.nsfw && <Badge tone="red">nsfw</Badge>}
-        <Badge>{post.rating}</Badge>
+        <Badge className={'state-' + post.state}>{postStateLabel(post.state)}</Badge>
+        {post.nsfw && <Badge tone="red">NSFW</Badge>}
+        <Badge>{ratingLabel(post.rating)}</Badge>
         <span className="hint">#{post.id} · {post.source}</span>
       </div>
       {post.artist && <p className="hint">{post.artist}{post.url && <> · <a href={post.url} target="_blank" rel="noopener noreferrer">source</a></>}</p>}
@@ -39,7 +40,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
       {visible.length === 0 ? <Empty>No visible media.</Empty> : <div className="app-media-strip">
         {visible.map((item) => <div key={item.id} className="app-media-item">
           <AppMedia hash={item.hash} thumb={item.thumb} video={item.is_video} thumbnailsOnly={thumbnailsOnly} alt="" />
-          {item.is_video && !thumbnailsOnly && <Badge>video</Badge>}
+          {item.is_video && !thumbnailsOnly && <Badge>Video</Badge>}
         </div>)}
       </div>}
       {media.length !== visible.length && <p className="hint">{media.length - visible.length} hidden item{media.length - visible.length === 1 ? ' is' : 's are'} not published.</p>}
@@ -52,10 +53,10 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
         : channels.length === 0
           ? <p className="hint">Add a channel in the admin UI first.</p>
           : <ActionForm action={'/posts/' + post.id + '/queue'} className="app-form">
-            <label>Destination
+            <label>Channel
               <ChannelSelect channels={channels} defaultValue={data.default_channel ?? ''} name="channel" required />
             </label>
-            <button type="submit">{data.guest_review && post.state === 'new' ? 'Approve and queue' : 'Add to queue'}</button>
+            <button type="submit">{data.guest_review && post.state === 'new' ? 'Approve and queue' : ACTION.addToQueue}</button>
           </ActionForm>}
       {queues.length === 0 ? <p className="hint">Not queued anywhere.</p> : <div className="app-list">
         {queues.map((queue) => <div key={queue.channel_id} className="app-delivery">
@@ -115,9 +116,9 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
       {captions.length === 0 ? <p className="hint">Add a channel to preview captions.</p> : captions.map((caption) => <details key={caption.tg_id} className="app-caption">
         <summary>
           <span>{caption.channel}</span>
-          <Badge tone={caption.allowed ? 'green' : 'red'}>{caption.allowed ? 'sendable' : 'vetoed'}</Badge>
-          {caption.spoiler && <Badge>spoiler</Badge>}
-          {caption.truncated && <Badge tone="amber">truncated</Badge>}
+          <Badge tone={caption.allowed ? 'green' : 'red'}>{caption.allowed ? 'Sendable' : 'Vetoed'}</Badge>
+          {caption.spoiler && <Badge>Spoiler</Badge>}
+          {caption.truncated && <Badge tone="amber">Truncated</Badge>}
         </summary>
         <CaptionPreview caption={caption.caption} />
         <p className="hint">{caption.length} chars · {plural(caption.messages, 'message')} · {caption.verdict}{caption.truncated ? ' · truncated' : ''}</p>

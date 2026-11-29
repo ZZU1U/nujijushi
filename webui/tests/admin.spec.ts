@@ -110,8 +110,8 @@ test.afterAll(async () => {
 
 async function signIn(page: Page, path: string) {
   await page.goto(base + path)
-  await page.getByLabel('ui token').fill(token)
-  await page.getByRole('button', { name: 'unlock' }).click()
+  await page.getByLabel('Token').fill(token)
+  await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page).toHaveURL(base + path)
 }
 function countDocuments(page: Page) {
@@ -209,14 +209,14 @@ test('the channel editor previews template edits and copies the caption', async 
 
   // form switches submit their hidden true/false value
   await template.fill('')
-  const silent = page.getByRole('switch', { name: 'silent', exact: true })
+  const silent = page.getByRole('switch', { name: 'Silent', exact: true })
   await silent.click()
   await page.getByRole('button', { name: 'Save channel' }).click()
   await expect(page.locator('.admin-notice')).toContainText('saved')
   await page.reload()
   await page.getByText('Advanced channel settings').click()
-  await expect(page.getByRole('switch', { name: 'silent', exact: true })).toHaveAttribute('aria-checked', 'true')
-  await page.getByRole('switch', { name: 'silent', exact: true }).click()
+  await expect(page.getByRole('switch', { name: 'Silent', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('switch', { name: 'Silent', exact: true }).click()
   await page.getByRole('button', { name: 'Save channel' }).click()
   await expect(page.locator('.admin-notice')).toContainText('saved')
 })
@@ -268,8 +268,8 @@ test('the admin works at a nested URL prefix', async ({ page }) => {
     await page.goto(grid)
     await expect(page).toHaveURL(url + '/login?next=%2Fposts%3Fsource%3Dlocal')
     await expect(page.locator('link[rel="stylesheet"]').first()).toHaveAttribute('href', new RegExp('^' + prefix + '/admin-assets/'))
-    await page.getByLabel('ui token').fill(token)
-    await page.getByRole('button', { name: 'unlock' }).click()
+    await page.getByLabel('Token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(page).toHaveURL(grid)
 
     const thumbnail = page.locator('.card.post img').first()
@@ -286,8 +286,8 @@ test('the admin works at a nested URL prefix', async ({ page }) => {
     await page.goBack()
     await expect(page).toHaveURL(grid)
 
-    await page.getByRole('button', { name: 'log out' }).click()
-    await expect(page.getByLabel('ui token')).toBeVisible()
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect(page.getByLabel('Token')).toBeVisible()
     await expect(page).toHaveURL(url + '/login?next=%2Fposts%3Fsource%3Dlocal')
     expect((await page.request.get(url + '/api/v1/session')).status()).toBe(401)
     expect(documents()).toBe(1)
@@ -348,8 +348,8 @@ test('queue on page 3 and return from a post in the same browser document', asyn
   await expect(page.locator('#bulk')).toHaveAttribute('data-grid-page', '3')
   const card = page.locator('.card.post').last()
   await card.locator('label.post-pick-area').click()
-  await page.getByLabel('Destination channel').selectOption('1')
-  await page.getByRole('button', { name: 'Queue', exact: true }).click()
+  await page.getByLabel('Channel').selectOption('1')
+  await page.getByRole('button', { name: 'Add to queue', exact: true }).click()
   await expect(card.getByText(/queued · art/i)).toBeVisible()
   await expect(card).not.toHaveClass(/pushed/)
   await expect(page).toHaveURL(base + path)
@@ -595,7 +595,7 @@ test('queue reflects publishes from both tabs and scheduler delivery without rel
   const own = queueRow(page, 20)
   const ownId = await own.getAttribute('data-queue')
   page.once('dialog', (dialog) => void dialog.accept())
-  await own.getByRole('button', { name: 'Publish', exact: true }).click()
+  await own.getByRole('button', { name: 'Publish now', exact: true }).click()
   const publishJob = (id: string | null) => page.locator('[data-publish-job]').filter({ hasText: 'Queue item #' + id })
   await expect(publishJob(ownId)).toContainText('Failed', { timeout: 12_000 })
 
@@ -606,7 +606,7 @@ test('queue reflects publishes from both tabs and scheduler delivery without rel
   other.once('dialog', (dialog) => void dialog.accept())
   const queuedElsewhere = other.waitForResponse((response) =>
     response.url().endsWith('/api/v1/publish') && response.request().method() === 'POST')
-  await elsewhere.getByRole('button', { name: 'Publish', exact: true }).click()
+  await elsewhere.getByRole('button', { name: 'Publish now', exact: true }).click()
   expect((await queuedElsewhere).status()).toBe(202)
   await page.bringToFront()
   await expect(publishJob(otherId)).toContainText('Failed', { timeout: 12_000 })
@@ -797,9 +797,9 @@ test('Posts applies card tags and archive queue defaults with overrides', async 
   await page.getByRole('link', { name: 'Clear tag' }).click()
   await expect(page).toHaveURL(/source=local/)
   expect(new URL(page.url()).searchParams.has('tag')).toBe(false)
-  await expect(page.getByLabel('Destination channel')).toHaveValue('2')
+  await expect(page.getByLabel('Channel')).toHaveValue('2')
   await card.getByRole('link', { name: /Open post/ }).click()
-  const queue = page.getByLabel('Destination', { exact: true })
+  const queue = page.getByLabel('Channel', { exact: true })
   await expect(queue).toHaveValue('2')
   await queue.selectOption('1')
   await page.getByRole('button', { name: 'Add to queue' }).click()
@@ -1329,8 +1329,8 @@ test('jobs can be filtered by kind and state', async ({ page }) => {
   await page.getByRole('combobox', { name: 'Job state' }).selectOption('done')
   await expect(page).toHaveURL(/state=done/)
   const kinds = page.getByRole('table', { name: 'Job history' }).locator('tbody tr td:nth-child(2)')
-  await expect(kinds.first()).toContainText('import')
-  expect((await kinds.allTextContents()).every((kind) => kind === 'import')).toBeTruthy()
+  await expect(kinds.first()).toContainText('Import')
+  expect((await kinds.allTextContents()).every((kind) => kind === 'Import')).toBeTruthy()
   await expect(page.getByRole('table', { name: 'Job history' })).toBeVisible()
 })
 
@@ -1397,8 +1397,8 @@ test('the sensitivity filter and thumbnail reveal work from the keyboard on Post
     await show.press('Enter')
     await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'none')
     await hide.press('Space')
-    await row.getByRole('button', { name: 'pin', exact: true }).click()
-    await expect(row.getByText('pinned', { exact: true })).toBeVisible()
+    await row.getByRole('button', { name: 'Pin', exact: true }).click()
+    await expect(row.getByText('Pinned', { exact: true })).toBeVisible()
     await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'blur(22px)')
 
     db.prepare("UPDATE queue SET state = 'sent', sent_at = ? WHERE post_id = ? AND channel_id = ?")

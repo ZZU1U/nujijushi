@@ -7,6 +7,7 @@ import { Thumbnail } from '../components/Thumbnail'
 import { channelPath, postPath } from '../routes'
 import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
 import { formatChannelSlot, formatCountdown, formatDateTime, useNow } from '../time'
+import { ACTION } from '../labels'
 
 export function Queue({ data }: { data: QueuePage }) {
   const { channel, activity, items, eta_hint } = data
@@ -18,7 +19,7 @@ export function Queue({ data }: { data: QueuePage }) {
   return <section className="panel" data-queue-revision={activity.revision}>
     <h2>Queue · {channel.title} <span className="hint">{channel.tg_id}</span></h2>
     <p className="hint">
-      <PageLink href={channelRoot + '/edit'}>settings</PageLink> · <PageLink href={channelRoot + '/preview'}>preview next slots</PageLink>
+      <PageLink href={channelRoot + '/edit'}>Settings</PageLink> · <PageLink href={channelRoot + '/preview'}>Preview next slots</PageLink>
     </p>
     {channel.enabled
       ? <ActionForm action={channelRoot + '/schedule'} className="inline">
@@ -68,14 +69,14 @@ function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel'
         {item.thumb && (item.nsfw
           ? <SensitiveThumbnail key={item.thumb} hash={item.thumb} postId={item.post_id} />
           : <Thumbnail hash={item.thumb} alt="" />)}
-        {item.nsfw && <Badge tone="red">nsfw</Badge>}
+        {item.nsfw && <Badge tone="red">NSFW</Badge>}
       </>,
     },
     {
       label: 'post',
       cell: (item) => <>
         <PageLink href={postPath(item.post_id)}>#{item.post_id}</PageLink>
-        {item.pinned && <Badge>pinned</Badge>}
+        {item.pinned && <Badge>Pinned</Badge>}
         <Badge tone="accent" data-role="publishing" hidden={(item.state !== 'sending' || item.stale_sending) && !publishing.has(item.id)}>
           publishing…
         </Badge>
@@ -117,8 +118,8 @@ function QueueActions({ item, channel }: { item: QueueRow; channel: QueuePage['c
   return <>
     {item.state === 'queued' && <ActionForm action="/publish" className="inline"
       fields={{ queue_id: item.id, back: channelRoot + '/queue' }}
-      data-confirm={`Queue post #${item.post_id} for ${channel.title}? The worker sends it in the background; this returns immediately.`}>
-      <button className="small" type="submit" title="publish this item now, ignoring the schedule">Publish</button>
+      data-confirm={`Publish post #${item.post_id} to ${channel.title} now? The worker sends it in the background; this returns immediately.`}>
+      <button className="small" type="submit" title="publish this item now, ignoring the schedule">{ACTION.publishNow}</button>
     </ActionForm>}
     <ActionForm id={'queue-action-' + item.id} action="/queue/action" className="inline"
       fields={{ id: item.id, channel: channel.id }}>
@@ -135,10 +136,10 @@ function QueueActions({ item, channel }: { item: QueueRow; channel: QueuePage['c
         </>
         : <>
           {item.state === 'held'
-            ? <PageLink className="button small" href={channelRoot + '/preview'}>review preview</PageLink>
+            ? <PageLink className="button small" href={channelRoot + '/preview'}>Review preview</PageLink>
             : <>
               <button name="action" value={item.pinned ? 'unpin' : 'pin'} className="small ghost">
-                {item.pinned ? 'unpin' : 'pin'}
+                {item.pinned ? ACTION.unpin : ACTION.pin}
               </button>
               {item.state !== 'skipped' && <button name="action" value="skip" className="small ghost">Skip</button>}
               {item.state !== 'queued' && <button name="action" value="reset" className="small ghost">Requeue</button>}

@@ -38,7 +38,7 @@ export function Watches({ data, reload }: { data: WatchesPage; reload: (quiet?: 
       {watches.length === 0 ? <><p className="hint">No watched sources yet.</p></> : null}
       {watches.map((watch, index) => <Fragment key={listKey(watch, index)}>
         <article className="panel inset" {...(watch.job ? { "data-job": watch.job.id, "data-state": watch.job.state } : {})}>
-          <h2>{watch.name}{" "}{!(watch.enabled) ? <><span className="badge amber">paused</span></> : null}</h2>
+          <h2>{watch.name}{" "}{!(watch.enabled) ? <><span className="badge amber">Paused</span></> : null}</h2>
           <p><a href={externalUrl(watch.url)} target="_blank" rel="noopener noreferrer">{watch.url}</a></p>
           <p className="hint">Last run {watch.last_run_at
             ? <time dateTime={watch.last_run_at}>{formatDateTime(watch.last_run_at)}</time>

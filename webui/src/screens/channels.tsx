@@ -5,25 +5,26 @@ import { Badge } from '../components/Badge'
 import { ChannelLinks } from '../components/ChannelLinks'
 import { DataTable, type Column } from '../components/DataTable'
 import { SwitchField } from '../components/Switch'
+import { NSFW_POLICY_OPTIONS, nsfwPolicyLabel } from '../labels'
 
 const columns: Column<ChannelSummaryRow>[] = [
   {
     label: 'alias',
-    cell: (channel) => <><code>{channel.alias}</code>{channel.discovered && <> <Badge>discovered</Badge></>}</>,
+    cell: (channel) => <><code>{channel.alias}</code>{channel.discovered && <> <Badge>Discovered</Badge></>}</>,
   },
   {
     label: 'channel',
     cell: (channel) => <>
       <PageLink href={text('/channels/', channel.id, '/edit')}>{channel.title}</PageLink>
       <div className="hint">{channel.tg_id}</div>
-      {channel.paused && <Badge tone="red">paused</Badge>}
-      {!channel.enabled && <Badge>disabled</Badge>}
+      {channel.paused && <Badge tone="red">Paused</Badge>}
+      {!channel.enabled && <Badge>Disabled</Badge>}
     </>,
   },
   { label: 'queue', cell: (channel) => channel.queued },
   { label: 'every', cell: (channel) => channel.interval + 'm' },
   { label: 'window', className: 'hint', cell: (channel) => channel.active },
-  { label: 'nsfw', cell: (channel) => <Badge>{channel.nsfw_policy}</Badge> },
+  { label: 'nsfw', cell: (channel) => <Badge>{nsfwPolicyLabel(channel.nsfw_policy)}</Badge> },
   { label: 'tags', className: 'hint', cell: (channel) => text(channel.tag_style, ' · ', channel.attribution) },
   { label: 'next', className: 'hint', cell: (channel) => channel.next },
   {
@@ -58,9 +59,7 @@ export function Channels({ data }: { data: ChannelsPage }) {
         <label>timezone<TextField name="tz" list="tz-zones" defaultValue={browserTimeZone} placeholder="Europe/Berlin" autoComplete="off" spellCheck="false" /></label>
         <label>nsfw policy
           <SelectField name="nsfw_policy" defaultValue="spoil">
-            <option value="spoil">spoil (blur + #nsfw)</option>
-            <option value="allow">allow</option>
-            <option value="reject">reject</option>
+            {NSFW_POLICY_OPTIONS.map((policy) => <option key={policy.value} value={policy.value}>{policy.label}</option>)}
           </SelectField>
         </label>
         <label>caption template
@@ -68,8 +67,8 @@ export function Channels({ data }: { data: ChannelsPage }) {
             {templates.map((t, index) => <Fragment key={listKey(t, index)}><option value={t}>{capitalize(t)}</option></Fragment>)}
           </SelectField>
         </label>
-        <SwitchField name="enabled" label="enable scheduled publishing now" />
-        <SwitchField name="include_source_tag" label="add source hashtag" defaultChecked />
+        <SwitchField name="enabled" label="Enable scheduled publishing now" />
+        <SwitchField name="include_source_tag" label="Add source hashtag" defaultChecked />
         <div className="form-actions"><button type="submit">Create channel</button></div>
       </ActionForm>
       <Timezones zones={timezones} />

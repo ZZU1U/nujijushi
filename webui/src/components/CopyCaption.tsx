@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { ACTION } from '../labels'
 
 /** Telegram markup is HTML; the clipboard should get the readable text. */
 export function plainCaption(html: string) {
@@ -8,7 +9,7 @@ export function plainCaption(html: string) {
   return (template.content.textContent ?? '').replace(/[ \t]+\n/g, '\n').trim()
 }
 
-export function CopyCaption({ caption, label = 'copy caption' }: {
+export function CopyCaption({ caption, label = ACTION.copyCaption }: {
   caption: string
   label?: string
 }) {
@@ -28,6 +29,6 @@ export function CopyCaption({ caption, label = 'copy caption' }: {
   }
 
   return <button type="button" className="small ghost copy-caption" onClick={copy} aria-live="polite">
-    {state === 'copied' ? 'copied' : state === 'failed' ? 'copy failed' : label}
+    {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : label}
   </button>
 }

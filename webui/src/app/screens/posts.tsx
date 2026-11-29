@@ -11,6 +11,7 @@ import { ChannelSelect } from '../../components/ChannelSelect'
 import { Actions, useActions } from '../../context'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
+import { ACTION, postStateLabel, ratingLabel } from '../../labels'
 import { AppLink, AppThumb, Empty, FilterChip } from '../components'
 import { formatShortDateTime } from '../../time'
 
@@ -125,7 +126,7 @@ export function Posts() {
         <FilterChip active={!applied.state} onClick={() => apply({ ...filters, state: '' })}>Not rejected</FilterChip>
         <FilterChip active={applied.state === 'all'} onClick={() => apply({ ...filters, state: 'all' })}>Any</FilterChip>
         {(data?.states ?? []).map((state) => <FilterChip key={state} active={applied.state === state}
-          onClick={() => apply({ ...filters, state })}>{capitalize(state)}</FilterChip>)}
+          onClick={() => apply({ ...filters, state })}>{postStateLabel(state)}</FilterChip>)}
       </div>
       <div className="app-chips" aria-label="Content filters">
         <FilterChip active={!applied.nsfw} onClick={() => apply({ ...filters, nsfw: '' })}>Any rating</FilterChip>
@@ -151,10 +152,10 @@ export function Posts() {
         <ActionForm action="/posts" fields={bulkFields} className="app-bulk-actions" onSaved={cancelSelection}>
           <button name="action" value="approve" disabled={selected.size === 0}>Approve</button>
           <button name="action" value="reject" className="ghost" disabled={selected.size === 0}>Reject</button>
-          <ChannelSelect channels={data?.channels ?? []} name="channel" aria-label="Destination channel"
-            emptyLabel="Choose channel" value={queueChannel}
+          <ChannelSelect channels={data?.channels ?? []} name="channel" aria-label="Channel"
+            emptyLabel="Choose a channel" value={queueChannel}
             onChange={(event) => setQueueChannel(event.target.value)} />
-          <button name="action" value="queue" disabled={selected.size === 0 || !queueChannel}>Queue</button>
+          <button name="action" value="queue" disabled={selected.size === 0 || !queueChannel}>{ACTION.addToQueue}</button>
         </ActionForm>
         <p className="hint">Tap posts to select them. Long-press works too.</p>
       </section>}
@@ -237,15 +238,15 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
     onContextMenu={(event) => { if (selecting || longPressed.current) event.preventDefault() }}>
     {selecting && <span className="app-select-dot" aria-hidden="true">{selected ? '✓' : ''}</span>}
     <AppLink className="app-post-thumb" to={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
-      {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">no media</span>}
+      {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">No media</span>}
       {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}
-      {card.nsfw && <Badge tone="red" className="app-corner">nsfw</Badge>}
+      {card.nsfw && <Badge tone="red" className="app-corner">NSFW</Badge>}
     </AppLink>
     <div className="app-post-meta">
       <div className="app-row">
         <AppLink className="app-post-id" to={'/posts/' + card.id}>#{card.id}</AppLink>
-        <Badge className={'state-' + card.state}>{capitalize(card.state)}</Badge>
-        <Badge>{card.rating}</Badge>
+        <Badge className={'state-' + card.state}>{postStateLabel(card.state)}</Badge>
+        <Badge>{ratingLabel(card.rating)}</Badge>
       </div>
       <div className="hint">{card.artist || card.source}</div>
       <div className="app-snippet">{card.snippet}</div>

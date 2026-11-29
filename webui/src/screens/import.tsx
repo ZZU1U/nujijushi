@@ -22,8 +22,8 @@ export function Import({ data }: { data: ImportPage }) {
             Cookies are read from <code>{cookies}</code> when a site needs them.
           </p>
           <p>
-            Pick a channel under <b>after import</b> to queue the new posts there when the import
-            finishes; <b>queue priority</b> orders them. Without a channel, imports stay archive-only.
+            Pick a channel under <b>After import</b> to queue the new posts there when the import
+            finishes; <b>Queue priority</b> orders them. Without a channel, imports stay archive-only.
           </p>
           <p>
             {parallel} import{parallel === 1 ? '' : 's'} {parallel === 1 ? 'runs' : 'run'} in parallel
@@ -37,18 +37,18 @@ export function Import({ data }: { data: ImportPage }) {
       }}>
         <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
         <div className="grid-form">
-          <label>after import
+          <label>After import
             <ChannelSelect channels={data.channels ?? []} name="channel" value={channel}
               emptyLabel="Do not queue" onChange={(event) => setChannel(event.target.value)} />
           </label>
-          <label>queue priority
+          <label>Queue priority
             <TextField name="priority" type="number" defaultValue={0} min="0" />
           </label>
         </div>
-        <SwitchField name="reuse_active" label="reuse an active import target" />
+        <SwitchField name="reuse_active" label="Reuse an active import target" />
         <div className="fieldrow">
           <button type="submit">Start import</button>
-          <span className="hint">each line is one job; the worker picks it up within seconds</span>
+          <span className="hint">Each line is one job; the worker picks it up within seconds</span>
         </div>
       </ActionForm>
     </section>
@@ -57,7 +57,7 @@ export function Import({ data }: { data: ImportPage }) {
       <div className="panel-heading">
         <h2>Jobs</h2>
         <span className="hint">{parallel} parallel{waiting > 0 ? ' · ' + waiting + ' waiting' : ''}</span>
-        <PageLink className="hint" href="/jobs">all jobs →</PageLink>
+        <PageLink className="hint" href="/jobs">All jobs →</PageLink>
       </div>
       <JobTable jobs={jobs} layout="imports" empty={<p className="hint">No jobs yet.</p>} />
       <LoadOlderJobs cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />

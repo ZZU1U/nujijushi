@@ -3,6 +3,7 @@ import { ActionForm, useActions, text, listKey, PageLink } from '../ui'
 import type { DashboardChannel, DashboardPage, Job, UnknownDelivery } from '../api'
 import { Badge } from '../components/Badge'
 import { ChannelLinks } from '../components/ChannelLinks'
+import { ACTION, nsfwPolicyLabel } from '../labels'
 import { DataTable, type Column } from '../components/DataTable'
 import { DeliveryActions } from '../components/DeliveryActions'
 import { JobTable } from '../components/JobTable'
@@ -184,15 +185,15 @@ function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; j
       cell: (channel) => <>
         <PageLink href={text('/channels/', channel.id, '/edit')}>{channel.title}</PageLink>
         <span className="hint">{channel.tg_id}</span>
-        {channel.paused && <Badge tone="red">paused</Badge>}
+        {channel.paused && <Badge tone="red">Paused</Badge>}
         {channel.failures > 0 && <Badge tone="red">{channel.failures} {channel.failures === 1 ? 'failure' : 'failures'}</Badge>}
         <Badge tone="accent" data-role="publishing"
-          hidden={!channel.publishing && !publishing.has(String(channel.id))}>publishing…</Badge>
+          hidden={!channel.publishing && !publishing.has(String(channel.id))}>Publishing…</Badge>
       </>,
     },
     { label: 'queue', cell: (channel) => <span data-role="queued">{channel.queued}</span> },
     { label: 'every', cell: (channel) => channel.interval + 'm' },
-    { label: 'nsfw', cell: (channel) => <Badge>{channel.nsfw_policy}</Badge> },
+    { label: 'nsfw', cell: (channel) => <Badge>{nsfwPolicyLabel(channel.nsfw_policy)}</Badge> },
     {
       label: 'next', className: 'hint',
       cell: (channel) => {
@@ -215,8 +216,8 @@ function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; j
       cell: (channel) => <>
         <ChannelLinks channelId={channel.id} />
         <ActionForm action="/publish" className="inline" fields={{ channel_id: channel.id, back: '/' }}
-          data-confirm={text('Queue a publish of the next post to ', channel.title, '? The worker sends it in the background; this returns immediately.')}>
-          <button className="small" type="submit" title="queue the next post for this channel, ignoring the schedule">Publish next</button>
+          data-confirm={text('Publish the next post to ', channel.title, ' now? This ignores the schedule; the worker sends it in the background and returns immediately.')}>
+          <button className="small" type="submit" title="publish the next queued post for this channel, ignoring the schedule">{ACTION.publishNext}</button>
         </ActionForm>
       </>,
     },
@@ -232,13 +233,13 @@ const storageColumns: Column<DashboardPage['storage'][number]>[] = [
   { label: 'done', cell: (sink) => sink.done },
   { label: 'pending', cell: (sink) => sink.pending },
   { label: 'failed', cell: (sink) => sink.failed > 0 ? <Badge tone="red">{sink.failed}</Badge> : 0 },
-  { label: 'No outgoing media', cell: (sink) => sink.blocked },
+  { label: 'blocked', title: 'no outgoing media', cell: (sink) => sink.blocked },
 ]
 
 const sendColumns: Column<DashboardPage['sends'][number]>[] = [
   { label: 'time', cell: (send) => formatDateTime(send.at_iso) },
   { label: 'channel', cell: (send) => send.channel },
   { label: 'post', cell: (send) => send.post_id && <PageLink href={'/posts/' + send.post_id}>#{send.post_id}</PageLink> },
-  { label: 'result', cell: (send) => send.ok ? <Badge tone="green">ok</Badge> : <Badge tone="red">fail</Badge> },
+  { label: 'result', cell: (send) => send.ok ? <Badge tone="green">OK</Badge> : <Badge tone="red">Fail</Badge> },
   { label: 'note', className: 'hint', cell: (send) => send.error },
 ]

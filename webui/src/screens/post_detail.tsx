@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { ActionForm, CaptionPreview, capitalize, PageLink } from '../ui'
+import { ActionForm, CaptionPreview, PageLink } from '../ui'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { CopyCaption } from '../components/CopyCaption'
 import type { PostDelivery, PostDetailPage } from '../api'
 import { formatChannelSlot, formatCountdown, useNow } from '../time'
+import { ACTION, postStateLabel, ratingLabel } from '../labels'
 import { plural } from '../utils'
 import { PostGallery } from './post_gallery'
 import { PostTags } from './post_tags'
@@ -51,11 +52,11 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
         {channels.length > 0 && <section className="panel">
           <h2>Add to queue</h2>
           <ActionForm action={endpoint + '/queue'} className="post-buttons" beforeSubmit={editor.flush}>
-            <label>Destination
-              <ChannelSelect channels={channels} defaultValue={default_channel ?? ''} name="channel" aria-label="Destination" required />
+            <label>Channel
+              <ChannelSelect channels={channels} defaultValue={default_channel ?? ''} name="channel" aria-label="Channel" required />
             </label>
             <button type="submit" className="small" disabled={!outgoing_count}>
-              {data.guest_review && editor.field('state') === 'new' ? 'Approve and queue' : 'Add to queue'}
+              {data.guest_review && editor.field('state') === 'new' ? 'Approve and queue' : ACTION.addToQueue}
             </button>
           </ActionForm>
         </section>}
@@ -66,10 +67,10 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
           {captions.length ? captions.map((caption, index) => <details key={caption.tg_id} className="caption-box" open={index === 0}>
             <summary>
               {caption.channel}
-              <Badge tone={caption.allowed ? 'green' : 'red'}>{caption.allowed ? 'sendable' : 'vetoed'}</Badge>
-              {caption.spoiler && <Badge>spoiler</Badge>}
-              {caption.truncated && <Badge tone="amber">truncated</Badge>}
-              {caption.eta_at && <span className="badge accent" title={caption.tz}>est. {formatChannelSlot(caption.eta_at, caption.tz, now)} · {formatCountdown(caption.eta_at, now)}</span>}
+              <Badge tone={caption.allowed ? 'green' : 'red'}>{caption.allowed ? 'Sendable' : 'Vetoed'}</Badge>
+              {caption.spoiler && <Badge>Spoiler</Badge>}
+              {caption.truncated && <Badge tone="amber">Truncated</Badge>}
+              {caption.eta_at && <span className="badge accent" title={caption.tz}>Est. {formatChannelSlot(caption.eta_at, caption.tz, now)} · {formatCountdown(caption.eta_at, now)}</span>}
             </summary>
             <CaptionPreview caption={caption.caption} />
             <div className="caption-actions">
@@ -128,12 +129,12 @@ function DeliveryPanel({ queues, now }: { queues: PostDelivery[]; now: Date }) {
         {queues.map((queue) => <li key={queue.channel_id}>
           <span className={'badge ' + deliveryTone(queue.state)}>{queue.state_label}</span>
           <span className="delivery-channel">{queue.alias || queue.channel}</span>
-          {queue.eta_at && <span className="hint" title={queue.tz}>est. {formatChannelSlot(queue.eta_at, queue.tz, now)} · {formatCountdown(queue.eta_at, now)}</span>}
+          {queue.eta_at && <span className="hint" title={queue.tz}>Est. {formatChannelSlot(queue.eta_at, queue.tz, now)} · {formatCountdown(queue.eta_at, now)}</span>}
           {(queue.state === 'queued' || queue.state === 'unknown' || queue.state === 'sending') &&
             <PageLink className="hint" href={'/channels/' + queue.channel_id + '/queue'}>
-              {queue.state === 'unknown' ? 'resolve' : 'queue'}
+              {queue.state === 'unknown' ? 'Resolve' : ACTION.viewQueue}
             </PageLink>}
-          {queue.url && <a className="hint" href={queue.url} target="_blank" rel="noopener noreferrer">open message ↗</a>}
+          {queue.url && <a className="hint" href={queue.url} target="_blank" rel="noopener noreferrer">Open message ↗</a>}
         </li>)}
       </ul>}
   </section>
@@ -152,7 +153,7 @@ function PostFields({ data, editor }: { data: PostDetailPage; editor: PostAutosa
     <div className="post-review-fields">
       <label>Rating
         <select name="rating" value={editor.field('rating')} onChange={(event) => editor.changeField('rating', event.target.value, true)}>
-          {ratings.map((rating) => <option value={rating} key={rating}>{rating}</option>)}
+          {ratings.map((rating) => <option value={rating} key={rating}>{ratingLabel(rating)}</option>)}
         </select>
       </label>
       <label>Sensitivity
@@ -184,14 +185,14 @@ function PostStateControl({ data, editor }: { data: PostDetailPage; editor: Post
   return <details ref={menu} className="post-state-menu" onKeyDown={(event) => {
     if (event.key === 'Escape' && menu.current?.open) close()
   }}>
-    <summary className={'badge post-state-toggle state-' + current} aria-label={'Post state: ' + capitalize(current)}>
-      <span>State</span><strong>{capitalize(current)}</strong>
+    <summary className={'badge post-state-toggle state-' + current} aria-label={'Post state: ' + postStateLabel(current)}>
+      <span>State</span><strong>{postStateLabel(current)}</strong>
     </summary>
     <div className="post-state-options">
       {data.guest_review && <GuestReview postId={data.post.id} flush={editor.flush} onSaved={close}
         busy={reviewing} onBusyChange={setReviewing} />}
       {options.map((state) => <button key={state} type="button" className="small ghost" disabled={state === current || reviewing}
-        onClick={() => { editor.changeField('state', state, true); close() }}>{capitalize(state)}</button>)}
+        onClick={() => { editor.changeField('state', state, true); close() }}>{postStateLabel(state)}</button>)}
     </div>
   </details>
 }

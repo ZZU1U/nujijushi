@@ -5,15 +5,16 @@ import { DataTable, type Column } from '../components/DataTable'
 import { InfoTip } from '../components/InfoTip'
 import { ActionForm } from '../ui'
 import { formatDateTime } from '../time'
+import { roleLabel } from '../labels'
 
 const columns: Column<UsersPage['users'][number]>[] = [
-  { label: 'user', cell: (user) => <>{user.label}{user.config_admin && <> <Badge>config</Badge></>}</> },
+  { label: 'user', cell: (user) => <>{user.label}{user.config_admin && <> <Badge>Config</Badge></>}</> },
   { label: 'id', className: 'hint', cell: (user) => user.tg_id },
   {
     label: 'role',
     cell: (user) => <>
-      <Badge tone={user.role === 'banned' ? 'red' : user.role === 'admin' ? 'green' : undefined}>{user.role}</Badge>
-      {user.db_role !== user.role && <span className="hint"> db: {user.db_role}</span>}
+      <Badge tone={user.role === 'banned' ? 'red' : user.role === 'admin' ? 'green' : undefined}>{roleLabel(user.role)}</Badge>
+      {user.db_role !== user.role && <span className="hint"> db: {roleLabel(user.db_role)}</span>}
     </>,
   },
   { label: 'archived', title: 'posts this user imported', cell: (user) => user.archived },
@@ -31,7 +32,7 @@ const columns: Column<UsersPage['users'][number]>[] = [
     label: 'actions', hideLabel: true, className: 'actions',
     cell: (user) => !user.config_admin && <ActionForm action="/users" className="inline" fields={{ tg_id: user.tg_id }}>
       <button name="role" value="admin" className="small ghost" disabled={user.role === 'admin'}>Make admin</button>
-      <button name="role" value="guest" className="small ghost" disabled={user.role === 'guest'}>Guest</button>
+      <button name="role" value="guest" className="small ghost" disabled={user.role === 'guest'}>Make guest</button>
       <button name="role" value="banned" className="small danger" disabled={user.role === 'banned'} data-confirm="Ban this user? They lose bot access until you set them back to Guest.">Ban</button>
     </ActionForm>,
   },

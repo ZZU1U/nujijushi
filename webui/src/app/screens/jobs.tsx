@@ -53,8 +53,7 @@ function JobsList({ data }: { data: JobsPage }) {
   return <div className="app-stack">
     <h1 className="app-page-title">Jobs</h1>
     <p className="hint">
-      Imports, publish sends and backups run in the background. {data.parallel} import
-      {data.parallel === 1 ? '' : 's'} run in parallel{data.waiting ? ', ' + data.waiting + ' waiting' : ''}.
+      Imports, publish sends and backups run in the background. {data.parallel} {data.parallel === 1 ? 'import runs' : 'imports run'} in parallel{data.waiting ? ', ' + data.waiting + ' waiting' : ''}.
     </p>
     {jobs.length === 0 ? <Empty>No jobs yet.</Empty> : <div className="app-list">
       {jobs.map((job) => <div key={job.id} className="app-job-wrap">

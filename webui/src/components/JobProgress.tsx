@@ -1,6 +1,7 @@
 import type { Job } from '../api'
 import { useActions } from '../context'
 import { Badge } from './Badge'
+import { jobStateLabel } from '../labels'
 
 export function useJob(initial: Job): Job {
   return useActions().jobs.get(initial.id) ?? initial
@@ -13,7 +14,7 @@ export function useLiveJobs(jobs: Job[]) {
 
 export function JobState({ state }: Pick<Job, 'state'>) {
   const tone = state === 'failed' ? 'red' : state === 'done' ? 'green' : undefined
-  return <Badge tone={tone} data-role="state">{state}</Badge>
+  return <Badge tone={tone} data-role="state">{jobStateLabel(state)}</Badge>
 }
 
 export function JobBar({ job }: { job: Job }) {

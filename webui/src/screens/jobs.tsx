@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, expired, type JobsPage } from '../api'
 import { InfoTip } from '../components/InfoTip'
+import { jobStateLabel, sentence } from '../labels'
 import { PageLink } from '../components/PageLink'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
 import { useActions } from '../ui'
@@ -67,7 +68,7 @@ export function Jobs({ data }: { data: JobsPage }) {
           clicked from returned at once and this list shows the real progress.
         </p>
         <p>
-          {parallel} import{parallel === 1 ? '' : 's'} run in parallel{waiting > 0 ? ', ' + waiting + ' waiting' : ''}.
+          {parallel} {parallel === 1 ? 'import runs' : 'imports run'} in parallel{waiting > 0 ? ', ' + waiting + ' waiting' : ''}.
           Raise <code>[import] max_concurrent</code> to do more at once.
         </p>
         <p>Active jobs update in place; new jobs started elsewhere appear with the banner above.</p>
@@ -75,12 +76,12 @@ export function Jobs({ data }: { data: JobsPage }) {
     </div>
     <form className="filters panel" onSubmit={(event) => event.preventDefault()}>
       <select name="kind" aria-label="Job kind" value={kind} onChange={(event) => apply('kind', event.target.value)}>
-        <option value="">all kinds</option>
-        {(data.kinds ?? []).map((option) => <option key={option.kind} value={option.kind}>{option.label}</option>)}
+        <option value="">All kinds</option>
+        {(data.kinds ?? []).map((option) => <option key={option.kind} value={option.kind}>{sentence(option.label)}</option>)}
       </select>
       <select name="state" aria-label="Job state" value={state} onChange={(event) => apply('state', event.target.value)}>
-        <option value="">all states</option>
-        {(data.states ?? []).map((value) => <option key={value} value={value}>{value}</option>)}
+        <option value="">All states</option>
+        {(data.states ?? []).map((value) => <option key={value} value={value}>{jobStateLabel(value)}</option>)}
       </select>
       <span className="hint">{jobs.length} shown{waiting > 0 ? ' · ' + waiting + ' waiting' : ''}</span>
     </form>

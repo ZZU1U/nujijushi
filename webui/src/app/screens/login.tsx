@@ -51,11 +51,11 @@ export function Login({ message, telegramAvailable, onLogin, onTelegram }: {
     <form className="app-login-card" onSubmit={submit}>
       <h2>Admin token</h2>
       <p className="hint">Use the UI token from your nujijushi configuration.</p>
-      <label>UI token
+      <label>Token
         <input name="token" type="password" value={token} onChange={(event) => setToken(event.target.value)}
           autoComplete="current-password" required autoFocus />
       </label>
-      <button type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Unlock'}</button>
+      <button type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       {error && <p className="action-error" role="alert">{error}</p>}
     </form>
   </main>

@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type DragEvent, type React
 import type { ActionFields, ActionResult, Media, PostDetailPage } from '../api'
 import { Thumbnail, thumbnailUrl } from '../components/Thumbnail'
 import { Badge } from '../components/Badge'
+import { ratingLabel } from '../labels'
 import { Switch } from '../components/Switch'
 import { useThumbnailsOnly } from '../preferences'
 import { appUrl } from '../paths'
@@ -179,10 +180,10 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
       {post.artist && <><dt>Artist</dt><dd>{post.artist_url
         ? <a href={externalUrl(post.artist_url)} target="_blank">{post.artist}</a> : post.artist}</dd></>}
       {post.url && <><dt>Source</dt><dd><a href={externalUrl(post.url)} target="_blank">Open original post</a></dd></>}
-      <dt>Rating</dt><dd>{post.rating}{' '}<Badge tone={post.nsfw ? 'red' : 'green'}>{post.nsfw ? 'nsfw' : 'sfw'}</Badge>
+      <dt>Rating</dt><dd><Badge tone={post.nsfw ? 'red' : 'green'}>{ratingLabel(post.rating)}</Badge>
         {' '}<span className="hint">override: {post.nsfw_override}</span></dd>
-      <dt>Imported</dt><dd className="hint">{formatDateTime(post.imported_at)}{submitter && <> · via telegram {submitter.label}
-        {!submitter.admin && <> <Badge tone="amber">guest</Badge></>}</>}</dd>
+      <dt>Imported</dt><dd className="hint">{formatDateTime(post.imported_at)}{submitter && <> · via Telegram {submitter.label}
+        {!submitter.admin && <> <Badge tone="amber">Guest</Badge></>}</>}</dd>
     </dl>
   </section>
 }

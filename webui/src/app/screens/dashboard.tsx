@@ -56,7 +56,7 @@ export function Dashboard({ data }: { data: DashboardPage }) {
       {recent_unknown.map((item) => <div key={item.id} className="app-unknown">
         <div className="app-row">
           <strong>{item.channel}</strong>
-          <Badge tone="red">{item.post_id ? 'post #' + item.post_id : 'queue item'}</Badge>
+          <Badge tone="red">{item.post_id ? 'Post #' + item.post_id : 'Queue item'}</Badge>
         </div>
         {item.error && <p className="hint err">{item.error}</p>}
         <div className="app-links">
@@ -78,8 +78,8 @@ export function Dashboard({ data }: { data: DashboardPage }) {
             <span className="hint">{channel.next_at ? 'next ' + formatCountdown(channel.next_at, now) : channel.next}</span>
           </span>
           <span className="app-row">
-            {channel.paused && <Badge tone="red">paused</Badge>}
-            {!channel.enabled && <Badge>off</Badge>}
+            {channel.paused && <Badge tone="red">Paused</Badge>}
+            {!channel.enabled && <Badge>Off</Badge>}
             <Badge tone="accent">{channel.queued}</Badge>
           </span>
         </AppLink>)}

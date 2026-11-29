@@ -168,8 +168,8 @@ test.beforeEach(async ({ page }) => {
 
 test('signs in with the admin token and browses posts', async ({ page }) => {
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   await expect(page.getByRole('navigation', { name: /main navigation/i })).toBeVisible()
 
   await page.getByRole('link', { name: 'Posts', exact: true }).click()
@@ -184,8 +184,8 @@ test('signs in with the admin token and browses posts', async ({ page }) => {
 
 test('the phone navigation underline follows the active tab', async ({ page }) => {
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   const nav = page.getByRole('navigation', { name: /main navigation/i })
   const underline = nav.locator('.nav-underline')
   const active = nav.locator('a.active')
@@ -206,8 +206,8 @@ test('the phone navigation underline follows the active tab', async ({ page }) =
 
 test('long-press selects posts and bulk approval refreshes the grid', async ({ page }) => {
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   await page.getByRole('link', { name: 'Posts', exact: true }).click()
   await expect(page.locator('.app-post-card').first()).toBeVisible()
 
@@ -229,14 +229,14 @@ test('signs in from Telegram initData and sends the bearer token', async ({ page
   await stubTelegram(page, telegramInitData(1))
   await page.goto(base + '/app')
   await expect(page.getByRole('navigation', { name: /main navigation/i })).toBeVisible()
-  await expect(page.getByLabel(/ui token/i)).toHaveCount(0)
+  await expect(page.getByLabel(/token/i)).toHaveCount(0)
   await expect.poll(() => headers.Authorization).toMatch(/^Bearer /)
 })
 
 test('post detail can swap full media for thumbnails', async ({ page }) => {
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   await page.getByRole('link', { name: 'Posts', exact: true }).click()
   await page.locator('.app-post-card').first().getByRole('link').first().click()
   const media = page.locator('.app-media').first()
@@ -249,8 +249,8 @@ test('post detail can swap full media for thumbnails', async ({ page }) => {
 
 test('the light theme keeps form controls and primary actions readable', async ({ page }) => {
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   await page.getByRole('link', { name: 'Posts', exact: true }).click()
   await page.locator('.app-post-card').first().getByRole('link').first().click()
   await expect(page.getByRole('heading', { name: 'Details' })).toBeVisible()
@@ -317,12 +317,12 @@ test('an unknown Telegram user is rejected with their id', async ({ page }) => {
 
 test('queue, import, and jobs screens render', async ({ page }) => {
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   await expect(page.getByRole('navigation', { name: /main navigation/i })).toBeVisible()
 
   await page.getByRole('link', { name: 'Queue', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Queues' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Queue' })).toBeVisible()
   await page.locator('.app-channel').first().click()
   await expect(page.getByRole('heading', { name: 'art' })).toBeVisible()
   await expect(page.getByRole('button', { name: /publish now/i })).toBeVisible()
@@ -337,8 +337,8 @@ test('queue, import, and jobs screens render', async ({ page }) => {
 
 test('queue actions refresh the queue', async ({ page }) => {
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   await page.getByRole('link', { name: 'Queue', exact: true }).click()
   await page.locator('.app-channel').first().click()
   await page.getByRole('button', { name: 'Pin', exact: true }).click()
@@ -347,8 +347,8 @@ test('queue actions refresh the queue', async ({ page }) => {
 
 test('jobs and import load more as the page scrolls', async ({ page }) => {
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   await page.getByRole('link', { name: 'Jobs', exact: true }).click()
   await expect(page.locator('.app-job-wrap')).toHaveCount(20)
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
@@ -363,11 +363,11 @@ test('jobs and import load more as the page scrolls', async ({ page }) => {
 test('the mobile layout has no horizontal overflow', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(base + '/app')
-  await page.getByLabel(/ui token/i).fill(token)
-  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
   await expect(page.getByRole('navigation', { name: /main navigation/i })).toBeVisible()
   await page.getByRole('link', { name: 'Queue', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Queues' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Queue' })).toBeVisible()
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(overflow).toBeLessThanOrEqual(1)
 })

@@ -342,9 +342,6 @@ td { padding: .35rem .45rem; border-bottom: 1px solid var(--line-soft); }
   background: var(--panel-2);
   padding: .04rem .38rem;
 }
-.badge.state-new, .badge.state-approved, .badge.state-rejected, .badge.state-archived {
-  text-transform: capitalize;
-}
 .badge.green { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
 .badge.red { color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, var(--line)); }
 .badge.amber, .badge.state-new {

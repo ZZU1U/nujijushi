@@ -2,14 +2,15 @@ import { Fragment } from 'react'
 import { ActionForm, TextField, text, listKey, externalUrl, useActions, PageLink } from '../ui'
 import type { DuplicatesPage, DuplicatePost, DuplicateImage } from '../api'
 import { Thumbnail } from '../components/Thumbnail'
+import { postStateLabel, sentence } from '../labels'
 
 function details(post: DuplicatePost) {
   return <>
     <div>
       <h3><PageLink href={text("/posts/", post.id)}>#{post.id}{post.title ? <> · {post.title}</> : null}</PageLink></h3>
       <p>{post.artist} · {post.url ? <><a href={externalUrl(post.url)} target="_blank" rel="noopener noreferrer">{post.source}</a></> : <>{post.source}</>}</p>
-      <p><span className="badge">{post.state}</span>
-        {post.queues.length ? post.queues.map((queue, index) => <Fragment key={listKey(queue, index)}><PageLink className="badge" href={text("/channels/", queue.channel_id, "/queue")}>{queue.alias} · {queue.state}</PageLink></Fragment>) : <><span className="hint">No queue or delivery history</span></>}
+      <p><span className="badge">{postStateLabel(post.state)}</span>
+        {post.queues.length ? post.queues.map((queue, index) => <Fragment key={listKey(queue, index)}><PageLink className="badge" href={text("/channels/", queue.channel_id, "/queue")}>{queue.alias} · {sentence(queue.state)}</PageLink></Fragment>) : <><span className="hint">No queue or delivery history</span></>}
       </p>
     </div>
   </>

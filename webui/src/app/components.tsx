@@ -4,6 +4,7 @@ import { Badge } from '../components/Badge'
 import { JobBar } from '../components/JobProgress'
 import { useActions } from '../context'
 import { capitalize } from '../utils'
+import { jobStateLabel, sentence } from '../labels'
 import { appHref } from './router'
 import { mediaUrl } from './auth'
 
@@ -78,13 +79,13 @@ export function Empty({ children }: { children: ReactNode }) {
 
 export function StateBadge({ state }: { state: string }) {
   const tone = state === 'failed' ? 'red' : state === 'done' ? 'green' : undefined
-  return <Badge tone={tone}>{capitalize(state)}</Badge>
+  return <Badge tone={tone}>{jobStateLabel(state)}</Badge>
 }
 
 export function JobLine({ job }: { job: Job }) {
   return <div className="app-job" data-state={job.state}>
     <div className="app-job-head">
-      <Badge>{job.kind_label}</Badge>
+      <Badge>{sentence(job.kind_label)}</Badge>
       <StateBadge state={job.state} />
       {job.post_id && <span className="hint">post #{job.post_id}</span>}
     </div>

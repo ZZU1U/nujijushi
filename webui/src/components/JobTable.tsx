@@ -7,19 +7,20 @@ import { useLiveJobs } from './JobProgress'
 import StatusMark from '../admin-ui/react-bits/StatusMark'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatDateTime } from '../time'
+import { ACTION, sentence } from '../labels'
 
 function RetryImport({ job, fromImport = false }: { job: Job; fromImport?: boolean }) {
   if (!job.retryable) return null
   return <ActionForm action="/jobs/retry" className={fromImport ? undefined : 'inline'}
     fields={{ id: job.id, back: fromImport ? '/import' : undefined }}>
     <button type="submit" className="small" title="Run this import again as a new job">
-      {fromImport ? 'Retry import' : 'retry'}
+      {fromImport ? 'Retry import' : ACTION.retry}
     </button>
   </ActionForm>
 }
 
 const id: Column<Job> = { label: '#', cell: (job) => job.id }
-const kind: Column<Job> = { label: 'kind', cell: (job) => <Badge>{job.kind_label}</Badge> }
+const kind: Column<Job> = { label: 'kind', cell: (job) => <Badge>{sentence(job.kind_label)}</Badge> }
 const target: Column<Job> = { label: 'target', className: 'hint job-target', cell: (job) => job.watch_id ? 'watch #' + job.watch_id : job.payload }
 function TableJobState({ job, celebrate = false }: { job: Job; celebrate?: boolean }) {
   const desktopMotion = useDesktopMotion()

@@ -5,6 +5,7 @@ import { formatChannelSlot, formatCountdown, useNow } from '../time'
 import { Thumbnail } from '../components/Thumbnail'
 import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
 import { plural } from '../utils'
+import { ACTION } from '../labels'
 
 export function Preview({ data }: { data: PreviewPage }) {
   const { channel, held, stopped, enable_item, items } = data
@@ -12,14 +13,14 @@ export function Preview({ data }: { data: PreviewPage }) {
   return <>
     <section className="panel">
       <h2>Next slots · {channel.title}{" "}<span className="hint">{channel.tg_id}</span></h2>
-      <p className="hint"><PageLink href={text("/channels/", channel.id, "/edit")}>settings</PageLink> · <PageLink href={text("/channels/", channel.id, "/queue")}>queue</PageLink> · times in {channel.tz}</p>
+      <p className="hint"><PageLink href={text("/channels/", channel.id, "/edit")}>Settings</PageLink> · <PageLink href={text("/channels/", channel.id, "/queue")}>{ACTION.viewQueue}</PageLink> · Times in {channel.tz}</p>
       {stopped ? <>
         <p className="hint">Scheduling is off for this channel. These times show when posts could go out after scheduling is enabled.</p>
       </> : null}
       {held ? <>
         <article className="slot">
           <header>
-            <span className="badge">held for review</span>
+            <span className="badge">Held for review</span>
             <PageLink href={text("/posts/", held.post_id)}>View artwork #{held.post_id}</PageLink>
             <span className="hint">{plural(held.media, 'item')} · {plural(held.messages, 'message')} · {held.reason}</span>
           </header>
@@ -30,12 +31,12 @@ export function Preview({ data }: { data: PreviewPage }) {
         {items.map((item, index) => <Fragment key={listKey(item, index)}>
           <article className="slot">
             <header>
-              <span className="badge">slot {item.slot}</span>
+              <span className="badge">Slot {item.slot}</span>
               <span className="hint">{formatChannelSlot(item.eta_at, channel.tz, now)} · {formatCountdown(item.eta_at, now)}</span>
               <PageLink href={text("/posts/", item.post_id)}>#{item.post_id}</PageLink>
               <span className="hint">{plural(item.media, 'item')} · {plural(item.messages, 'message')} · {item.reason}</span>
-              {item.spoiler ? <><span className="badge">spoiler</span></> : null}
-              {item.nsfw ? <><span className="badge red">nsfw</span></> : null}
+              {item.spoiler ? <><span className="badge">Spoiler</span></> : null}
+              {item.nsfw ? <><span className="badge red">NSFW</span></> : null}
             </header>
             {item.thumbs.length > 0 && <div className="preview-media">
               {item.thumbs.map((hash) => item.nsfw

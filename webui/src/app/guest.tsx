@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, expired, friendly } from '../api'
 import { Badge } from '../components/Badge'
-import { capitalize, externalUrl } from '../utils'
+import { externalUrl } from '../utils'
+import { postStateLabel, ratingLabel } from '../labels'
 import type { AppSession } from './auth'
 import { LoadMore, useInfiniteTrigger } from './components'
 import { setBackButton } from './telegram'
@@ -141,8 +142,8 @@ export function GuestHome({ session, onExpire, onSignOut }: {
               : <div className="app-list">
                 {posts.map((post) => <article key={post.id} className="app-guest-post">
                   <div className="app-row">
-                    <Badge className={'state-' + post.state}>{capitalize(post.state)}</Badge>
-                    <Badge>{post.rating}</Badge>
+                    <Badge className={'state-' + post.state}>{postStateLabel(post.state)}</Badge>
+                    <Badge>{ratingLabel(post.rating)}</Badge>
                     <span className="hint">{post.media_count} item{post.media_count === 1 ? '' : 's'}</span>
                   </div>
                   <strong>{post.title || post.source + ' / ' + post.source_id}</strong>

@@ -9,6 +9,7 @@ import { Actions, ActionForm, useActions, PageLink } from './ui'
 import { NavUnderline, useNavUnderline } from './components/NavUnderline'
 import { Resource } from './resource'
 import { apiUrl, appPath, appUrl } from './paths'
+import { ACTION } from './labels'
 import { Channels } from './screens/channels'
 import { ChannelDelete } from './screens/channel_delete'
 import { ChannelEdit } from './screens/channel_edit'
@@ -73,8 +74,8 @@ function Login({ onLogin }: { onLogin: (session: Session, path: string) => void 
     <h1><span className="dot" /> nujijushi</h1>
     <p className="hint">Use the UI token from your nujijushi configuration.</p>
     <form className="card" method="post" action={apiUrl('/login')} onSubmit={submit}>
-      <label>ui token <input name="token" type="password" value={token} onChange={(event) => setToken(event.target.value)} autoFocus required /></label>
-      <button type="submit" disabled={busy}>Unlock</button>
+      <label>Token <input name="token" type="password" value={token} onChange={(event) => setToken(event.target.value)} autoFocus required /></label>
+      <button type="submit" disabled={busy}>{ACTION.signIn}</button>
       {error && <p className="action-error" role="alert">{error}</p>}
     </form>
   </main>
@@ -292,7 +293,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
             aria-current={tab === href ? 'page' : undefined}>{label}</PageLink>)}</nav>
         </details>
         <ActionForm action="/logout" className="inline" beforeSubmit={async () => await navigationGuard.current?.() ?? true}>
-          <button className="link" type="submit">log out</button>
+          <button className="link" type="submit">{ACTION.signOut}</button>
         </ActionForm>
       </header>
       {notice && <div className="admin-notice" role="status">{notice}<button className="small ghost" onClick={() => setNotice('')}>Dismiss</button></div>}

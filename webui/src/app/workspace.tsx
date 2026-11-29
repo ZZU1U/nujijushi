@@ -16,6 +16,20 @@ import { Jobs } from './screens/jobs'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+/** The short section name shown in the phone top bar. */
+function sectionTitle(name: Route['name']): string {
+  switch (name) {
+    case 'dashboard': return 'Archive'
+    case 'posts': return 'Posts'
+    case 'post': return 'Post'
+    case 'queues': return 'Queue'
+    case 'queue': return 'Queue'
+    case 'import': return 'Import'
+    case 'jobs': return 'Jobs'
+    default: return 'Archive'
+  }
+}
+
 /** The API's own path for this route, used by ActionForm's refresh decision. */
 function serverPath(route: Route): string {
   switch (route.name) {
@@ -73,7 +87,7 @@ export function Workspace({ session, onExpire, onSignOut }: {
   }, [route.name])
 
   useEffect(() => {
-    document.title = 'nujijushi · ' + (route.name === 'dashboard' ? 'home' : route.name)
+    document.title = 'nujijushi · ' + (route.name === 'dashboard' ? 'home' : sectionTitle(route.name).toLowerCase())
   }, [route.name])
 
   const follow = useCallback((id: number) => {
@@ -129,7 +143,7 @@ export function Workspace({ session, onExpire, onSignOut }: {
     <div className="app-shell">
       <header className="app-top">
         <span className="app-brand"><span className="dot" />nujijushi</span>
-        <span className="app-top-title">{route.name === 'dashboard' ? 'Archive' : route.name}</span>
+        <span className="app-top-title">{sectionTitle(route.name)}</span>
         <button type="button" className="app-signout" onClick={onSignOut} title="Sign out">Sign out</button>
       </header>
       <main className="app-main" key={routeKey}>

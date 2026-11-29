@@ -91,10 +91,10 @@ function ImportForm({ data }: { data: ImportPage }) {
             <input name="priority" type="number" defaultValue={0} min={0} />
           </label>
         </div>
-        <SwitchField name="reuse_active" label="reuse an active import target" />
+        <SwitchField name="reuse_active" label="Reuse an active import target" />
         <button type="submit">Start import</button>
       </ActionForm>
-      <p className="hint">{data.parallel} import{data.parallel === 1 ? '' : 's'} run in parallel{data.waiting ? ', ' + data.waiting + ' waiting' : ''}.</p>
+      <p className="hint">{data.parallel} {data.parallel === 1 ? 'import runs' : 'imports run'} in parallel{data.waiting ? ', ' + data.waiting + ' waiting' : ''}.</p>
     </section>
 
     <section className="app-panel">

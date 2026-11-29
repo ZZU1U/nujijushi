@@ -7,6 +7,7 @@ import { DataTable, type Column } from '../components/DataTable'
 import { SwitchField } from '../components/Switch'
 import { formatDateTime } from '../time'
 import { plural } from '../utils'
+import { ACTION, attributionLabel, nsfwPolicyOptionLabel, parseModeLabel } from '../labels'
 import type { ChannelEditPage, ChannelSend, TemplatePreview } from '../api'
 
 const sendColumns: Column<ChannelSend>[] = [
@@ -17,12 +18,12 @@ const sendColumns: Column<ChannelSend>[] = [
       ? <PageLink href={'/posts/' + send.post_id}>#{send.post_id}</PageLink>
       : '—',
   },
-  { label: 'result', cell: (send) => send.ok ? <Badge tone="green">ok</Badge> : <Badge tone="red">fail</Badge> },
+  { label: 'result', cell: (send) => send.ok ? <Badge tone="green">OK</Badge> : <Badge tone="red">Fail</Badge> },
   { label: 'note', className: 'hint', cell: (send) => send.error },
   {
     label: 'telegram', hideLabel: true,
     cell: (send) => send.url
-      ? <a href={send.url} target="_blank" rel="noopener noreferrer">message ↗</a>
+      ? <a href={send.url} target="_blank" rel="noopener noreferrer">Open message ↗</a>
       : '—',
   },
 ]
@@ -72,13 +73,13 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
       <section className="panel">
         <h2>{channel.title}{" "}<span className="hint">{channel.tg_id}</span>{" "}<code>{channel.alias}</code></h2>
         <p className="hint">
-          <PageLink href={text("/channels/", channel.id, "/queue")}>open queue</PageLink> ·
-          <PageLink href={text("/channels/", channel.id, "/preview")}>preview next slots</PageLink>
+          <PageLink href={text("/channels/", channel.id, "/queue")}>{ACTION.viewQueue}</PageLink> ·{' '}
+          <PageLink href={text("/channels/", channel.id, "/preview")}>Preview next slots</PageLink>
           {channel.paused ? <>
             <span className="badge red">
               {channel.failures > 0
-                ? 'paused after ' + channel.failures + (channel.failures === 1 ? ' failure' : ' failures')
-                : 'paused manually'}
+                ? 'Paused after ' + channel.failures + (channel.failures === 1 ? ' failure' : ' failures')
+                : 'Paused manually'}
             </span>
           </> : null}
         </p>
@@ -96,7 +97,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
             </label>
             <label>nsfw policy
               <SelectField defaultValue={channel.nsfw_policy} name="nsfw_policy">
-                {policies.map((p, index) => <Fragment key={listKey(p, index)}><option value={p}>{p}</option></Fragment>)}
+                {policies.map((policy, index) => <Fragment key={listKey(policy, index)}><option value={policy}>{nsfwPolicyOptionLabel(policy)}</option></Fragment>)}
               </SelectField>
             </label>
           </div>
@@ -115,12 +116,12 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
               <label>max tags<TextField name="max_tags" type="number" min="0" defaultValue={channel.max_tags} /></label>
               <label>attribution
                 <SelectField defaultValue={channel.attribution} name="attribution">
-                  {attributions.map((a, index) => <Fragment key={listKey(a, index)}><option value={a}>{a}</option></Fragment>)}
+                  {attributions.map((a, index) => <Fragment key={listKey(a, index)}><option value={a}>{attributionLabel(a)}</option></Fragment>)}
                 </SelectField>
               </label>
               <label>parse mode
                 <SelectField defaultValue={channel.parse_mode} name="parse_mode">
-                  {parse_modes.map((m, index) => <Fragment key={listKey(m, index)}><option value={m}>{m}</option></Fragment>)}
+                  {parse_modes.map((m, index) => <Fragment key={listKey(m, index)}><option value={m}>{parseModeLabel(m)}</option></Fragment>)}
                 </SelectField>
                 <span className="field-hint">Must match the template's markup — the built-in presets use HTML.</span>
               </label>
@@ -153,10 +154,10 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
 
           </details>
           <div className="switches">
-            <SwitchField name="enabled" label="enabled" defaultChecked={channel.enabled} />
-            <SwitchField name="include_source_tag" label="source hashtag" defaultChecked={channel.include_source_tag} />
-            <SwitchField name="silent" label="silent" defaultChecked={channel.silent} />
-            <SwitchField name="protect" label="protect content" defaultChecked={channel.protect} />
+            <SwitchField name="enabled" label="Enabled" defaultChecked={channel.enabled} />
+            <SwitchField name="include_source_tag" label="Source hashtag" defaultChecked={channel.include_source_tag} />
+            <SwitchField name="silent" label="Silent" defaultChecked={channel.silent} />
+            <SwitchField name="protect" label="Protect content" defaultChecked={channel.protect} />
           </div>
           <div className="form-actions"><button type="submit">Save channel</button></div>
         </ActionForm>

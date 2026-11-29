@@ -10,6 +10,7 @@ import RubberSegment from '../admin-ui/react-bits/RubberSegment'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatShortDateTime } from '../time'
 import { plural } from '../utils'
+import { ACTION, postStateLabel, ratingLabel } from '../labels'
 
 export interface GridSnapshot {
   page: PostsPage
@@ -44,19 +45,19 @@ function PostCard({ card, setup, selected, select }: {
         ? card.nsfw
           ? <SensitiveThumbnail key={card.thumb} hash={card.thumb} postId={card.id} />
           : <Thumbnail hash={card.thumb} alt="" />
-        : <span className="noimg">no media</span>}
+        : <span className="noimg">No media</span>}
       {card.media_count > 1 && <span className="count">{card.media_count}</span>}
-      {card.nsfw && <Badge tone="red" className="corner">nsfw</Badge>}
+      {card.nsfw && <Badge tone="red" className="corner">NSFW</Badge>}
     </div>
     <div className="meta">
       <div className="row">
         <PageLink className="post-link" href={'/posts/' + card.id} aria-label={'Open post #' + card.id}>#{card.id}</PageLink>
-        <Badge className={'state-' + card.state}>{card.state}</Badge>
+        <Badge className={'state-' + card.state}>{postStateLabel(card.state)}</Badge>
         {card.queue_badges.map((badge) => <Badge key={badge.channel + badge.class} tone={badge.class === 'sent' ? 'green' : badge.class === 'unknown' ? 'amber' : undefined}>
           {badge.label} · {badge.channel}
         </Badge>)}
-        <Badge>{card.rating}</Badge>
-        {card.submitter_guest && <span className="badge amber" title={'submitted through Telegram by ' + card.submitter + ', who is not an admin'}>via {card.submitter}</span>}
+        <Badge>{ratingLabel(card.rating)}</Badge>
+        {card.submitter_guest && <span className="badge amber" title={'submitted through Telegram by ' + card.submitter + ', who is not an admin'}>Via {card.submitter}</span>}
       </div>
       <div className="hint">{card.artist}</div>
       <div className="snippet">{card.snippet}</div>
@@ -309,11 +310,11 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       <input ref={searchInput} name="search" aria-label="Search posts" placeholder="search title / description / id"
         value={filter.search} onChange={(event) => edit('search', event.target.value)} />
       <select name="state" aria-label="Post state" value={filter.state} onChange={(event) => edit('state', event.target.value, true)}>
-        <option value="">not rejected</option><option value="all">any state</option>
-        {data?.states.map((state) => <option key={state} value={state}>{state}</option>)}
+        <option value="">Not rejected</option><option value="all">Any state</option>
+        {data?.states.map((state) => <option key={state} value={state}>{postStateLabel(state)}</option>)}
       </select>
       <select name="source" aria-label="Source" value={filter.source} onChange={(event) => edit('source', event.target.value, true)}>
-        <option value="">any source</option>
+        <option value="">Any source</option>
         {data?.sources.map((source) => <option key={source} value={source}>{source}</option>)}
       </select>
       {desktopMotion
@@ -326,13 +327,13 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           {sensitivityOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
         </select>}
       <select name="sent" aria-label="Delivery" value={filter.sent} onChange={(event) => edit('sent', event.target.value, true)}>
-        <option value="">hide sent</option><option value="not_queued">Not queued</option>
-        <option value="all">with sent</option><option value="yes">sent only</option>
+        <option value="">Hide sent</option><option value="not_queued">Not queued</option>
+        <option value="all">With sent</option><option value="yes">Sent only</option>
       </select>
       <TagAutocomplete name="tag" aria-label="Tag filter" placeholder="Search tags" value={filter.tag}
         onChange={(value) => edit('tag', value)} onPick={(tag) => edit('tag', tag, true)} />
       {data && <span className="hint">{plural(data.total, 'post')}</span>}
-      <PageLink className="hint post-duplicates-link" href="/duplicates">review duplicates</PageLink>
+      <PageLink className="hint post-duplicates-link" href="/duplicates">Review duplicates</PageLink>
     </form>
     {data && data.top_tags.length > 0 && <details id="posts-tag-menu" className="panel" key={data.filters.tag ?? ''} open={Boolean(data.filters.tag)}>
       <summary>Tags{data.filters.tag && ' · #' + data.filters.tag}</summary>
@@ -358,9 +359,9 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           <button name="action" value="nsfw_no" className="small ghost" disabled={selected.size === 0}>Mark SFW</button>
           <button name="action" value="nsfw_auto" className="small ghost" disabled={selected.size === 0}>Automatic</button>
         </>}
-        <ChannelSelect channels={data.channels} aria-label="Destination channel" emptyLabel="choose channel…"
+        <ChannelSelect channels={data.channels} aria-label="Channel" emptyLabel="Choose a channel"
           value={grid.channel} onChange={(event) => updateGrid({ ...grid, channel: event.target.value })} />
-        <button name="action" value="queue" className="small" disabled={selected.size === 0 || !grid.channel}>{setup ? 'Hold for preview' : 'Queue'}</button>
+        <button name="action" value="queue" className="small" disabled={selected.size === 0 || !grid.channel}>{setup ? 'Hold for preview' : ACTION.addToQueue}</button>
         {!setup && <button name="action" value="delete" className="small danger" disabled={selected.size === 0} data-confirm="Delete the selected posts and their media links?">Delete</button>}
       </div>
       {cards.length ? <div className="grid">
