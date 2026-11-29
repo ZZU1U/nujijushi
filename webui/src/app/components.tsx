@@ -39,16 +39,17 @@ export function AppThumb({ hash, alt = '', className = '' }: { hash: string; alt
   return <img className={'app-thumb ' + className} src={mediaUrl('thumb', hash)} alt={alt} loading="lazy" decoding="async" draggable={false} />
 }
 
-export function ConfirmSubmit({ label, confirmLabel = 'Confirm', className = '', name, value }: {
+export function ConfirmSubmit({ label, confirmLabel = 'Confirm', className = '', name, value, disabled = false }: {
   label: string
   confirmLabel?: string
   className?: string
   name?: string
   value?: string
+  disabled?: boolean
 }) {
   const [confirming, setConfirming] = useState(false)
   if (!confirming) {
-    return <button type="button" className={className} onClick={() => setConfirming(true)}>{label}</button>
+    return <button type="button" className={className} disabled={disabled} onClick={() => setConfirming(true)}>{label}</button>
   }
   return <span className="app-confirm">
     <span>{confirmLabel}?</span>

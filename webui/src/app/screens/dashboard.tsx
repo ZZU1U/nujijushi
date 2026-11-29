@@ -62,7 +62,7 @@ export function Dashboard({ data }: { data: DashboardPage }) {
         {channels.map((channel) => <AppLink key={channel.id} className="app-channel" to={'/queue/' + channel.id}>
           <span className="app-channel-main">
             <strong>{channel.title}</strong>
-            <span className="hint">{channel.queued} queued · {channel.next_at ? formatCountdown(channel.next_at, now) : channel.next}</span>
+            <span className="hint">{channel.next_at ? 'next ' + formatCountdown(channel.next_at, now) : channel.next}</span>
           </span>
           <span className="app-row">
             {channel.paused && <Badge tone="red">paused</Badge>}

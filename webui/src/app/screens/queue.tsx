@@ -92,6 +92,7 @@ function LiveQueue({ data, reload }: {
       </ActionForm>}
       <ActionForm action={'/channels/' + channel.id + '/flush'} className="app-inline-form">
         <ConfirmSubmit label={flushing ? 'Flushing…' : 'Flush queue'}
+          disabled={activity.queued === 0 || flushing}
           confirmLabel={'Publish all ' + activity.queued + ' now'} />
       </ActionForm>
     </section>
@@ -100,7 +101,7 @@ function LiveQueue({ data, reload }: {
       <h2>Publishing</h2>
       {activity.jobs.map((job) => <div key={job.id} className="app-row">
         <Badge>{job.label}</Badge>
-        <span className="hint">{job.state}{job.total ? ' · ' + job.progress + '/' + job.total : ''}</span>
+        {job.total > 0 && <span className="hint">{job.progress}/{job.total}</span>}
         {job.message && <span className="hint">{job.message}</span>}
       </div>)}
     </section>}
