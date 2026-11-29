@@ -564,10 +564,14 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
             sent: count(QueueState::Sent) > 0,
         });
         // when the next post would go out, if the scheduler is running
-        let next_at = crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
-            .into_iter()
-            .next()
-            .map(|slot| slot.to_rfc3339());
+        let next_at = if queued > 0 {
+            crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
+                .into_iter()
+                .next()
+                .map(|slot| slot.to_rfc3339())
+        } else {
+            None
+        };
         channel_views.push(DashboardChannel {
             publishing: count(QueueState::Sending) > 0,
             id: channel.id,
@@ -579,7 +583,7 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
             paused: channel.paused,
             enabled: channel.enabled,
             failures: channel.consecutive_failures,
-            next: crate::tg::publish::next_slot_hint(channel, now),
+            next: crate::tg::publish::next_slot_hint(channel, now, sent_today, queued),
             next_at,
             tz: channel.tz.clone(),
             reason: crate::queue::scheduler::slot_reason(channel, now, sent_today),
@@ -1687,10 +1691,14 @@ async fn channels_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Channe
                 ))
             })
             .await?;
-        let next_at = crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
-            .into_iter()
-            .next()
-            .map(|slot| slot.to_rfc3339());
+        let next_at = if queued > 0 {
+            crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
+                .into_iter()
+                .next()
+                .map(|slot| slot.to_rfc3339())
+        } else {
+            None
+        };
         views.push(ChannelSummary {
             id: channel.id,
             alias: channel.alias.clone(),
@@ -1708,7 +1716,7 @@ async fn channels_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Channe
             ),
             paused: channel.paused,
             enabled: channel.enabled,
-            next: crate::tg::publish::next_slot_hint(channel, now),
+            next: crate::tg::publish::next_slot_hint(channel, now, sent_today, queued),
             next_at,
             tz: channel.tz.clone(),
         });
@@ -2627,6 +2635,12 @@ pub async fn status_payload(app: &AppState) -> crate::error::Result<Value> {
                 .map(|(_, n)| *n)
                 .sum::<i64>()
         };
+        let queued = count(QueueState::Queued.as_str());
+        let since = crate::queue::scheduler::local_day_start(channel, now);
+        let sent_today = app
+            .db
+            .call(move |conn| queue_db::sends_since(conn, channel_id, since))
+            .await?;
         let payload = channel_id.to_string();
         let queued_publish = jobs.iter().any(|job| {
             matches!(
@@ -2639,13 +2653,13 @@ pub async fn status_payload(app: &AppState) -> crate::error::Result<Value> {
             "id": channel_id,
             "alias": channel.alias.clone(),
             "title": channel.title.clone(),
-            "queued": count(QueueState::Queued.as_str()),
+            "queued": queued,
             "in_flight": count(QueueState::Sending.as_str()),
             "publishing": queued_publish || count(QueueState::Sending.as_str()) > 0,
             "paused": channel.paused,
             "enabled": channel.enabled,
             "next_due": channel.next_due_at.map(|due| due.to_rfc3339()),
-            "next": crate::tg::publish::next_slot_hint(channel, now),
+            "next": crate::tg::publish::next_slot_hint(channel, now, sent_today, queued),
         }));
     }
 

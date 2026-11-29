@@ -932,12 +932,37 @@ pub async fn preview_channel(
     Ok(out)
 }
 
-/// Slots for a channel: how long until the next one is due.
-pub fn next_slot_hint(channel: &Channel, now: chrono::DateTime<Utc>) -> String {
-    match channel.next_due_at {
-        Some(due) if due > now => format!("in {}", format_duration(due - now)),
-        Some(_) => "due now".to_string(),
-        None => "first slot on the next tick".to_string(),
+/// A short label for the channel list: how long until the next publish slot.
+///
+/// `next_due_at` alone is not enough: a paused or disabled channel will never
+/// reach it, an empty queue has nothing to publish, and `next_due_at` may sit
+/// outside the active window or after today's cap. The web list uses this next
+/// to the queue depth, so those cases must not read as a live countdown.
+pub fn next_slot_hint(
+    channel: &Channel,
+    now: chrono::DateTime<Utc>,
+    sent_today: i64,
+    queued: i64,
+) -> String {
+    if !channel.enabled {
+        return "disabled".into();
+    }
+    if channel.paused {
+        return "paused".into();
+    }
+    if queued <= 0 {
+        return "queue empty".into();
+    }
+    if !crate::queue::scheduler::within_daily_cap(channel, sent_today) {
+        return "daily cap reached".into();
+    }
+    match crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
+        .into_iter()
+        .next()
+    {
+        Some(slot) if slot > now => format!("in {}", format_duration(slot - now)),
+        Some(_) => "due now".into(),
+        None => "outside active hours".into(),
     }
 }
 
@@ -1013,6 +1038,29 @@ mod tests {
                 .unwrap(),
             PublishOutcome::EmptyQueue
         ));
+    }
+
+    #[test]
+    fn next_slot_hint_respects_paused_disabled_empty_and_capped_queues() {
+        let now = Utc.with_ymd_and_hms(2025, 5, 1, 12, 0, 0).unwrap();
+        let mut channel = Channel::new("Test", "@test");
+        channel.active_from = "00:00".into();
+        channel.active_to = "23:59".into();
+        channel.tz = "UTC".into();
+        channel.daily_cap = 0;
+        channel.next_due_at = Some(now + Duration::minutes(5));
+
+        assert_eq!(next_slot_hint(&channel, now, 0, 0), "queue empty");
+        channel.enabled = false;
+        assert_eq!(next_slot_hint(&channel, now, 0, 1), "disabled");
+        channel.enabled = true;
+        channel.paused = true;
+        assert_eq!(next_slot_hint(&channel, now, 0, 1), "paused");
+        channel.paused = false;
+        assert_eq!(next_slot_hint(&channel, now, 0, 1), "in 5m");
+
+        channel.daily_cap = 1;
+        assert_eq!(next_slot_hint(&channel, now, 1, 1), "daily cap reached");
     }
 
     #[test]

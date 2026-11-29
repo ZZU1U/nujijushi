@@ -159,9 +159,11 @@ function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; j
       cell: (channel) => {
         const reason = channel.reason ?? ''
         const at = formatChannelSlot(channel.next_at, channel.tz, now)
-        const heading = reason.startsWith('next slot at ')
-          ? formatCountdown(channel.next_at, now)
-          : reason || channel.next
+        const heading = channel.queued === 0
+          ? channel.next
+          : reason.startsWith('next slot at ')
+            ? formatCountdown(channel.next_at, now)
+            : reason || channel.next
         return <>
           {heading}
           {at !== '—' && <> · {at}</>}
