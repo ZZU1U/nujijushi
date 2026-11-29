@@ -86,6 +86,14 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
 .stat .num { display: block; font-size: 1.6rem; font-weight: 600; }
 .stat .lbl { color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; }
 .stat.warn { border-color: #92400e; }
+.stat[data-bump] .num { animation: stat-updated 420ms cubic-bezier(.2, .7, .2, 1); }
+@keyframes stat-updated {
+  0% { transform: translateY(.05rem) scale(1.035); filter: drop-shadow(0 0 .55rem rgba(125, 211, 252, .38)); }
+  100% { transform: none; filter: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stat[data-bump] .num { animation: none; }
+}
 
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.1rem; }
 .cols.wide-left { grid-template-columns: 1.6fr 1fr; }

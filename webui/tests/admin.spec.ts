@@ -1374,10 +1374,21 @@ test('dashboard counters show exact totals on load and after a live refresh', as
   await expect(value).toHaveText('98')
   await expect(page.locator('.stat.warn')).toContainText('unconfirmed')
   await value.evaluate((element) => element.setAttribute('data-observed', 'true'))
+  await page.evaluate(() => {
+    document.documentElement.dataset.digitMoves = '0'
+    new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        if (mutation.target instanceof HTMLElement && mutation.target.matches('.counter__numeral')) {
+          document.documentElement.dataset.digitMoves = String(Number(document.documentElement.dataset.digitMoves) + 1)
+        }
+      }
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['style'] })
+  })
   posts = 101
   job = { ...job, state: 'done', active: false }
   await expect(value).toHaveText('101')
   await expect(value).toHaveAttribute('data-observed', 'true')
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-digit-moves'))).toBeGreaterThan(5)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(stat.locator('.num')).toHaveText('101')
   await expect(stat.locator('.counter')).toHaveCount(0)

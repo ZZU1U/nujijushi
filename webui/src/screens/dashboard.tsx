@@ -1,4 +1,4 @@
-import { Fragment, useEffect } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { ActionForm, useActions, text, listKey, PageLink } from '../ui'
 import type { DashboardChannel, DashboardPage, Job, UnknownDelivery } from '../api'
 import { Badge } from '../components/Badge'
@@ -15,7 +15,16 @@ const countFormat = { useGrouping: false }
 
 function Stat({ value, label, warn }: { value: number; label: string; warn?: boolean }) {
   const desktopMotion = useDesktopMotion()
-  return <div className={warn ? 'stat warn' : 'stat'}>
+  const previous = useRef(value)
+  const [bump, setBump] = useState(false)
+  useEffect(() => {
+    const changed = previous.current !== value
+    previous.current = value
+    if (!desktopMotion) setBump(false)
+    else if (changed) setBump(true)
+  }, [value, desktopMotion])
+  return <div className={warn ? 'stat warn' : 'stat'} data-bump={bump || undefined}
+    onAnimationEnd={(event) => { if (event.animationName === 'stat-updated') setBump(false) }}>
     <span className="num">
       {desktopMotion
         ? <Counter value={value} format={countFormat} intro={false} motionBlur={false}
