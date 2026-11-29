@@ -420,6 +420,8 @@ label.check input { width: auto; }
 .caption-box { border-top: 1px solid var(--line); padding-top: .6rem; margin-top: .6rem; }
 .caption-box:first-of-type { border-top: 0; margin-top: 0; }
 .caption-box > summary .badge { margin-inline-start: .25rem; }
+.caption-actions { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .35rem; }
+.caption-actions p { margin: 0; }
 .caption-box > p, .post-captions > p { margin-bottom: 0; }
 
 .flash {

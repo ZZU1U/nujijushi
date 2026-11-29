@@ -4758,6 +4758,51 @@ async fn a_stale_sending_row_is_resolvable_from_the_queue_page() {
 }
 
 #[tokio::test]
+async fn the_channel_editor_previews_unsaved_caption_templates() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    h.queue_a_post("template-preview", &channel).await;
+
+    let form = |template: &str| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf", &h.ws.csrf)
+            .append_pair("template", template)
+            .append_pair("template_name", "default")
+            .finish()
+    };
+    let path = format!("/channels/{}/template-preview", channel.id);
+    let response = h
+        .send(h.post(
+            &path,
+            &form("<b>Live {{ author.name }}</b> / {{ post.id }}"),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let preview = Harness::json(&response);
+    assert_eq!(preview["error"], serde_json::Value::Null);
+    assert!(
+        preview["caption"]
+            .as_str()
+            .unwrap()
+            .contains("Live Test Artist"),
+        "preview: {preview}"
+    );
+    assert_eq!(preview["queued"], true);
+    assert_eq!(preview["messages"], 1);
+    assert!(preview["length"].as_u64().unwrap() > 0);
+
+    let response = h.send(h.post(&path, &form("{% if %}"))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let broken = Harness::json(&response);
+    assert!(
+        broken["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "a broken template must explain itself: {broken}"
+    );
+}
+
+#[tokio::test]
 async fn a_channel_editor_summarizes_sends_and_links_the_messages() {
     use nujijushi::db::queue;
 

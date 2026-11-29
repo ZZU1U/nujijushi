@@ -196,6 +196,16 @@ pub struct PostTagAction {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct TemplatePreviewForm {
+    #[serde(default)]
+    pub csrf: String,
+    #[serde(default)]
+    pub template: Option<String>,
+    #[serde(default)]
+    pub template_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ChannelForm {
     #[serde(default)]
     pub csrf: String,

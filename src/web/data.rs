@@ -171,6 +171,19 @@ pub(super) struct ChannelAnalytics {
 }
 
 #[derive(Serialize)]
+pub(super) struct TemplatePreviewView {
+    pub caption: String,
+    pub length: usize,
+    pub truncated: bool,
+    pub messages: usize,
+    pub queued: bool,
+    pub reason: Option<String>,
+    pub spoiler: bool,
+    /// Concise template error, shown in place of the preview.
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
 pub(super) struct ChannelSendView {
     pub at_iso: String,
     pub post_id: Option<i64>,

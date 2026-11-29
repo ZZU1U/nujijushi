@@ -1,10 +1,12 @@
-import { Fragment } from 'react'
-import { ActionForm, TextField, SelectField, TextArea, CaptionPreview, Timezones, text, capitalize, listKey, PageLink } from '../ui'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { ActionForm, TextField, SelectField, TextArea, CaptionPreview, Timezones, text, capitalize, listKey, PageLink, useActions } from '../ui'
+import { action, friendly } from '../api'
 import { Badge } from '../components/Badge'
+import { CopyCaption } from '../components/CopyCaption'
 import { DataTable, type Column } from '../components/DataTable'
 import { formatDateTime } from '../time'
 import { plural } from '../utils'
-import type { ChannelEditPage, ChannelSend } from '../api'
+import type { ChannelEditPage, ChannelSend, TemplatePreview } from '../api'
 
 const sendColumns: Column<ChannelSend>[] = [
   { label: 'time', className: 'hint', cell: (send) => formatDateTime(send.at_iso) },
@@ -26,6 +28,42 @@ const sendColumns: Column<ChannelSend>[] = [
 
 export function ChannelEdit({ data }: { data: ChannelEditPage }) {
   const { channel, timezones, policies, tag_styles, attributions, parse_modes, templates, default_template, sample, analytics } = data
+  const { csrf } = useActions()
+  const [template, setTemplate] = useState(channel.template ?? '')
+  const [templateName, setTemplateName] = useState(channel.template_name)
+  const [preview, setPreview] = useState<TemplatePreview | null>(null)
+  const [previewError, setPreviewError] = useState('')
+  const [previewing, setPreviewing] = useState(false)
+  const initial = useRef(true)
+  useEffect(() => {
+    if (initial.current) {
+      initial.current = false
+      return
+    }
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      setPreviewing(true)
+      try {
+        const result = await action(
+          text('/channels/', channel.id, '/template-preview'),
+          { template, template_name: templateName },
+          csrf,
+          controller.signal,
+        ) as unknown as TemplatePreview
+        if (controller.signal.aborted) return
+        setPreviewError(result.error ?? '')
+        if (!result.error) setPreview(result)
+      } catch (error) {
+        if (!controller.signal.aborted) setPreviewError(friendly(error))
+      } finally {
+        if (!controller.signal.aborted) setPreviewing(false)
+      }
+    }, 350)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [channel.id, csrf, template, templateName])
   return <>
     <div className="cols wide-left">
       <section className="panel">
@@ -86,7 +124,8 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
               <label>blocked tags (csv)<TextField name="blocked_tags" defaultValue={channel.blocked_tags} /></label>
               <label>required tags (csv)<TextField name="required_tags" defaultValue={channel.required_tags} /></label>
               <label>built-in template
-                <SelectField defaultValue={channel.template_name} name="template_name">
+                <SelectField defaultValue={channel.template_name} name="template_name"
+                  onChange={(event) => setTemplateName(event.target.value)}>
                   {templates.map((t, index) => <Fragment key={listKey(t, index)}><option value={t}>{capitalize(t)}</option></Fragment>)}
                 </SelectField>
               </label>
@@ -94,7 +133,9 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
             <Timezones zones={timezones} />
 
             <label>caption template (leave empty to use the built-in one)
-              <TextArea name={"template"} rows={12} spellCheck={"false"} placeholder={default_template} defaultValue={channel.template ?? undefined}></TextArea>
+              <TextArea name={"template"} rows={12} spellCheck={"false"} placeholder={default_template}
+                defaultValue={channel.template ?? undefined}
+                onChange={(event) => setTemplate(event.target.value)}></TextArea>
             </label>
             <p className="hint">
               Available: <code>author.label</code>, <code>author.name</code>, <code>author.given</code>,
@@ -121,13 +162,34 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
         </p>
       </section>
 
-      <aside className="panel">
-        <h2>Next slot preview</h2>
-        {sample ? <>
-          <div className="hint">{sample.reason} · {plural(sample.media, 'item')} · {plural(sample.messages, 'message')}{sample.spoiler ? <> · spoiler</> : null}</div>
+      <aside className="panel" data-live-caption="">
+        <h2>Caption preview</h2>
+        {previewError && <p className="action-error" role="alert">{previewError}</p>}
+        {preview ? <>
+          <div className="hint">
+            {preview.queued ? 'next queued post' : 'sample post (queue empty)'} ·
+            {' '}{plural(preview.messages, 'message')}
+            {preview.spoiler ? <> · spoiler</> : null}
+            {previewing ? <> · updating…</> : null}
+          </div>
+          <CaptionPreview caption={preview.caption}></CaptionPreview>
+          <div className="caption-actions">
+            <span className="hint">{preview.length} chars{preview.truncated ? ' · truncated' : ''}</span>
+            <CopyCaption caption={preview.caption} />
+          </div>
+        </> : sample ? <>
+          <div className="hint">
+            {sample.reason} · {plural(sample.media, 'item')} · {plural(sample.messages, 'message')}
+            {sample.spoiler ? <> · spoiler</> : null}
+            {previewing ? <> · updating…</> : null}
+          </div>
           <CaptionPreview caption={sample.caption}></CaptionPreview>
+          <div className="caption-actions">
+            <span />
+            <CopyCaption caption={sample.caption} />
+          </div>
         </> : <>
-          <p className="hint">Nothing queued for this channel yet.</p>
+          <p className="hint">Nothing queued for this channel yet; the preview uses a sample post.</p>
         </>}
       </aside>
     </div>

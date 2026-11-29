@@ -943,6 +943,49 @@ pub async fn preview_channel(
     Ok(out)
 }
 
+/// What the channel would post next, rendered with its current template fields
+/// (including unsaved edits from the editor). Fields mirror `RenderedCaption`
+/// plus the outgoing message count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplatePreview {
+    pub caption: String,
+    pub length: usize,
+    pub truncated: bool,
+    pub messages: usize,
+    /// True when a queued post was used; false means the synthetic sample.
+    pub queued: bool,
+    pub reason: Option<String>,
+    pub spoiler: bool,
+}
+
+pub async fn preview_template(state: &AppState, channel: &Channel) -> Result<TemplatePreview> {
+    if let Some((item, post, decision, _)) = plan_ahead(state, channel, 1).await?.into_iter().next()
+    {
+        let plan = build_plan(state, channel, &post, item.id, decision.clone())?;
+        return Ok(TemplatePreview {
+            caption: plan.caption.text,
+            length: plan.caption.length,
+            truncated: plan.caption.truncated,
+            messages: plan.messages.len(),
+            queued: true,
+            spoiler: decision.spoiler(),
+            reason: Some(decision.reason),
+        });
+    }
+    let rendered = state
+        .renderer
+        .render(channel, &crate::render::caption::sample_context())?;
+    Ok(TemplatePreview {
+        caption: rendered.text,
+        length: rendered.length,
+        truncated: rendered.truncated,
+        messages: 0,
+        queued: false,
+        reason: None,
+        spoiler: false,
+    })
+}
+
 /// A short label for the channel list: how long until the next publish slot.
 ///
 /// `next_due_at` alone is not enough: a paused or disabled channel will never

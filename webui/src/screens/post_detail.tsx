@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ActionForm, CaptionPreview, capitalize, PageLink } from '../ui'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
+import { CopyCaption } from '../components/CopyCaption'
 import type { PostDelivery, PostDetailPage } from '../api'
 import { formatChannelSlot, formatCountdown, useNow } from '../time'
 import { plural } from '../utils'
@@ -71,7 +72,10 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
               {caption.eta_at && <span className="badge accent" title={caption.tz}>est. {formatChannelSlot(caption.eta_at, caption.tz, now)} · {formatCountdown(caption.eta_at, now)}</span>}
             </summary>
             <CaptionPreview caption={caption.caption} />
-            <p className="hint">{caption.length} chars · {plural(caption.messages, 'message')} · {caption.verdict}</p>
+            <div className="caption-actions">
+              <p className="hint">{caption.length} chars · {plural(caption.messages, 'message')} · {caption.verdict}</p>
+              <CopyCaption caption={caption.caption} />
+            </div>
           </details>) : <p className="hint"><PageLink href="/channels#add-channel">Add a channel</PageLink> to preview a caption.</p>}
         </section>
       </aside>

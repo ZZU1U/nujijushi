@@ -88,6 +88,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
             "/channels/{id}/edit",
             get(channel_edit_page).post(channel_update),
         )
+        .route(
+            "/channels/{id}/template-preview",
+            post(channel_template_preview),
+        )
         .route("/channels/{id}/queue", get(queue_page))
         .route(
             "/channels/{id}/delete",
@@ -2010,6 +2014,49 @@ async fn channel_edit_page(
         }),
         analytics,
     }))
+}
+
+async fn channel_template_preview(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Form(form): Form<forms::TemplatePreviewForm>,
+) -> WebResult<Json<TemplatePreviewView>> {
+    check_csrf(&ws, &form.csrf)?;
+    let app = &ws.app;
+    let channel = app.db.call(move |conn| channel_db::get(conn, id)).await?;
+    let mut trial = channel;
+    if let Some(name) = form
+        .template_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        trial.template_name = name.to_string();
+    }
+    trial.template = form.template.filter(|template| !template.trim().is_empty());
+    let view = match crate::tg::publish::preview_template(app, &trial).await {
+        Ok(preview) => TemplatePreviewView {
+            caption: preview.caption,
+            length: preview.length,
+            truncated: preview.truncated,
+            messages: preview.messages,
+            queued: preview.queued,
+            reason: preview.reason,
+            spoiler: preview.spoiler,
+            error: None,
+        },
+        Err(err) => TemplatePreviewView {
+            caption: String::new(),
+            length: 0,
+            truncated: false,
+            messages: 0,
+            queued: false,
+            reason: None,
+            spoiler: false,
+            error: Some(err.to_string()),
+        },
+    };
+    Ok(Json(view))
 }
 
 async fn channel_update(

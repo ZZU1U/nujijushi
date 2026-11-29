@@ -137,6 +137,10 @@ export interface ChannelSend {
 export interface ChannelAnalytics {
   sent_7d: number; failed_7d: number; sent_30d: number; failed_30d: number; sends: ChannelSend[]
 }
+export interface TemplatePreview {
+  caption: string; length: number; truncated: boolean; messages: number; queued: boolean
+  reason: string | null; spoiler: boolean; error: string | null
+}
 export interface ChannelEditPage {
   channel: ChannelConfig; timezones: string[]; policies: string[]; tag_styles: string[]
   attributions: string[]; parse_modes: string[]; templates: string[]; default_template: string; sample: CaptionSample | null

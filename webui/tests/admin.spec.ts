@@ -163,6 +163,22 @@ test('post detail credits the artist and links the source', async ({ page }) => 
     .toHaveAttribute('href', 'https://t.me/source_channel/77')
 })
 
+test('the channel editor previews template edits and copies the caption', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await signIn(page, '/channels/1/edit')
+  await page.getByText('Advanced channel settings').click()
+  const preview = page.locator('[data-live-caption]')
+  const template = page.getByLabel(/caption template/)
+  await template.fill('<b>LIVE PREVIEW</b> {{ post.id }}')
+  await expect(preview.locator('.caption')).toContainText('LIVE PREVIEW', { timeout: 5000 })
+  await preview.getByRole('button', { name: 'copy caption' }).click()
+  await expect(preview.getByRole('button', { name: 'copied' })).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('LIVE PREVIEW')
+
+  await template.fill('{% if %}')
+  await expect(preview.getByRole('alert')).toBeVisible()
+})
+
 test('a channel can be removed from its confirmation page', async ({ page }) => {
   cli('channel', 'add', 'delete-me', '@delete_me_channel', '--no-verify')
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
