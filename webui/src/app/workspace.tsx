@@ -65,6 +65,9 @@ export function Workspace({ session, onExpire, onSignOut }: {
   const mounted = useRef(true)
   const route = readRoute(path)
   const routeKey = route.name + ('id' in route ? ':' + route.id : '')
+  const mainRef = useRef<HTMLElement>(null)
+  const firstRoute = useRef(true)
+  const [announcement, setAnnouncement] = useState('')
   const activeTab = tabs.find((tab) => tab.match.includes(route.name))?.path ?? '/'
   const navUnderline = useNavUnderline<HTMLElement>(activeTab)
 
@@ -88,7 +91,13 @@ export function Workspace({ session, onExpire, onSignOut }: {
 
   useEffect(() => {
     document.title = 'nujijushi · ' + (route.name === 'dashboard' ? 'home' : sectionTitle(route.name).toLowerCase())
-  }, [route.name])
+    if (firstRoute.current) {
+      firstRoute.current = false
+      return
+    }
+    mainRef.current?.focus()
+    setAnnouncement(document.title)
+  }, [route.name, routeKey])
 
   const follow = useCallback((id: number) => {
     const existing = polling.current.get(id)
@@ -146,9 +155,10 @@ export function Workspace({ session, onExpire, onSignOut }: {
         <span className="app-top-title">{sectionTitle(route.name)}</span>
         <button type="button" className="app-signout" onClick={onSignOut} title="Sign out">Sign out</button>
       </header>
-      <main className="app-main" key={routeKey}>
+      <main className="app-main" key={routeKey} ref={mainRef} tabIndex={-1}>
         <Screen route={route} />
       </main>
+      <div className="visually-hidden" role="status">{announcement}</div>
       <nav className="app-nav" aria-label="Main navigation" ref={navUnderline.container}>
         <NavUnderline marker={navUnderline.marker} />
         {tabs.map((tab) => <AppLink key={tab.path} to={tab.path}

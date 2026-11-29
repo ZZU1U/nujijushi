@@ -118,6 +118,12 @@ body.app-body {
   font-size: .8rem;
 }
 
+body.app-body .squish-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+
 .app-main {
   max-width: 760px;
   margin: 0 auto;
@@ -426,6 +432,9 @@ body.app-body {
 }
 
 .app-select-dot {
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
   position: absolute;
   top: .4rem;
   left: .4rem;

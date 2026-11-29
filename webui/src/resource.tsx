@@ -59,9 +59,11 @@ export function Resource<T>({ path, children, initialJobs }: ResourceProps<T>) {
   }, [loaded, path])
 
   return <Actions.Provider value={{ ...parent, refresh }}>
-    {pending && <div className="navigation-progress" role="status" aria-label="Loading page" />}
+    {pending && <div className="navigation-progress" role="status">
+      <span className="visually-hidden">Loading page…</span>
+    </div>}
     {error && <div className="admin-notice action-error" role="alert">{error} <button className="small ghost" onClick={refresh}>Retry</button></div>}
-    {loaded ? <>{children(loaded.data, reload)}<RestoreScroll ready={loaded.path === path} /></> : pending ? <p className="hint">Loading…</p> : null}
+    {loaded ? <>{children(loaded.data, reload)}<RestoreScroll ready={loaded.path === path} /></> : pending ? <p className="hint" role="status">Loading…</p> : null}
   </Actions.Provider>
 }
 

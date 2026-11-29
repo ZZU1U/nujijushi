@@ -403,6 +403,13 @@ test('the active navigation underline slides to the current page', async ({ page
   }).toBeLessThan(2)
 })
 
+test('navigation moves focus to the new screen and announces it', async ({ page }) => {
+  await signIn(page, '/')
+  await page.getByRole('link', { name: 'posts', exact: true }).first().click()
+  await expect(page.locator('.admin-shell main')).toBeFocused()
+  await expect(page.locator('.admin-shell > div[role="status"]')).toContainText('posts')
+})
+
 test('thumbnail preference keeps full-resolution media unloaded in the gallery', async ({ page }) => {
   await signIn(page, '/settings')
   const name = 'Use thumbnails for media previews'

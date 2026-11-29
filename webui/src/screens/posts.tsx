@@ -282,7 +282,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     page.navigate('/posts' + (query ? '?' + query : ''))
     refresh()
     setNewCount(0)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   }
 
   const fields = {

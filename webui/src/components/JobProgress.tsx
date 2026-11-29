@@ -20,8 +20,8 @@ export function JobState({ state }: Pick<Job, 'state'>) {
 export function JobBar({ job }: { job: Job }) {
   if (!job.track) return <span className="hint">—</span>
   return <>
-    <div className="progress" role="progressbar" aria-valuemin={0}
-      aria-valuemax={job.total} aria-valuenow={job.progress}>
+    <div className="progress" role="progressbar" aria-label="Job progress" aria-valuemin={0}
+      aria-valuemax={job.total} aria-valuenow={job.progress} aria-valuetext={job.percent + '%'}>
       <span style={{ width: job.percent + '%' }} />
     </div>
     <span className="hint" data-role="counts">{job.progress}/{job.total}</span>

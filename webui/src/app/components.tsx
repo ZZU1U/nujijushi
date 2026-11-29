@@ -57,9 +57,9 @@ export function ConfirmSubmit({ label, confirmLabel = 'Confirm', className = '',
   if (!confirming) {
     return <button type="button" className={className} disabled={disabled} onClick={() => setConfirming(true)}>{label}</button>
   }
-  return <span className="app-confirm">
+  return <span className="app-confirm" role="group" aria-live="polite">
     <span>{confirmLabel}?</span>
-    <button type="submit" name={name} value={value} className="danger">{label}</button>
+    <button type="submit" name={name} value={value} className="danger" autoFocus>{label}</button>
     <button type="button" className="ghost" onClick={() => setConfirming(false)}>Cancel</button>
   </span>
 }

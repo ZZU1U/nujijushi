@@ -145,7 +145,7 @@ export function Posts() {
 
       {selecting && <section className="app-bulkbar" aria-label="Bulk actions">
         <div className="app-row">
-          <strong>{selected.size} selected</strong>
+          <strong role="status">{selected.size} selected</strong>
           <button type="button" className="ghost small" onClick={() => setSelected(new Set(cards.map((card) => card.id)))}>All loaded</button>
           <button type="button" className="ghost small" onClick={cancelSelection}>Cancel</button>
         </div>
@@ -236,7 +236,8 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
     onPointerCancel={cancelTimer} onPointerLeave={cancelTimer}
     onClickCapture={click}
     onContextMenu={(event) => { if (selecting || longPressed.current) event.preventDefault() }}>
-    {selecting && <span className="app-select-dot" aria-hidden="true">{selected ? '✓' : ''}</span>}
+    {selecting && <button type="button" className="app-select-dot"
+      aria-label={'Select post #' + card.id} aria-pressed={selected}>{selected ? '✓' : ''}</button>}
     <AppLink className="app-post-thumb" to={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
       {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">No media</span>}
       {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}

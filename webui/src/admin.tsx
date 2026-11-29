@@ -274,7 +274,20 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
   const pathname = path.split(/[?#]/)[0]
   const tab = pathname === '/duplicates' ? '/posts' : '/' + (pathname.split('/')[1] ?? '')
   const navUnderline = useNavUnderline<HTMLElement>(tab)
-  useEffect(() => { document.title = 'nujijushi · ' + (tab === '/' ? 'dashboard' : tab.slice(1)) }, [tab])
+  const mainRef = useRef<HTMLElement>(null)
+  const firstRoute = useRef(true)
+  const [announcement, setAnnouncement] = useState('')
+  useEffect(() => {
+    document.title = 'nujijushi · ' + (tab === '/' ? 'dashboard' : tab.slice(1))
+    if (firstRoute.current) {
+      firstRoute.current = false
+      return
+    }
+    // The screen is keyed on the pathname, so the focused element was just
+    // unmounted. Move focus to the new screen and announce it.
+    mainRef.current?.focus()
+    setAnnouncement(document.title)
+  }, [tab])
   return <Actions.Provider value={{
     csrf: session.csrf, path, navigate, refresh: () => { }, guardNavigation, expire, notice: setNotice, follow, jobs, onReady,
   }}>
@@ -301,7 +314,8 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
         <a href={appUrl('/app')}>Open the mobile app →</a>
       </aside>
       {notice && <div className="admin-notice" role="status">{notice}<button className="small ghost" onClick={() => setNotice('')}>Dismiss</button></div>}
-      <main key={pathname}><Screen path={path} grids={grids.current} /></main>
+      <main key={pathname} ref={mainRef} tabIndex={-1}><Screen path={path} grids={grids.current} /></main>
+      <div className="visually-hidden" role="status">{announcement}</div>
       <footer className="foot">nujijushi · local archive · publishes to Telegram via the Bot API</footer>
     </div>
   </Actions.Provider>

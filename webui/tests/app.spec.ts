@@ -202,6 +202,22 @@ test('the phone navigation underline follows the active tab', async ({ page }) =
     if (!line || !link) return 99
     return Math.abs(line.x - link.x) + Math.abs((line.y + line.height) - (link.y + link.height))
   }).toBeLessThan(2)
+  await expect(page.locator('.app-main')).toBeFocused()
+  await expect(page.locator('.app-shell > div[role="status"]')).toContainText('posts')
+})
+
+test('post selection works from the keyboard', async ({ page }) => {
+  await page.goto(base + '/app')
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
+  await page.getByRole('link', { name: 'Posts', exact: true }).click()
+  await page.getByRole('button', { name: 'Select', exact: true }).click()
+  const dot = page.locator('.app-post-card .app-select-dot').first()
+  await expect(dot).toHaveAttribute('aria-pressed', 'false')
+  await dot.focus()
+  await page.keyboard.press('Space')
+  await expect(page.getByText('1 selected')).toBeVisible()
+  await expect(dot).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('long-press selects posts and bulk approval refreshes the grid', async ({ page }) => {
