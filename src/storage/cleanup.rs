@@ -53,9 +53,9 @@ impl Report {
             count_label(self.preview.posts, "post"),
             count_label(self.preview.suggestions.max(0) as usize, "suggestion"),
             crate::model::format_bytes(self.files.freed_bytes),
-            count_label(self.files.removed_blobs as usize, "blob"),
-            count_label(self.files.removed_thumbs as usize, "thumbnail"),
-            count_label(self.files.failed_files as usize, "file"),
+            count_label(self.files.removed_blobs, "blob"),
+            count_label(self.files.removed_thumbs, "thumbnail"),
+            count_label(self.files.failed_files, "file"),
         )
     }
 }
