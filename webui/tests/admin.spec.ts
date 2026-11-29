@@ -551,6 +551,26 @@ test('Posts appends batches, retains selections, and cancels an obsolete batch',
   expect(documents()).toBe(1)
 })
 
+test('bulk actions need a selection and drop cards hidden by their own action', async ({ page }) => {
+  const first = await browserPost('Bulk prune A', [19])
+  await browserPost('Bulk prune B', [23])
+  await signIn(page, '/posts?search=Bulk+prune')
+  const cards = page.locator('[data-post-card]')
+  await expect(cards).toHaveCount(2)
+
+  const approve = page.getByRole('button', { name: 'Approve', exact: true })
+  await expect(approve).toBeDisabled()
+  await page.locator(`[data-post-card="${first}"] [data-post-pick]`).check({ force: true })
+  await expect(page.getByText('1 selected')).toBeVisible()
+  await expect(approve).toBeEnabled()
+
+  await page.getByRole('button', { name: 'Reject', exact: true }).click()
+  await expect(page.locator(`[data-post-card="${first}"]`)).toHaveCount(0)
+  await expect(cards).toHaveCount(1)
+  await expect(page.getByText('0 selected')).toBeVisible()
+  await expect(approve).toBeDisabled()
+})
+
 test('Posts applies card tags and archive queue defaults with overrides', async ({ page }) => {
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
   try {
