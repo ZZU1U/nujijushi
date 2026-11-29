@@ -23,7 +23,7 @@ export function Import({ data }: { data: ImportPage }) {
         <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
         <div className="grid-form">
           <label>after import
-            <ChannelSelect channels={data.channels} name="channel" value={channel}
+            <ChannelSelect channels={data.channels ?? []} name="channel" value={channel}
               emptyLabel="Do not queue" onChange={(event) => setChannel(event.target.value)} />
           </label>
           <label>queue priority
