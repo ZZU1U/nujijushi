@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ActionForm, CaptionPreview, capitalize, PageLink } from '../ui'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
@@ -12,6 +12,13 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
   const { post, outgoing_count, captions, default_channel, channels } = data
   const now = useNow(10_000)
   const editor = usePostAutosave(data, reload)
+  useEffect(() => {
+    if (data.open_section !== 'tags') return
+    const frame = requestAnimationFrame(() => {
+      document.getElementById('post-tags')?.scrollIntoView({ block: 'start' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [data.open_section])
   const endpoint = '/posts/' + post.id
   return <>
     <header className="post-heading">

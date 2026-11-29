@@ -86,7 +86,7 @@ export function ActionForm({
         return
       }
       onSaved?.(result)
-      if (result.location && result.location.split('?')[0] !== page.path.split('?')[0]) {
+      if (result.location && result.location !== page.path) {
         page.navigate(result.location)
       } else {
         await page.refresh()
