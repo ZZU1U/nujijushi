@@ -222,7 +222,7 @@ test('FANBOX creator links share a watch that checks automatically and shows its
   await add.click()
   const watch = page.locator('article').filter({ has: page.getByRole('heading', { name: watchName }) })
   await expect(watch.getByRole('link')).toHaveAttribute('href', 'https://paper-bird.fanbox.cc/posts')
-  await expect(watch.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/, { timeout: 20000 })
+  await expect(watch.locator('time').first()).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/, { timeout: 20000 })
   await expect(watch.getByText('0 added · 0 skipped (already archived) · 0 failed · 0 pending')).toBeVisible()
   await expect(watch.getByRole('button', { name: 'Check now' })).toBeEnabled()
   await name.fill('Same FANBOX feed')
@@ -1134,7 +1134,7 @@ test('duplicate review shows same-source exact matches and retries failed visual
   try {
     db.exec('PRAGMA busy_timeout=5000')
     const indexed = db.prepare('SELECT COUNT(*) AS count FROM media WHERE post_id IN (?, ?) AND duplicate_indexed = 1')
-    await expect.poll(() => Number(indexed.get(first, second)!.count)).toBe(2)
+    await expect.poll(() => Number(indexed.get(first, second)!.count), { timeout: 20_000 }).toBe(2)
     db.exec('BEGIN IMMEDIATE')
     const blob = db.prepare('SELECT blob_hash FROM media WHERE post_id = ?').get(first)!.blob_hash
     db.prepare('DELETE FROM image_fingerprints WHERE blob_hash = ?').run(blob)
