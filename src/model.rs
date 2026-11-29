@@ -392,6 +392,10 @@ pub struct SendLog {
     pub tg_message_ids: Option<String>,
     pub caption: Option<String>,
     pub error: Option<String>,
+    /// Where this attempt was addressed; it can differ from the channel after an edit.
+    pub delivery_target: Option<String>,
+    pub delivery_chat_id: Option<i64>,
+    pub delivery_username: Option<String>,
 }
 
 pub fn split_csv(s: &str) -> Vec<String> {

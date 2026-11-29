@@ -1,10 +1,31 @@
 import { Fragment } from 'react'
 import { ActionForm, TextField, SelectField, TextArea, CaptionPreview, Timezones, text, capitalize, listKey, PageLink } from '../ui'
+import { Badge } from '../components/Badge'
+import { DataTable, type Column } from '../components/DataTable'
+import { formatDateTime } from '../time'
 import { plural } from '../utils'
-import type { ChannelEditPage } from '../api'
+import type { ChannelEditPage, ChannelSend } from '../api'
+
+const sendColumns: Column<ChannelSend>[] = [
+  { label: 'time', className: 'hint', cell: (send) => formatDateTime(send.at_iso) },
+  {
+    label: 'post',
+    cell: (send) => send.post_id
+      ? <PageLink href={'/posts/' + send.post_id}>#{send.post_id}</PageLink>
+      : '—',
+  },
+  { label: 'result', cell: (send) => send.ok ? <Badge tone="green">ok</Badge> : <Badge tone="red">fail</Badge> },
+  { label: 'note', className: 'hint', cell: (send) => send.error },
+  {
+    label: 'telegram', hideLabel: true,
+    cell: (send) => send.url
+      ? <a href={send.url} target="_blank" rel="noopener noreferrer">message ↗</a>
+      : '—',
+  },
+]
 
 export function ChannelEdit({ data }: { data: ChannelEditPage }) {
-  const { channel, timezones, policies, tag_styles, attributions, parse_modes, templates, default_template, sample } = data
+  const { channel, timezones, policies, tag_styles, attributions, parse_modes, templates, default_template, sample, analytics } = data
   return <>
     <div className="cols wide-left">
       <section className="panel">
@@ -110,5 +131,22 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
         </>}
       </aside>
     </div>
+
+    <section className="panel">
+      <h2>Activity</h2>
+      <div className="stats">
+        <div className="stat"><span className="num">{analytics.sent_7d}</span><span className="lbl">sent · 7 days</span></div>
+        <div className={analytics.failed_7d > 0 ? 'stat warn' : 'stat'}>
+          <span className="num">{analytics.failed_7d}</span><span className="lbl">failed · 7 days</span>
+        </div>
+        <div className="stat"><span className="num">{analytics.sent_30d}</span><span className="lbl">sent · 30 days</span></div>
+        <div className={analytics.failed_30d > 0 ? 'stat warn' : 'stat'}>
+          <span className="num">{analytics.failed_30d}</span><span className="lbl">failed · 30 days</span>
+        </div>
+      </div>
+      <DataTable label="Recent sends" rows={analytics.sends} columns={sendColumns} compact
+        rowKey={(_, index) => index}
+        empty={<p className="hint">No sends recorded for this channel yet.</p>} />
+    </section>
   </>
 }

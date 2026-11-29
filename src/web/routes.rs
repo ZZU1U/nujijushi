@@ -1905,6 +1905,49 @@ async fn channel_edit_page(
     let app = &ws.app;
     let channel = app.db.call(move |conn| channel_db::get(conn, id)).await?;
     let preview = crate::tg::publish::preview_channel(app, &channel, 1).await?;
+    let analytics = app
+        .db
+        .call(move |conn| {
+            let now = chrono::Utc::now();
+            let week = queue_db::send_stats_since(conn, id, now - chrono::Duration::days(7))?;
+            let month = queue_db::send_stats_since(conn, id, now - chrono::Duration::days(30))?;
+            let sends = queue_db::recent_sends_for(conn, id, 10)?
+                .into_iter()
+                .map(|send| {
+                    let first = crate::db::reputation::parse_message_ids(
+                        send.tg_message_ids.as_deref().unwrap_or_default(),
+                    )
+                    .first()
+                    .copied();
+                    let chat = send.delivery_chat_id.or_else(|| {
+                        send.delivery_target
+                            .as_deref()
+                            .and_then(|target| target.parse().ok())
+                    });
+                    let username = send.delivery_username.as_deref().or_else(|| {
+                        send.delivery_target
+                            .as_deref()
+                            .and_then(|target| target.strip_prefix('@'))
+                    });
+                    ChannelSendView {
+                        at_iso: send.sent_at.to_rfc3339(),
+                        post_id: send.post_id,
+                        ok: send.ok,
+                        error: send.error,
+                        url: first
+                            .and_then(|id| crate::db::reputation::message_link(chat, username, id)),
+                    }
+                })
+                .collect();
+            Ok(ChannelAnalytics {
+                sent_7d: week.sent,
+                failed_7d: week.failed,
+                sent_30d: month.sent,
+                failed_30d: month.failed,
+                sends,
+            })
+        })
+        .await?;
     Ok(Json(ChannelEditPage {
         channel: ChannelSettings {
             id: channel.id,
@@ -1965,6 +2008,7 @@ async fn channel_edit_page(
             messages: item.messages,
             spoiler: item.spoiler,
         }),
+        analytics,
     }))
 }
 

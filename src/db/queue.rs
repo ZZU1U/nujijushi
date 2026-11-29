@@ -697,26 +697,75 @@ pub fn latest_attempt(conn: &Connection, channel_id: i64) -> Result<Option<Deliv
 
 pub fn recent_sends(conn: &Connection, limit: i64) -> Result<Vec<crate::model::SendLog>> {
     let mut stmt = conn.prepare(
-        "SELECT id, channel_id, post_id, sent_at, ok, tg_message_ids, caption, error
+        "SELECT id, channel_id, post_id, sent_at, ok, tg_message_ids, caption, error,
+                delivery_target, delivery_chat_id, delivery_username
          FROM sends ORDER BY id DESC LIMIT ?1",
     )?;
-    let rows = stmt.query_map([limit], |row| {
-        Ok(crate::model::SendLog {
-            id: row.get("id")?,
-            channel_id: row.get("channel_id")?,
-            post_id: row.get("post_id")?,
-            sent_at: get_ts_required(row, "sent_at")?,
-            ok: get_bool(row, "ok")?,
-            tg_message_ids: row.get("tg_message_ids")?,
-            caption: row.get("caption")?,
-            error: row.get("error")?,
-        })
-    })?;
+    let rows = stmt.query_map([limit], send_from_row)?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);
     }
     Ok(out)
+}
+
+/// Successful and failed attempts in one channel since `since`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendStats {
+    pub sent: i64,
+    pub failed: i64,
+}
+
+pub fn send_stats_since(
+    conn: &Connection,
+    channel_id: i64,
+    since: DateTime<Utc>,
+) -> Result<SendStats> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(ok = 1), 0), COALESCE(SUM(ok = 0), 0)
+         FROM sends WHERE channel_id = ?1 AND sent_at >= ?2",
+        params![channel_id, fmt_ts(since)],
+        |row| {
+            Ok(SendStats {
+                sent: row.get(0)?,
+                failed: row.get(1)?,
+            })
+        },
+    )?)
+}
+
+pub fn recent_sends_for(
+    conn: &Connection,
+    channel_id: i64,
+    limit: i64,
+) -> Result<Vec<crate::model::SendLog>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, channel_id, post_id, sent_at, ok, tg_message_ids, caption, error,
+                delivery_target, delivery_chat_id, delivery_username
+         FROM sends WHERE channel_id = ?1 ORDER BY id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![channel_id, limit], send_from_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn send_from_row(row: &Row<'_>) -> rusqlite::Result<crate::model::SendLog> {
+    Ok(crate::model::SendLog {
+        id: row.get("id")?,
+        channel_id: row.get("channel_id")?,
+        post_id: row.get("post_id")?,
+        sent_at: get_ts_required(row, "sent_at")?,
+        ok: get_bool(row, "ok")?,
+        tg_message_ids: row.get("tg_message_ids")?,
+        caption: row.get("caption")?,
+        error: row.get("error")?,
+        delivery_target: row.get("delivery_target")?,
+        delivery_chat_id: row.get("delivery_chat_id")?,
+        delivery_username: row.get("delivery_username")?,
+    })
 }
 
 /// Tags of the last `limit` sent posts in a channel (feed variety heuristic).

@@ -463,6 +463,8 @@ test('both channel forms suggest scheduler timezones and creation preserves fail
   await page.getByRole('link', { name: 'art', exact: true }).click()
   await expect(page).toHaveURL(base + '/channels/1/edit')
   await expect.poll(suggestions).toEqual(initial)
+  await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible()
+  await expect(page.getByText('No sends recorded for this channel yet.')).toBeVisible()
   expect(documents()).toBe(1)
 })
 

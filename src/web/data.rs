@@ -158,6 +158,25 @@ pub(super) struct ChannelEditPage {
     pub templates: Vec<String>,
     pub default_template: String,
     pub sample: Option<CaptionSample>,
+    pub analytics: ChannelAnalytics,
+}
+
+#[derive(Serialize)]
+pub(super) struct ChannelAnalytics {
+    pub sent_7d: i64,
+    pub failed_7d: i64,
+    pub sent_30d: i64,
+    pub failed_30d: i64,
+    pub sends: Vec<ChannelSendView>,
+}
+
+#[derive(Serialize)]
+pub(super) struct ChannelSendView {
+    pub at_iso: String,
+    pub post_id: Option<i64>,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub url: Option<String>,
 }
 
 #[derive(Serialize)]

@@ -131,9 +131,16 @@ export interface ChannelConfig extends ChannelTarget {
   silent: boolean; protect: boolean; include_source_tag: boolean; paused: boolean; failures: number
 }
 export interface CaptionSample { caption: string; reason: string; media: number; messages: number; spoiler: boolean }
+export interface ChannelSend {
+  at_iso: string; post_id: number | null; ok: boolean; error: string | null; url: string | null
+}
+export interface ChannelAnalytics {
+  sent_7d: number; failed_7d: number; sent_30d: number; failed_30d: number; sends: ChannelSend[]
+}
 export interface ChannelEditPage {
   channel: ChannelConfig; timezones: string[]; policies: string[]; tag_styles: string[]
   attributions: string[]; parse_modes: string[]; templates: string[]; default_template: string; sample: CaptionSample | null
+  analytics: ChannelAnalytics
 }
 export interface QueueStatus {
   revision: string

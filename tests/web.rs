@@ -4758,6 +4758,65 @@ async fn a_stale_sending_row_is_resolvable_from_the_queue_page() {
 }
 
 #[tokio::test]
+async fn a_channel_editor_summarizes_sends_and_links_the_messages() {
+    use nujijushi::db::queue;
+
+    let h = harness();
+    let channel = h.add_channel().await;
+    let (first_post, first_queue) = h.queue_a_post("activity-ok", &channel).await;
+    let (failed_post, failed_queue) = h.queue_a_post("activity-fail", &channel).await;
+
+    h.state
+        .db
+        .with(|conn| {
+            queue::log_send(
+                conn,
+                queue::SendRecord {
+                    channel_id: channel.id,
+                    queue_id: first_queue,
+                    post_id: first_post,
+                    ok: true,
+                    caption: None,
+                    message_ids: Some("501"),
+                    error: None,
+                    destination: Some(queue::DeliveryDestination {
+                        target: &channel.tg_id,
+                        chat_id: None,
+                        username: Some("test_channel"),
+                    }),
+                },
+            )?;
+            queue::log_send(
+                conn,
+                queue::SendRecord {
+                    channel_id: channel.id,
+                    queue_id: failed_queue,
+                    post_id: failed_post,
+                    ok: false,
+                    caption: None,
+                    message_ids: None,
+                    error: Some("chat not found"),
+                    destination: None,
+                },
+            )
+        })
+        .unwrap();
+
+    let page = h.page(&format!("/channels/{}/edit", channel.id)).await;
+    let analytics = &page["analytics"];
+    assert_eq!(analytics["sent_7d"], 1);
+    assert_eq!(analytics["failed_7d"], 1);
+    assert_eq!(analytics["sent_30d"], 1);
+    assert_eq!(analytics["failed_30d"], 1);
+    let sends = analytics["sends"].as_array().unwrap();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0]["ok"], false);
+    assert_eq!(sends[0]["error"], "chat not found");
+    assert_eq!(sends[1]["post_id"], first_post);
+    assert_eq!(sends[1]["url"], "https://t.me/test_channel/501");
+}
+
+#[tokio::test]
 async fn removing_a_channel_cascades_its_queue_and_keeps_the_posts() {
     let h = harness();
     let channel = h.add_channel().await;
