@@ -9,6 +9,9 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
 }
 .action-feedback:not([hidden]) { display: block; color: var(--muted); margin: .35rem 0; overflow-wrap: anywhere; }
 .action-feedback.action-error, .admin-notice.action-error { color: var(--err); }
+.action-error { color: var(--err); }
+.job-progress { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .4rem; }
+.job-result-line { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .35rem; }
 .table-scroll {
   position: relative; /* Keep visually hidden column labels inside the scroll area. */
   max-inline-size: 100%;

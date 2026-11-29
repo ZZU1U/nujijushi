@@ -69,11 +69,11 @@ const imports: Column<Job>[] = [
   id, { ...state, cell: (job) => <TableJobState job={job} celebrate={job.kind === 'import'} /> }, target, progress,
   {
     ...result,
-    cell: (job) => <>
+    cell: (job) => <span className="job-result-line">
       <span data-role="message">{job.message}</span>
       {job.post_id && <PageLink href={'/posts/' + job.post_id}>Open post</PageLink>}
       <RetryImport job={job} fromImport />
-    </>,
+    </span>,
   },
   { label: 'started', className: 'hint nowrap', width: '8rem', cell: (job) => formatShortDateTime(job.created_at) },
 ]

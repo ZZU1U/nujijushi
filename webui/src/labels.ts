@@ -82,3 +82,11 @@ const PARSE_MODES: Record<string, string> = { html: 'HTML', markdownv2: 'Markdow
 export function parseModeLabel(value: string): string {
   return PARSE_MODES[value] ?? sentence(value)
 }
+
+const NSFW_OVERRIDES: Record<string, string> = {
+  auto: 'Automatic', yes: 'Force NSFW', no: 'Force SFW',
+}
+
+export function nsfwOverrideLabel(value: string): string {
+  return NSFW_OVERRIDES[value] ?? sentence(value)
+}

@@ -307,7 +307,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       </span>
     </div>}
     <form className="filters panel" data-post-filters="" onSubmit={(event) => { event.preventDefault(); apply(filter) }}>
-      <input ref={searchInput} name="search" aria-label="Search posts" placeholder="search title / description / id"
+      <input ref={searchInput} name="search" aria-label="Search posts" placeholder="title, description or id"
         value={filter.search} onChange={(event) => edit('search', event.target.value)} />
       <select name="state" aria-label="Post state" value={filter.state} onChange={(event) => edit('state', event.target.value, true)}>
         <option value="">Not rejected</option><option value="all">Any state</option>

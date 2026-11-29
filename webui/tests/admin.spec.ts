@@ -288,6 +288,7 @@ test('the admin works at a nested URL prefix', async ({ page }) => {
 
     await page.getByRole('button', { name: 'Sign out' }).click()
     await expect(page.getByLabel('Token')).toBeVisible()
+    await expect(page.getByLabel('Token')).toHaveAttribute('autocomplete', 'current-password')
     await expect(page).toHaveURL(url + '/login?next=%2Fposts%3Fsource%3Dlocal')
     expect((await page.request.get(url + '/api/v1/session')).status()).toBe(401)
     expect(documents()).toBe(1)

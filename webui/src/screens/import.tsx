@@ -36,19 +36,19 @@ export function Import({ data }: { data: ImportPage }) {
         if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
       }}>
         <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
+        <p className="hint">Each line is one job; the worker picks it up within seconds.</p>
         <div className="grid-form">
           <label>After import
             <ChannelSelect channels={data.channels ?? []} name="channel" value={channel}
               emptyLabel="Do not queue" onChange={(event) => setChannel(event.target.value)} />
           </label>
           <label>Queue priority
-            <TextField name="priority" type="number" defaultValue={0} min="0" />
+            <TextField name="priority" type="number" defaultValue={0} min="0" disabled={!channel} />
           </label>
         </div>
         <SwitchField name="reuse_active" label="Reuse an active import target" />
         <div className="fieldrow">
           <button type="submit">Start import</button>
-          <span className="hint">Each line is one job; the worker picks it up within seconds</span>
         </div>
       </ActionForm>
     </section>
@@ -56,7 +56,7 @@ export function Import({ data }: { data: ImportPage }) {
     <section className="panel">
       <div className="panel-heading">
         <h2>Jobs</h2>
-        <span className="hint">{parallel} parallel{waiting > 0 ? ' · ' + waiting + ' waiting' : ''}</span>
+        <span className="hint">{parallel} at a time{waiting > 0 ? ' · ' + waiting + ' waiting' : ''}</span>
         <PageLink className="hint" href="/jobs">All jobs →</PageLink>
       </div>
       <JobTable jobs={jobs} layout="imports" empty={<p className="hint">No jobs yet.</p>} />
