@@ -34,7 +34,9 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
   const [preview, setPreview] = useState<TemplatePreview | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [previewing, setPreviewing] = useState(false)
-  const initial = useRef(true)
+  // With a queued post the server already sent a preview; an empty queue still
+  // needs one fetch so the editor can show the sample rendered by the template.
+  const initial = useRef(sample !== null)
   useEffect(() => {
     if (initial.current) {
       initial.current = false
@@ -167,8 +169,9 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
         {previewError && <p className="action-error" role="alert">{previewError}</p>}
         {preview ? <>
           <div className="hint">
-            {preview.queued ? 'next queued post' : 'sample post (queue empty)'} ·
-            {' '}{plural(preview.messages, 'message')}
+            {preview.queued
+              ? <>next queued post · {plural(preview.messages, 'message')}</>
+              : 'sample post (queue empty)'}
             {preview.spoiler ? <> · spoiler</> : null}
             {previewing ? <> · updating…</> : null}
           </div>
