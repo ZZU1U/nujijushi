@@ -8,7 +8,7 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). Scri
 
 ## Pages
 
-Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve/reject/NSFW/queue/delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters and a new-jobs probe · **watches** with next-check times · **users** with today's guest quotas · **settings** with a system panel.
+Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve/reject/NSFW/queue/delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters and a new-jobs probe · **watches** with next-check times · **users** with today's guest quotas and search · **settings** with a system panel.
 
 When you add a channel or change its Telegram destination in the UI, it verifies that the destination is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
 
@@ -18,7 +18,7 @@ On **Posts**, filters apply as you change them and more cards load as you scroll
 
 Click a post card to select it, or click its post number to open it. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 
-The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive.
+The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
 ## Importing
 
@@ -34,7 +34,11 @@ Open a channel's editor and choose **Remove channel…**. The confirmation lists
 
 ## Users and quotas
 
-**Users** shows the effective role and today's guest quota usage against `[access] import_quota_per_day` and `queue_quota_per_day`. Config admins and DB admins are exempt. The **today (UTC)** counters reset at UTC midnight, matching the bot's quota check.
+**Users** shows the effective role and today's guest quota usage against `[access] import_quota_per_day` and `queue_quota_per_day`. Config admins and DB admins are exempt. The **today (UTC)** counters reset at UTC midnight, matching the bot's quota check. Type in the search box to filter by display name, handle, numeric Telegram id or role.
+
+## Channel activity
+
+The bottom of a channel's editor summarizes successful and failed sends over the last 7 and 30 days and lists the last ten attempts. Each attempt links to the post and, when Telegram returned a message id, to the delivered message (private channels use the `t.me/c/…` form). The destination recorded with the attempt is used, so the links stay correct after the channel's id or username changes.
 
 ## Queue projection and previews
 
@@ -46,7 +50,7 @@ The queue's **order** column is the scheduler's projected pick order; **est.** i
 
 ## Editing a post
 
-The **Post details** panel autosaves edits. Clear the title or description to remove its text. Edits survive re-imports, and future captions use the saved text wherever the channel template includes it. In the header next to **Delete post**, use **State** to approve, reject, or archive a post. **New** is reserved for incoming posts. Guest approvals and rejections use explicit actions in the same menu.
+Sources that expose an artist and post URL show them under the post heading; a Telegram forward shows **forwarded from** the original channel or person, with a link to the original channel post when Telegram provides one. The **Post details** panel autosaves edits. Clear the title or description to remove its text. Edits survive re-imports, and future captions use the saved text wherever the channel template includes it. In the header next to **Delete post**, use **State** to approve, reject, or archive a post. **New** is reserved for incoming posts. Guest approvals and rejections use explicit actions in the same menu.
 
 Use **Add a tag** to pick a matching archive tag or enter a new one. Remove tags with the × on each chip or use **Remove all tags** to clear the list. Hover over a chip to see whether it came from the source, a manual edit, or both. Removing a source tag keeps it hidden after re-import. Restore it under **Removed source tags** if the most recent import still supplied it. **Discard all suggestions** clears the remaining suggestions from the current review.
 
@@ -61,6 +65,8 @@ Use **Include in merge** in the corner menu to select still images of the same h
 ## Caption presets
 
 Channel caption presets include **Default**, **Compact**, and **Detailed**. Compact shows title, credit, tags, and source attribution in fewer lines. Detailed includes an available description and artist handle. Both use the channel's tag and attribution settings. Templates and variables are covered under [Captions](captions.md).
+
+While you edit the inline template, the **Caption preview** beside the form refreshes after a short pause. It renders against the channel's next queued post, or a sample post when the queue is empty, so broken variables appear inline before you save. **Copy caption** copies the readable text without Telegram markup from the preview or from any post-detail caption box.
 
 ## Sharing
 

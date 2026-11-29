@@ -16,7 +16,7 @@ Telegram's command picker and `/help` show the commands enabled for your role. S
 
 | command | guests | admins | notes |
 |---|---|---|---|
-| *send a link* / *forward a post* | `allow_import` | ✓ | the normal path, no command needed; several links in one message all import (up to 20) |
+| *send a link* / *forward a post* | `allow_import` | ✓ | the normal path, no command needed; several links in one message all import (up to 20). A forwarded post keeps its original channel or user as the artist and, for channel posts, links the original message. |
 | `/import <link>…` | `allow_import` | ✓ | same pipeline as the CLI; one quota unit per link |
 | `/ls [n]` · `/show <id>` | `allow_browse` | ✓ | NSFW is hidden from guests unless `allow_nsfw_browse` |
 | `/push <alias> [id]` | `allow_queue` | ✓ | **queues only, never publishes** |

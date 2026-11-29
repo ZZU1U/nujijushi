@@ -1,6 +1,6 @@
 # Mobile app and Telegram Mini App
 
-The bundled frontend has a second, phone-first admin entry at `/app`. With a base path it lives at `/archive/app`. The desktop admin at `/` is unchanged. Admins get the same archive tools as the desktop UI, so imports, review, queues and publishing keep working the same way. The import form can also pick a channel and priority: the imported posts are queued there when the import finishes. Guests who submit through the bot get their own submissions, rating and rank instead.
+The bundled frontend has a second, phone-first admin entry at `/app`. With a base path it lives at `/archive/app`. The desktop admin at `/` is unchanged. Admins get the same archive tools as the desktop UI, so imports, review, queues and publishing keep working the same way. The import form can also pick a channel and priority: the imported posts are queued there when the import finishes. Guests who submit through the bot get their own submissions, rating and rank instead. The post-detail artwork section has a **thumbnails only** chip that switches images (and video posters) to archive thumbnails; it shares the preference with the desktop gallery.
 
 ## Open it
 
