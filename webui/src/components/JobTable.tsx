@@ -17,7 +17,7 @@ function RetryImport({ job, fromImport = false }: { job: Job; fromImport?: boole
 
 const id: Column<Job> = { label: '#', cell: (job) => job.id }
 const kind: Column<Job> = { label: 'kind', cell: (job) => <Badge>{job.kind_label}</Badge> }
-const target: Column<Job> = { label: 'target', className: 'hint job-target', cell: (job) => job.payload }
+const target: Column<Job> = { label: 'target', className: 'hint job-target', cell: (job) => job.watch_id ? 'watch #' + job.watch_id : job.payload }
 const state: Column<Job> = { label: 'state', cell: (job) => <JobState state={job.state} /> }
 const progress: Column<Job> = {
   label: 'progress', className: 'progress-cell', cell: (job) => <JobBar job={job} />,

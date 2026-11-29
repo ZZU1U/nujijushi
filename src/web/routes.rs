@@ -595,6 +595,11 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
         .iter()
         .map(|send| SendView {
             channel_id: send.channel_id,
+            channel: channels
+                .iter()
+                .find(|channel| channel.id == send.channel_id)
+                .map(|channel| channel.title.clone())
+                .unwrap_or_else(|| format!("channel #{}", send.channel_id)),
             post_id: send.post_id,
             ok: send.ok,
             at: send

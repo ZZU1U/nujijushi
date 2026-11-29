@@ -17,6 +17,7 @@ export interface Job {
   created: string
   created_at: string
   post_id: number | null
+  watch_id: number | null
   active: boolean
   retryable: boolean
   track: boolean
@@ -102,7 +103,7 @@ export interface Scheduler { last_tick: string | null; age_secs: number | null; 
 export interface SetupStep { title: string; detail: string; done: boolean; href: string | null; action: string }
 export interface DashboardPage {
   stats: { posts: number; approved: number; queued: number; sent: number; unknown: number }
-  channels: DashboardChannel[]; sends: { channel_id: number; post_id: number; ok: boolean; at: string; at_iso: string; ids: string | null; error: string | null }[]
+  channels: DashboardChannel[]; sends: { channel_id: number; channel: string; post_id: number; ok: boolean; at: string; at_iso: string; ids: string | null; error: string | null }[]
   jobs: Job[]; recent_unknown: UnknownDelivery[]
   storage: { name: string; where: string; done: number; pending: number; failed: number; blocked: number }[]
   scheduler: Scheduler; setup: { connected: boolean; next: SetupStep | null; steps: SetupStep[] } | null

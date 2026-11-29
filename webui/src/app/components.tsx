@@ -83,7 +83,7 @@ export function JobLine({ job }: { job: Job }) {
       <StateBadge state={job.state} />
       {job.post_id && <span className="hint">post #{job.post_id}</span>}
     </div>
-    {job.payload && <div className="app-job-target">{job.payload}</div>}
+    {job.payload && <div className="app-job-target">{job.watch_id ? 'watch #' + job.watch_id : job.payload}</div>}
     {job.track && <div className="app-job-progress"><JobBar job={job} /></div>}
     {job.message && <div className="hint">{job.message}</div>}
     <div className="hint">{job.age}</div>

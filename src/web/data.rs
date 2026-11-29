@@ -287,6 +287,7 @@ pub(super) struct DashboardChannel {
 #[derive(Serialize)]
 pub(super) struct SendView {
     pub channel_id: i64,
+    pub channel: String,
     pub post_id: Option<i64>,
     pub ok: bool,
     pub at: String,

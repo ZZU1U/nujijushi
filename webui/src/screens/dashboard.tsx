@@ -146,7 +146,7 @@ function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; j
         <PageLink href={text('/channels/', channel.id, '/edit')}>{channel.title}</PageLink>
         <span className="hint">{channel.tg_id}</span>
         {channel.paused && <Badge tone="red">paused</Badge>}
-        {channel.failures > 0 && <Badge tone="red">{channel.failures} fails</Badge>}
+        {channel.failures > 0 && <Badge tone="red">{channel.failures} {channel.failures === 1 ? 'failure' : 'failures'}</Badge>}
         <Badge tone="accent" data-role="publishing"
           hidden={!channel.publishing && !publishing.has(String(channel.id))}>publishing…</Badge>
       </>,
@@ -198,7 +198,7 @@ const storageColumns: Column<DashboardPage['storage'][number]>[] = [
 
 const sendColumns: Column<DashboardPage['sends'][number]>[] = [
   { label: 'time', cell: (send) => formatDateTime(send.at_iso) },
-  { label: 'channel', cell: (send) => 'ch #' + send.channel_id },
+  { label: 'channel', cell: (send) => send.channel },
   { label: 'post', cell: (send) => send.post_id && <PageLink href={'/posts/' + send.post_id}>#{send.post_id}</PageLink> },
   { label: 'result', cell: (send) => send.ok ? <Badge tone="green">ok</Badge> : <Badge tone="red">fail</Badge> },
   { label: 'note', className: 'hint', cell: (send) => send.error },
