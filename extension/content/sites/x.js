@@ -1,39 +1,53 @@
-/* X / Twitter adapter — the primary one.
+/* X / Twitter adapter — legacy and the rebuilt (XDS) web app.
  *
- * Every timeline (bookmarks, home, lists, profiles, search) renders posts as
- * `article[data-testid="tweet"]`. The post's own permalink is the anchor that
- * wraps <time>; quoted and retweeted posts also expose /status/ anchors further
- * down, so a plain `querySelector` would clip the wrong post.
+ * Legacy timelines render posts as `article[data-testid="tweet"]`; the post's
+ * own permalink is the anchor wrapping <time>. Quoted and retweeted posts also
+ * expose /status/ anchors further down, so a plain `querySelector` would clip
+ * the wrong post.
  *
- * The toggle goes into the action bar (like/reply/retweet/share row) because that
- * is the one container X reliably keeps per post. When a row is recycled the
- * engine's observer re-injects and repaints from storage, which is why clipped
- * state is keyed by status id and never stored on the DOM.
+ * The rebuilt web app (rolled out November 2026, <html data-app-version=…>) has
+ * no data-testid hooks. Posts are still <article>, but:
+ *   - a timeline row is `div[role="link"][data-href="/<handle>/status/<id>"]`
+ *     wrapped around the article, and that wrapper is the post's own link;
+ *   - the focal post on a status page has no wrapper and no <time>; its
+ *     permalink is a plain anchor with the timestamp as its text;
+ *   - quoted posts are nested <article> elements, and a card link to another
+ *     status can appear before the timestamp, so "first /status/ anchor" is
+ *     wrong for the focal post. Match the page's own status id instead;
+ *   - the action bar is still [role="group"], but video posts put a seek-bar
+ *     group first; the engagement group has [data-engagement-action] children.
+ *
+ * The toggle goes into the action bar because that is the one container X
+ * reliably keeps per post. When a row is recycled the engine's observer
+ * re-injects and repaints from storage, which is why clipped state is keyed by
+ * status id and never stored on the DOM.
  */
 (function () {
   "use strict";
 
   const X_HOSTS =
     /(^|\.)(x|twitter)\.com$|(^|\.)(fxtwitter|vxtwitter|fixupx|fixvx)\.com$|(^|\.)nitter\.[a-z.]+$|(^|\.)xcancel\.com$/;
-  const STATUS_PATH = /^\/([^/]+)\/status(?:es)?\/(\d+)/;
-  const NOT_A_HANDLE = new Set(["i", "web", "intent", "search", "hashtag", "home", "explore", "notifications"]);
+  const QUOTE = '[data-testid="quoteTweet"], [data-slot="embedded-tweet-frame"]';
+  const ENGAGEMENT =
+    "[data-engagement-action], [data-testid='like'], [data-testid='reply'], [data-testid='retweet']";
 
   window.NJS = window.NJS || {};
   window.NJS.register({
     id: "x",
     match: (location) => X_HOSTS.test(location.hostname),
-    scan(root) {
+    scan(root, here) {
+      const page = pageStatus(here);
       const items = [];
-      for (const article of root.querySelectorAll('article[data-testid="tweet"]')) {
-        const found = permalink(article);
-        if (!found) continue;
+      for (const article of topLevelArticles(root)) {
+        const located = locate(article, page);
+        if (!located) continue;
         items.push({
-          key: found.key,
-          url: found.url,
+          key: located.link.key,
+          url: located.link.url,
           source: "x",
-          label: found.label,
-          el: article,
-          slot: article.querySelector('[role="group"]') || article,
+          label: located.link.label,
+          el: located.row,
+          slot: actionBar(article),
         });
       }
       return items;
@@ -41,43 +55,110 @@
   });
 
   window.NJS.displayedXStatus = function () {
-    const here = window.NJS.canonical.canonicalize(location.href);
-    if (here?.source !== "x") return null;
-    for (const clock of document.querySelectorAll('article[data-testid="tweet"] a[href*="/status/"] time')) {
-      const url = clock.closest("a").href;
-      const named = describe(new URL(url));
-      if (named?.key === here.key && named.label) return url;
+    const here = pageStatus(location.href);
+    if (!here) return null;
+    for (const article of topLevelArticles(document)) {
+      const located = locate(article, here);
+      // The page can be /i/web/status/<id>; that has no handle for a watch.
+      if (located?.link.key === here.key && located.link.label !== "@i") {
+        return located.link.url;
+      }
     }
     return null;
   };
 
-  function permalink(article) {
-    let fallback = null;
-    for (const anchor of article.querySelectorAll('a[href*="/status/"]')) {
-      let url;
-      try {
-        url = new URL(anchor.getAttribute("href"), location.href);
-      } catch {
-        continue;
-      }
-      const found = describe(url);
-      if (!found) continue;
-      if (anchor.querySelector("time")) return found;
-      if (!fallback) fallback = found;
-    }
-    return fallback;
+  // ------------------------------------------------------------------ helpers
+
+  function topLevelArticles(root) {
+    return [...root.querySelectorAll("article")].filter(
+      (article) => !article.parentElement?.closest("article"),
+    );
   }
 
-  function describe(url) {
-    const match = url.pathname.match(STATUS_PATH);
-    if (!match) return null;
-    const handle = match[1];
-    const id = match[2];
-    const named = !NOT_A_HANDLE.has(handle.toLowerCase());
-    return {
-      key: `x:${id}`,
-      url: `https://x.com/${named ? handle : "i"}/status/${id}`,
-      label: named ? `@${handle}` : "",
-    };
+  function pageStatus(href) {
+    const canonical = window.NJS.canonical;
+    if (!canonical || !href) return null;
+    const raw = typeof href === "string" ? href : href.href;
+    const link = raw ? canonical.canonicalize(raw) : null;
+    return link?.source === "x" ? link : null;
+  }
+
+  /** Map a relative or absolute href to the canonical X post link, if it is one. */
+  function describe(raw) {
+    if (typeof raw !== "string" || !/\/status(?:es)?\//.test(raw)) return null;
+    let absolute;
+    try {
+      absolute = new URL(raw, location.href).href;
+    } catch {
+      return null;
+    }
+    return pageStatus(absolute);
+  }
+
+  /** Status anchors that belong to this article, not to a quoted post inside it. */
+  function statusAnchors(article) {
+    const anchors = [];
+    for (const anchor of article.querySelectorAll('a[href*="/status/"]')) {
+      if (anchor.closest("article") !== article) continue;
+      if (anchor.closest(QUOTE)) continue;
+      anchors.push(anchor);
+    }
+    return anchors;
+  }
+
+  /**
+   * The action bar to append the toggle to. Legacy uses data-testid buttons;
+   * the rebuilt app uses [data-engagement-action]. Never pick a media seek bar
+   * just because it happens to be the first [role="group"].
+   */
+  function actionBar(article) {
+    let last = null;
+    for (const group of article.querySelectorAll('[role="group"]')) {
+      if (group.closest("article") !== article) continue;
+      if (group.closest(QUOTE)) continue;
+      last = group;
+      if (group.querySelector(ENGAGEMENT)) return group;
+    }
+    return last || article;
+  }
+
+  /**
+   * Resolve { link, row } for one article.
+   *
+   * `row` is the element that should carry the clipped edge: the clickable
+   * data-href wrapper on the rebuilt app, the article itself elsewhere.
+   */
+  function locate(article, page) {
+    const wrapper = article.closest("[data-href]");
+    const wrapped = wrapper ? describe(wrapper.getAttribute("data-href")) : null;
+    const row = wrapped ? wrapper : article;
+
+    // Legacy: the anchor that wraps <time> is the article's own permalink.
+    for (const anchor of statusAnchors(article)) {
+      if (!anchor.querySelector("time")) continue;
+      const found = describe(anchor.getAttribute("href"));
+      if (found) return { link: found, row };
+    }
+
+    // Rebuilt app timeline: the wrapper carries the post id.
+    if (wrapped) return { link: wrapped, row };
+
+    // Focal post on a status page: it has no wrapper and X may put a card link
+    // to another status before the timestamp. Match the page's own id.
+    if (page) {
+      for (const anchor of statusAnchors(article)) {
+        const found = describe(anchor.getAttribute("href"));
+        if (found?.key === page.key) return { link: found, row };
+      }
+      // Never guess a different status for the displayed post.
+      return null;
+    }
+
+    // Other layouts: fall back to the first anchor that names a post.
+    for (const anchor of statusAnchors(article)) {
+      const found = describe(anchor.getAttribute("href"));
+      if (found) return { link: found, row };
+    }
+    return null;
   }
 })();

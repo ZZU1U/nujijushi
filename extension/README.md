@@ -146,6 +146,8 @@ should only run when no real adapter matched (that is how the page pill works).
 * it toggles through the service worker, which is the only writer.
 
 An adapter must therefore be pure DOM → array. No listeners, no storage, no state.
+`el` is the row that gets the clipped edge; `slot` is where the button goes. They
+can differ when a site wraps a post in a clickable row (X's rebuilt app does).
 
 ## Files
 
@@ -183,9 +185,15 @@ no harness — use `TESTING.md`.
 
 ## Known limits
 
-* X's markup is not an API. If they rename `article[data-testid="tweet"]` or the
-  `[role="group"]` action bar, the `x` adapter needs a one-line fix; everything else
-  (canonicalizing, clipboard, panel) keeps working.
+* X's markup is not an API, and X now serves two web apps. The legacy app uses
+  `article[data-testid="tweet"]` and a `<time>` permalink. The rebuilt app (with
+  `data-app-version` on `<html>`) has no post test ids: rows are
+  `div[role="link"][data-href="/<handle>/status/<id>"]`, quotes are nested
+  `<article>`s, and the action bar exposes `[data-engagement-action]`. The `x`
+  adapter handles both. If those hooks change, only `content/sites/x.js` needs a
+  fix; everything else (canonicalizing, clipboard, panel) keeps working.
+* Only top-level posts get a button. A quoted post is part of the outer post, so
+  clipping the outer link is the one action.
 * Only the URLs matter, so a post whose link you clipped but which gallery-dl cannot
   fetch will fail at import time in nujijushi, not here.
 * No icons shipped (Chrome shows the default puzzle piece). Add `icons/` and an

@@ -26,6 +26,29 @@ cargo test            # the app must stay untouched
    edge, the panel list grows, the toolbar badge counts up.
 4. Click one of the three again → it removes that item (badge `2`, edge gone).
 
+## 2b. the rebuilt X web app
+
+X is rolling the rebuilt app out country by country. Both layouts are supported;
+check which one the tab has:
+
+```js
+document.documentElement.dataset.appVersion              // a hash on the rebuilt app
+document.querySelectorAll('[data-testid="tweet"]').length // 0 on the rebuilt app
+```
+
+1. On a bookmarks, home or profile timeline, every post has the round `+` at the
+   end of its like/repost/bookmark row. Click one: it clips, does not navigate,
+   and the green edge spans the row.
+2. Open a video post. The `+` must sit in the action row, not on the seek bar.
+3. Open a post that quotes another post. Only the outer post gets a button.
+4. Open a reply whose post embeds a card linking a different status. The button
+   must clip the reply shown in the address bar, not the card's status (check
+   the panel row URL).
+5. Open the focal post on a status page (it has no `data-href` wrapper): it still
+   gets a button.
+6. Open `/i/web/status/<id>`, then use **Watch artist**: the proposed profile is
+   the post author's `/<handle>/media`, not `@i`.
+
 ## 3. virtualization (the risky one)
 
 1. Scroll 20+ posts away, then back to the clipped posts.
@@ -134,7 +157,8 @@ https://x.com/Artist/status/777%0Ahttps://x.com/Artist/status/888%0A
 
 | symptom | look at |
 |---|---|
-| no buttons on posts | page console filter `nujijushi`, and `document.querySelectorAll('article[data-testid="tweet"]').length` |
+| no buttons on posts | page console filter `nujijushi`, `document.querySelectorAll('article').length`. If `document.documentElement.dataset.appVersion` is set this is the rebuilt app: `article[data-testid="tweet"]` is 0 by design, check `div[role="link"][data-href]` instead. |
+| button sits on a video seek bar | `content/sites/x.js` `actionBar`: the engagement group must contain `[data-engagement-action]` |
 | buttons appear but nothing is stored | service worker console (`chrome://extensions` → *service worker*), the `toggle` message reply |
 | panel list does not update | panel DevTools console; `chrome.storage.onChanged` still fires with the extension page open |
 | posts clip but `/import` rejects the line | the URL in the row is the canonical one; `nujijushi import <that url>` from a terminal shows gallery-dl's error |

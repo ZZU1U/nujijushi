@@ -244,7 +244,14 @@
     if (observing) return;
     observing = true;
     const observer = new MutationObserver(scheduleScan);
-    observer.observe(document.documentElement, { childList: true, subtree: true, attributeFilter: ["href"] });
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      // X's rebuilt timeline carries the post id in data-href; a recycled row
+      // can change it without replacing the whole article.
+      attributeFilter: ["href", "data-href"],
+    });
     window.addEventListener("popstate", scanAll);
     window.addEventListener("pageshow", scanAll);
   }
