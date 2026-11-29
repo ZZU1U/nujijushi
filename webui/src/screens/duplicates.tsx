@@ -24,7 +24,7 @@ function thumbnail(item: DuplicateImage, post_id: number) {
       </> : <>
         <PageLink href={text("/posts/", post_id)}>Open post #{post_id}</PageLink>
       </>}
-      <figcaption className="hint">Image {item.position}</figcaption>
+      <figcaption className="hint">Post #{post_id} · image {item.position}</figcaption>
     </figure>
   </>
 }
@@ -57,6 +57,7 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
             <TextField type="hidden" name="left" value={pair.left.id} />
             <TextField type="hidden" name="right" value={pair.right.id} />
             <button className="ghost" type="submit">Dismiss pair</button>
+            <p className="hint">Dismiss keeps both posts. Open either post to delete or merge it.</p>
           </ActionForm>
         </article>
       </Fragment>)}

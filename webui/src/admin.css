@@ -455,9 +455,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .post-heading h1 { font-family: var(--font-serif); font-size: 1.35rem; }
 .confirm-post-delete h1 { font-size: 1.2rem; }
 .preview-media { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: 0 0 .55rem; }
-.preview-media img { width: 76px; height: 58px; object-fit: cover; border-radius: 2px; background: var(--panel-2); }
-.preview-media .sensitive-thumbnail { width: 76px; position: relative; }
-.preview-media .sensitive-thumbnail-preview { width: 76px; height: 58px; }
+.preview-media img { width: 96px; height: 72px; object-fit: cover; border-radius: 2px; background: var(--panel-2); }
+.preview-media .sensitive-thumbnail { width: 96px; position: relative; }
+.preview-media .sensitive-thumbnail-preview { width: 96px; height: 72px; }
 .preview-media .sensitive-thumbnail-toggle { position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%); }
 .danger-zone { margin-top: .9rem; color: var(--err); }
 .danger-zone a { color: var(--err); }

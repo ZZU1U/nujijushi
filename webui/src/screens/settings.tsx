@@ -126,7 +126,7 @@ function SystemPanel({ system }: { system: SettingsPage['system'] }) {
         <h3>Build</h3>
         <dl className="facts">
           <dt>version</dt><dd>{system.version}</dd>
-          {system.revision && <><dt>revision</dt><dd><code>{system.revision}</code></dd></>}
+          {system.revision && <><dt>revision</dt><dd><code title={system.revision}>{system.revision.slice(0, 12)}</code></dd></>}
           <dt>source</dt><dd>{system.dirty === true ? <Badge tone="amber">Dirty build</Badge> : 'clean build'}</dd>
         </dl>
       </div>
@@ -171,9 +171,13 @@ function SystemPanel({ system }: { system: SettingsPage['system'] }) {
         <dl className="facts">
           <dt>proxy</dt><dd>{system.proxy ? 'Configured' : 'Direct connection'}</dd>
           <dt>base path</dt><dd><code>{system.base_path || '/'}</code></dd>
-          <dt>cookies</dt><dd>{system.secure_cookies ? 'Secure' : 'Not secure'}</dd>
+          <dt>cookies</dt><dd>{system.secure_cookies ? <Badge tone="green">Secure</Badge> : <Badge tone="red">Not secure</Badge>}</dd>
           <dt>data</dt><dd><code>{system.home}</code></dd>
         </dl>
+        {!system.secure_cookies && <p className="hint">
+          The session cookie is not marked Secure. Serve the UI over HTTPS and set
+          <code>[web] secure_cookies</code> (or <code>NUJIJUSHI_SECURE_COOKIES=1</code>).
+        </p>}
       </div>
     </div>
   </section>
