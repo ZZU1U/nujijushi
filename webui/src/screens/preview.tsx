@@ -2,6 +2,8 @@ import { Fragment } from 'react'
 import { ActionForm, TextField, CaptionPreview, text, listKey, PageLink } from '../ui'
 import type { PreviewPage } from '../api'
 import { formatChannelSlot, formatCountdown, useNow } from '../time'
+import { Thumbnail } from '../components/Thumbnail'
+import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
 import { plural } from '../utils'
 
 export function Preview({ data }: { data: PreviewPage }) {
@@ -35,6 +37,12 @@ export function Preview({ data }: { data: PreviewPage }) {
               {item.spoiler ? <><span className="badge">spoiler</span></> : null}
               {item.nsfw ? <><span className="badge red">nsfw</span></> : null}
             </header>
+            {item.thumbs.length > 0 && <div className="preview-media">
+              {item.thumbs.map((hash) => item.nsfw
+                ? <SensitiveThumbnail key={hash} hash={hash} postId={item.post_id} />
+                : <Thumbnail key={hash} hash={hash} alt="" />)}
+              {item.media > item.thumbs.length && <span className="hint">+{item.media - item.thumbs.length}</span>}
+            </div>}
             <CaptionPreview caption={item.caption}></CaptionPreview>
           </article>
         </Fragment>)}

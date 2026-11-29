@@ -155,6 +155,22 @@ test('a channel can be removed from its confirmation page', async ({ page }) => 
   await expect(page.getByRole('link', { name: 'delete-me' })).toHaveCount(0)
 })
 
+test('preview slots show the outgoing artwork', async ({ page }) => {
+  const id = await browserPost('Preview thumbs', [19])
+  cli('channel', 'add', 'preview-thumbs', '@preview_thumbs_test', '--no-verify')
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  let channel = 0
+  try {
+    channel = Number(db.prepare("SELECT id FROM channels WHERE alias = 'preview-thumbs'").get()?.id)
+  } finally {
+    db.close()
+  }
+  cli('queue', 'add', String(id), '--channel', 'preview-thumbs')
+  await signIn(page, '/channels/' + channel + '/preview')
+  await expect(page.locator('.slot .preview-media img').first()).toBeVisible()
+  await expect(page.locator('.slot .preview-media img').first()).toHaveAttribute('src', /\/thumb\//)
+})
+
 test('the admin works at a nested URL prefix', async ({ page }) => {
   const prefix = '/tools/archive'
   const { child, url } = await startServer(prefix)

@@ -770,6 +770,7 @@ pub struct PreviewItem {
     pub nsfw: bool,
     pub spoiler: bool,
     pub media: usize,
+    pub thumbs: Vec<String>,
     pub messages: usize,
     pub reason: String,
     /// When this slot would fire if nobody interferes.
@@ -924,6 +925,16 @@ pub async fn preview_channel(
             nsfw: decision.nsfw,
             spoiler: decision.spoiler(),
             media: plan.media_count(),
+            thumbs: post
+                .media
+                .iter()
+                .take(4)
+                .map(|item| {
+                    item.poster_hash
+                        .clone()
+                        .unwrap_or_else(|| item.blob_hash.clone())
+                })
+                .collect(),
             messages: plan.messages.len(),
             reason: decision.reason.clone(),
             eta: slot,

@@ -2308,6 +2308,7 @@ async fn preview_page(
                 title: item.title.clone(),
                 caption: item.caption.clone(),
                 media: item.media,
+                thumbs: item.thumbs.clone(),
                 messages: item.messages,
                 spoiler: item.spoiler,
                 nsfw: item.nsfw,

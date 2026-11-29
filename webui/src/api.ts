@@ -157,7 +157,7 @@ export interface QueuePage {
 }
 export interface PreviewItem {
   slot: number; queue_id: number; post_id: number; title: string | null; caption: string
-  media: number; messages: number; spoiler: boolean; nsfw: boolean; eta: string; eta_at: string; eta_in: string; reason?: string
+  media: number; thumbs: string[]; messages: number; spoiler: boolean; nsfw: boolean; eta: string; eta_at: string; eta_in: string; reason?: string
 }
 export interface PreviewPage {
   channel: ChannelTarget

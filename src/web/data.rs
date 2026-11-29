@@ -539,6 +539,7 @@ pub(super) struct PreviewRow {
     pub title: String,
     pub caption: String,
     pub media: usize,
+    pub thumbs: Vec<String>,
     pub messages: usize,
     pub spoiler: bool,
     pub nsfw: bool,
