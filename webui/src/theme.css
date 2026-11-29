@@ -219,6 +219,13 @@ td.mini img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; 
   border-top: 1px solid var(--line);
   border-left: 1px solid var(--line);
 }
+/* bridge the gap between the icon and the note so hover does not flicker */
+.info-tip-body::after {
+  content: "";
+  position: absolute;
+  inset: -.55rem 0 auto;
+  height: .55rem;
+}
 .info-tip-body p { margin: 0; }
 .info-tip-body p + p { margin-top: .45rem; }
 .info-tip-body code { color: var(--text); }

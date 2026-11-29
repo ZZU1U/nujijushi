@@ -16,6 +16,8 @@ Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, 
 
 Archive defaults need **Save defaults**. Browser preferences apply immediately and are stored in this browser only. Maintenance actions run as background jobs; follow them on **Jobs**. System groups build, scheduler, Telegram, access, storage and instance details into cards and never prints tokens or proxy credentials.
 
+Small circled **i** icons next to some headings open a short explanation after a 0.3-second hover. Click one to pin it open for touch or keyboard use; Escape or an outside click closes it.
+
 When you add a channel or change its Telegram destination in the UI, it verifies that the destination is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
 
 ## Posts grid
