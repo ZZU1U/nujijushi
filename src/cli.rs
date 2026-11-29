@@ -242,8 +242,20 @@ pub enum Command {
         #[arg(long)]
         with_media: bool,
         /// Export only outgoing artwork and its storage metadata
-        #[arg(long, conflicts_with = "with_media", requires = "out")]
+        #[arg(long, conflicts_with_all = ["with_media", "progress"], requires = "out")]
         share: bool,
+        /// Write a mergeable progress bundle for another machine
+        #[arg(long, conflicts_with = "share")]
+        progress: bool,
+    },
+
+    /// Absorb a progress bundle from another nujijushi
+    Merge {
+        /// Directory containing the bundle's progress.sqlite
+        dir: PathBuf,
+        /// Show what the merge would do without writing
+        #[arg(long)]
+        dry_run: bool,
     },
 
     /// Tag aliases and content rules
@@ -639,6 +651,7 @@ pub async fn run() -> Result<()> {
             out,
             with_media,
             share,
+            progress,
         } => {
             if share {
                 let dir = out.ok_or_else(|| Error::invalid("--share requires --out"))?;
@@ -649,10 +662,13 @@ pub async fn run() -> Result<()> {
                     dir.display()
                 );
                 Ok(())
+            } else if progress {
+                cmd_export_progress(cfg, out, with_media).await
             } else {
                 cmd_export(cfg, out, with_media).await
             }
         }
+        Command::Merge { dir, dry_run } => cmd_merge(cfg, dir, dry_run).await,
         Command::Alias { cmd } => {
             let state = open_state(cfg)?;
             cmd_alias(&state, cmd).await
@@ -758,6 +774,7 @@ async fn dispatch(state: &AppState, cmd: Command) -> Result<()> {
         | Command::Serve { .. }
         | Command::Gc { .. }
         | Command::Export { .. }
+        | Command::Merge { .. }
         | Command::Alias { .. }
         | Command::Rule { .. }
         | Command::Bot { .. }
@@ -2752,6 +2769,183 @@ async fn cmd_export(cfg: Config, out: Option<PathBuf>, with_media: bool) -> Resu
     Ok(())
 }
 
+/// Write a mergeable snapshot of this archive's progress: one sqlite file
+/// holding every table, with machine secrets stripped and a random bundle id
+/// stamped in, plus (with `--with-media`) the blob and thumbnail files the
+/// archive's media reference.
+async fn cmd_export_progress(cfg: Config, out: Option<PathBuf>, with_media: bool) -> Result<()> {
+    let state = AppState::open(cfg, None)?;
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let dir = out.unwrap_or_else(|| state.cfg.export_dir().join(format!("progress-{stamp}")));
+    std::fs::create_dir_all(&dir)?;
+    let bundle_path = dir.join("progress.sqlite");
+
+    state.db.with(|conn| {
+        conn.execute("VACUUM INTO ?1", [bundle_path.display().to_string()])?;
+        Ok(())
+    })?;
+
+    // The snapshot is a bundle, not a backup: strip this machine's settings
+    // (webhook secrets and merge markers) and stamp the bundle's identity so
+    // a merge can refuse to apply the same bundle twice.
+    let bundle = rusqlite::Connection::open(&bundle_path)?;
+    bundle.execute("DELETE FROM settings", [])?;
+    let id = format!(
+        "pr-{stamp}-{:x}",
+        std::process::id() as u64 ^ Utc::now().timestamp_subsec_nanos() as u64
+    );
+    bundle.execute(
+        "INSERT INTO settings (key, value) VALUES ('bundle.id', ?1), ('bundle.created_at', ?2)",
+        rusqlite::params![id, Utc::now().to_rfc3339()],
+    )?;
+    drop(bundle);
+
+    let mut media_files = 0;
+    if with_media {
+        let cfg = &state.cfg;
+        let store = crate::blob::BlobStore::new(cfg.blobs_dir(), cfg.thumbs_dir())?;
+        let blobs = dir.join("blobs");
+        let thumbs = dir.join("thumbs");
+        let refs = state
+            .db
+            .with(|conn| crate::db::merge::referenced_blobs(conn))?;
+        for hash in refs {
+            let ext = state.db.with(|conn| {
+                Ok(conn
+                    .query_row("SELECT ext FROM blobs WHERE hash = ?1", [&hash], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .ok())
+            })?;
+            if let Some(ext) = ext {
+                let source = store.path_for(&hash, &ext);
+                if source.is_file() {
+                    media_files += copy_if_missing(&source, &blobs, store.root())?;
+                }
+            }
+            let thumb = store.thumb_path(&hash);
+            if thumb.is_file() {
+                media_files += copy_if_missing(&thumb, &thumbs, store.thumbs_root())?;
+            }
+        }
+    }
+
+    let posts = state.db.with(|conn| {
+        Ok(conn.query_row("SELECT COUNT(*) FROM posts", [], |row| row.get::<_, i64>(0))?)
+    })?;
+    println!("progress bundle written to {}", dir.display());
+    println!(
+        "  {posts} post(s), merge with: nujijushi merge {}",
+        dir.display()
+    );
+    if with_media {
+        println!("  media     {media_files} blob and thumbnail file(s)");
+    }
+    Ok(())
+}
+
+/// Absorb a progress bundle: database rows merge by natural identity, then any
+/// bundled blob and thumbnail files fill gaps in the local stores.
+async fn cmd_merge(cfg: Config, dir: PathBuf, dry_run: bool) -> Result<()> {
+    let state = AppState::open(cfg, None)?;
+    let bundle_path = dir.join("progress.sqlite");
+    if !bundle_path.is_file() {
+        return Err(Error::invalid(format!(
+            "no progress bundle in {} (expected progress.sqlite)",
+            dir.display()
+        )));
+    }
+    let report = state
+        .db
+        .with(|conn| crate::db::merge::merge_progress(conn, &bundle_path, dry_run))?;
+
+    let mut media_files = 0;
+    let mut media_note = String::new();
+    if !dry_run {
+        let cfg = &state.cfg;
+        let store = crate::blob::BlobStore::new(cfg.blobs_dir(), cfg.thumbs_dir())?;
+        let blobs = dir.join("blobs");
+        if blobs.is_dir() {
+            media_files += copy_tree_if_missing(&blobs, store.root())?;
+            media_files += copy_tree_if_missing(&dir.join("thumbs"), store.thumbs_root())?;
+        } else {
+            media_note =
+                "  note     the bundle carries no media; re-import a post to re-download its files"
+                    .into();
+        }
+    }
+
+    let verb = if dry_run { "would merge" } else { "merged" };
+    println!("{verb} from {}", bundle_path.display());
+    println!(
+        "  posts {} · media {} · tags {} · authors {}",
+        report.posts, report.media, report.tags, report.authors
+    );
+    println!(
+        "  channels {} · queue {} · sends {} · watches {}",
+        report.channels, report.queue, report.sends, report.watches
+    );
+    println!(
+        "  users {} · usage rows {} · reputation events {}",
+        report.users, report.usage_rows, report.reputation_events
+    );
+    println!(
+        "  gallery rows {} · mirror rows {} · duplicate dismissals {}",
+        report.gallery_rows, report.mirrors, report.dismissals
+    );
+    if media_files > 0 {
+        println!("  media     {media_files} blob and thumbnail file(s) copied");
+    }
+    if !media_note.is_empty() {
+        println!("{media_note}");
+    }
+    Ok(())
+}
+
+/// Copy `source` into `root`, keeping its store-relative subpath, when the
+/// target file does not exist yet. Returns 1 when a copy happened.
+fn copy_if_missing(
+    source: &std::path::Path,
+    into: &std::path::Path,
+    root: &std::path::Path,
+) -> Result<usize> {
+    let relative = source
+        .strip_prefix(root)
+        .map_err(|err| Error::other(format!("{}: {err}", source.display())))?;
+    let target = into.join(relative);
+    if target.exists() {
+        return Ok(0);
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(source, &target)?;
+    Ok(1)
+}
+
+/// Copy every file under `from` into `to` unless it already exists, keeping
+/// the directory shape (the blob store fans out into `aa/` shards).
+fn copy_tree_if_missing(from: &std::path::Path, to: &std::path::Path) -> Result<usize> {
+    let mut copied = 0;
+    if !from.is_dir() {
+        return Ok(0);
+    }
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_dir() {
+            copied += copy_tree_if_missing(&path, &target)?;
+        } else if !target.exists() {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&path, &target)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<usize> {
     let mut copied = 0;
     if !from.exists() {
@@ -3060,6 +3254,49 @@ mod parse_tests {
         let mut full = vec!["nujijushi"];
         full.extend_from_slice(args);
         Args::try_parse_from(full).expect("the CLI definition must accept this")
+    }
+
+    #[test]
+    fn progress_bundles_and_merges_parse() {
+        assert!(matches!(
+            parse(&["export", "--progress"]).cmd,
+            Command::Export {
+                progress: true,
+                with_media: false,
+                share: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&[
+                "export",
+                "--progress",
+                "--with-media",
+                "--out",
+                "/tmp/bundle"
+            ])
+            .cmd,
+            Command::Export {
+                progress: true,
+                with_media: true,
+                ..
+            }
+        ));
+        assert!(
+            Args::try_parse_from([
+                "nujijushi",
+                "export",
+                "--progress",
+                "--share",
+                "--out",
+                "/tmp/x"
+            ])
+            .is_err()
+        );
+        assert!(matches!(
+            parse(&["merge", "/tmp/bundle", "--dry-run"]).cmd,
+            Command::Merge { dir, dry_run: true } if dir.as_path() == std::path::Path::new("/tmp/bundle")
+        ));
     }
 
     #[test]

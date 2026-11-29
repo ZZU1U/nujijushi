@@ -118,6 +118,11 @@ impl BlobStore {
         &self.root
     }
 
+    /// The thumbnail store's root, the same way `root` exposes the blobs.
+    pub fn thumbs_root(&self) -> &Path {
+        &self.thumbs
+    }
+
     pub fn path_for(&self, hash: &str, ext: &str) -> PathBuf {
         let shard = hash.get(0..2).unwrap_or("00");
         self.root.join(shard).join(format!("{hash}.{ext}"))
