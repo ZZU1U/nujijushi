@@ -93,16 +93,23 @@ export function ActionForm({
       }
       setMessage(feedback === 'inline' ? result.message : '')
       if (feedback === 'notice') page.notice(result.message)
-      const jobs = await Promise.all(result.job_ids.map(page.follow))
-      const failure = jobs.find((job) => job?.state === 'failed')
-      if (form.isConnected && path.current === submittedAt && jobs.some((job) => job?.state === 'done')) {
-        onJobDone?.()
-        await page.refresh()
-      }
-      if (form.isConnected && failure && feedback === 'inline') {
-        setFailed(true)
-        setMessage(failure.message || 'The job failed')
-      }
+      // Do not hold the form open until every job finishes: imports and other
+      // background work can take minutes, and forms such as the import box must
+      // stay usable while a previous job is still running. The relative ordering
+      // of the refresh/error handling stays the same, just detached from submit.
+      const jobTasks = result.job_ids.map((id) => page.follow(id))
+      void Promise.all(jobTasks).then(async (jobs) => {
+        if (!form.isConnected || path.current !== submittedAt) return
+        const failure = jobs.find((job) => job?.state === 'failed')
+        if (jobs.some((job) => job?.state === 'done')) {
+          onJobDone?.()
+          await page.refresh()
+        }
+        if (failure && feedback === 'inline') {
+          setFailed(true)
+          setMessage(failure.message || 'The job failed')
+        }
+      }).catch(() => { /* page.follow reports its own failures */ })
     } catch (error) {
       if (!form.isConnected || path.current !== submittedAt) return
       if (expired(error)) page.expire()
