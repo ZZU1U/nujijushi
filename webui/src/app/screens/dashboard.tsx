@@ -1,5 +1,6 @@
+import { useEffect } from 'react'
 import type { DashboardPage } from '../../api'
-import { ActionForm } from '../../ui'
+import { ActionForm, useActions } from '../../ui'
 import { Badge } from '../../components/Badge'
 import { DeliveryActions } from '../../components/DeliveryActions'
 import { useLiveJobs } from '../../components/JobProgress'
@@ -11,6 +12,18 @@ export function Dashboard({ data }: { data: DashboardPage }) {
   const { setup, scheduler, stats, channels, recent_unknown, storage } = data
   const now = useNow(30_000)
   const jobs = useLiveJobs(data.jobs)
+  const refresh = useActions().refresh
+  useEffect(() => {
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 30_000)
+    const onVisible = () => { if (!document.hidden) void refresh() }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [refresh])
   return <div className="app-stack">
     {setup && <section className="app-panel app-setup">
       <h2>First run</h2>

@@ -1,5 +1,5 @@
-import { Fragment } from 'react'
-import { ActionForm, text, listKey, PageLink } from '../ui'
+import { Fragment, useEffect } from 'react'
+import { ActionForm, useActions, text, listKey, PageLink } from '../ui'
 import type { DashboardChannel, DashboardPage, Job, UnknownDelivery } from '../api'
 import { Badge } from '../components/Badge'
 import { ChannelLinks } from '../components/ChannelLinks'
@@ -29,6 +29,18 @@ function Stat({ value, label, warn }: { value: number; label: string; warn?: boo
 export function Dashboard({ data }: { data: DashboardPage }) {
   const { setup, scheduler, stats, channels, recent_unknown, sends, storage } = data
   const jobs = useLiveJobs(data.jobs)
+  const refresh = useActions().refresh
+  useEffect(() => {
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 30_000)
+    const onVisible = () => { if (!document.hidden) void refresh() }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [refresh])
   return <>
     {setup ? <>
       <section className="panel setup">
