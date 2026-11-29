@@ -16,6 +16,6 @@ export function Jobs({ data }: { data: JobsPage }) {
     <JobTable jobs={jobs} layout="history"
       empty={<p className="hint">No jobs yet. <PageLink href="/import">Import something</PageLink> or publish from the dashboard.</p>} />
     <LoadOlderJobs cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />
-    {jobs.length > 0 && <p className="hint" data-live-hint="">this list updates itself while something is running</p>}
+    {jobs.length > 0 && <p className="hint" data-live-hint="">active jobs update in place; reload to see jobs started elsewhere</p>}
   </section>
 }

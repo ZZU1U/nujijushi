@@ -4,6 +4,7 @@ import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import type { PostDelivery, PostDetailPage } from '../api'
 import { formatChannelSlot, formatCountdown, useNow } from '../time'
+import { plural } from '../utils'
 import { PostGallery } from './post_gallery'
 import { PostTags } from './post_tags'
 import { usePostAutosave, type PostAutosave } from './post_autosave'
@@ -69,7 +70,7 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
               {caption.eta_at && <span className="badge accent" title={caption.tz}>est. {formatChannelSlot(caption.eta_at, caption.tz, now)} · {formatCountdown(caption.eta_at, now)}</span>}
             </summary>
             <CaptionPreview caption={caption.caption} />
-            <p className="hint">{caption.length} chars · {caption.messages} message(s) · {caption.verdict}</p>
+            <p className="hint">{caption.length} chars · {plural(caption.messages, 'message')} · {caption.verdict}</p>
           </details>) : <p className="hint"><PageLink href="/channels#add-channel">Add a channel</PageLink> to preview a caption.</p>}
         </section>
       </aside>

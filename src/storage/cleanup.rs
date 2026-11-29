@@ -11,6 +11,10 @@ use crate::state::AppState;
 
 pub const DEFAULT_AGE_DAYS: u32 = 30;
 
+fn count_label(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Confirmation {
     pub cutoff: DateTime<Utc>,
@@ -29,9 +33,9 @@ pub struct Preview {
 impl Preview {
     pub fn describe(&self) -> String {
         format!(
-            "{} eligible post(s) · {} suggestion(s) · {} estimated reclaimable",
-            self.posts,
-            self.suggestions,
+            "{} · {} · {} estimated reclaimable",
+            count_label(self.posts, "eligible post"),
+            count_label(self.suggestions.max(0) as usize, "suggestion"),
             crate::model::format_bytes(self.estimated_bytes),
         )
     }
@@ -45,13 +49,13 @@ pub struct Report {
 impl Report {
     pub fn describe(&self) -> String {
         format!(
-            "{} post(s) cleaned · {} suggestion(s) removed · {} freed ({} blob(s), {} thumbnail(s)) · {} file(s) to retry",
-            self.preview.posts,
-            self.preview.suggestions,
+            "{} cleaned · {} removed · {} freed ({}, {}) · {} to retry",
+            count_label(self.preview.posts, "post"),
+            count_label(self.preview.suggestions.max(0) as usize, "suggestion"),
             crate::model::format_bytes(self.files.freed_bytes),
-            self.files.removed_blobs,
-            self.files.removed_thumbs,
-            self.files.failed_files,
+            count_label(self.files.removed_blobs as usize, "blob"),
+            count_label(self.files.removed_thumbs as usize, "thumbnail"),
+            count_label(self.files.failed_files as usize, "file"),
         )
     }
 }

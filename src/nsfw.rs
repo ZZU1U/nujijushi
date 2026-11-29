@@ -96,8 +96,13 @@ pub fn evaluate(post: &Post, channel: &Channel, rules: &TagRules) -> Decision {
     if (post.media.len() as i64) < channel.min_media {
         return Decision {
             verdict: Verdict::Reject(format!(
-                "needs at least {} media item(s), post has {}",
+                "needs at least {} {}, post has {}",
                 channel.min_media,
+                if channel.min_media == 1 {
+                    "media item"
+                } else {
+                    "media items"
+                },
                 post.media.len()
             )),
             nsfw: post.rating.is_nsfw(),

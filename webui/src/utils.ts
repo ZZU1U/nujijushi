@@ -14,3 +14,8 @@ export function externalUrl(value: string | null | undefined) {
     if (url.protocol === 'https:' || url.protocol === 'http:') return url.href
   } catch { /* Display the label without a link. */ }
 }
+
+/** `1 post` / `2 posts`; pass `many` for irregular nouns such as `item`/`media`. */
+export function plural(count: number, one: string, many = one + 's') {
+  return count + ' ' + (count === 1 ? one : many)
+}

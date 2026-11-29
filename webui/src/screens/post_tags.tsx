@@ -1,5 +1,5 @@
 import { useState, type ClipboardEvent } from 'react'
-import { ActionForm, JobProgress, TextField, PageLink } from '../ui'
+import { ActionForm, JobProgress, TextField, PageLink, externalUrl } from '../ui'
 import { TagAutocomplete } from '../components/TagAutocomplete'
 import type { PostDetailPage, TagSuggestions } from '../api'
 import type { PostAutosave } from './post_autosave'
@@ -92,7 +92,7 @@ function TagReview({ review, endpoint, editor }: { review: TagSuggestions; endpo
         <TextField name="tag" defaultValue={suggestion.tag} aria-label={'Edit suggested ' + suggestion.kind + ' tag ' + suggestion.tag} />
       </label>
       <p className="hint">
-        {suggestion.wiki_url ? <a href={suggestion.wiki_url}>{suggestion.evidence}</a> : suggestion.evidence}
+        {suggestion.wiki_url && externalUrl(suggestion.wiki_url) ? <a href={externalUrl(suggestion.wiki_url)} target="_blank" rel="noopener noreferrer">{suggestion.evidence}</a> : suggestion.evidence}
         {suggestion.character_tag_id && <> · ID {suggestion.character_tag_id}</>}
         {suggestion.images.map((position) => <span key={position}> · <a href={'#media-' + position}>Image {position}</a></span>)}
       </p>

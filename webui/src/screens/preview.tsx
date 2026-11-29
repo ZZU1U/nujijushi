@@ -2,6 +2,7 @@ import { Fragment } from 'react'
 import { ActionForm, TextField, CaptionPreview, text, listKey, PageLink } from '../ui'
 import type { PreviewPage } from '../api'
 import { formatChannelSlot, formatCountdown, useNow } from '../time'
+import { plural } from '../utils'
 
 export function Preview({ data }: { data: PreviewPage }) {
   const { channel, held, stopped, enable_item, items } = data
@@ -18,7 +19,7 @@ export function Preview({ data }: { data: PreviewPage }) {
           <header>
             <span className="badge">held for review</span>
             <PageLink href={text("/posts/", held.post_id)}>View artwork #{held.post_id}</PageLink>
-            <span className="hint">{held.media} media · {held.messages} message(s) · {held.reason}</span>
+            <span className="hint">{plural(held.media, 'item')} · {plural(held.messages, 'message')} · {held.reason}</span>
           </header>
           <CaptionPreview caption={held.caption}></CaptionPreview>
         </article>
@@ -30,7 +31,7 @@ export function Preview({ data }: { data: PreviewPage }) {
               <span className="badge">slot {item.slot}</span>
               <span className="hint">{formatChannelSlot(item.eta_at, channel.tz, now)} · {formatCountdown(item.eta_at, now)}</span>
               <PageLink href={text("/posts/", item.post_id)}>#{item.post_id}</PageLink>
-              <span className="hint">{item.media} media · {item.messages} message(s) · {item.reason}</span>
+              <span className="hint">{plural(item.media, 'item')} · {plural(item.messages, 'message')} · {item.reason}</span>
               {item.spoiler ? <><span className="badge">spoiler</span></> : null}
               {item.nsfw ? <><span className="badge red">nsfw</span></> : null}
             </header>

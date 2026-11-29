@@ -6,6 +6,7 @@ import { ChannelSelect } from '../../components/ChannelSelect'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
 import { formatCountdown, useNow } from '../../time'
+import { plural } from '../../utils'
 import { AppLink, AppMedia, ConfirmSubmit, Empty } from '../components'
 
 export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
@@ -34,7 +35,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
           {item.is_video && <Badge>video</Badge>}
         </div>)}
       </div>}
-      {media.length !== visible.length && <p className="hint">{media.length - visible.length} hidden item(s) are not published.</p>}
+      {media.length !== visible.length && <p className="hint">{media.length - visible.length} hidden item{media.length - visible.length === 1 ? ' is' : 's are'} not published.</p>}
     </section>
 
     <section className="app-panel">
@@ -112,7 +113,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
           {caption.truncated && <Badge tone="amber">truncated</Badge>}
         </summary>
         <CaptionPreview caption={caption.caption} />
-        <p className="hint">{caption.length} chars · {caption.messages} message(s) · {caption.verdict}{caption.truncated ? ' · truncated' : ''}</p>
+        <p className="hint">{caption.length} chars · {plural(caption.messages, 'message')} · {caption.verdict}{caption.truncated ? ' · truncated' : ''}</p>
       </details>)}
     </section>
 

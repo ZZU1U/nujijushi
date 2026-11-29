@@ -3,6 +3,7 @@ import { ActionForm, JobProgress, useActions } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { api, expired, friendly, type CleanupPreview, type SettingsPage } from '../api'
 import { useThumbnailsOnly } from '../preferences'
+import { plural } from '../utils'
 
 const archiveBytes = new Intl.NumberFormat(undefined, { notation: 'compact', style: 'unit', unit: 'byte' })
 
@@ -64,7 +65,7 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
     </form>
     {error && <p role="alert" className="action-error">{error}</p>}
     {preview && <div aria-live="polite">
-      <p>{preview.posts} eligible post(s) · {preview.suggestions} suggestion(s) · {archiveBytes.format(preview.estimated_bytes)} estimated reclaimable</p>
+      <p>{plural(preview.posts, 'eligible post')} · {plural(preview.suggestions, 'suggestion')} · {archiveBytes.format(preview.estimated_bytes)} estimated reclaimable</p>
       <ActionForm action="/storage/cleanup" fields={preview.confirmation} onSaved={() => setPreview(undefined)}
         data-confirm="Keep the edited galleries and remove their undo files and unsaved suggestions? To get the originals again, re-import the post from its source.">
         <button type="submit" className="danger" disabled={active || (preview.posts === 0 && preview.files === 0)}>Apply cleanup</button>

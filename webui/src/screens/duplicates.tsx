@@ -35,7 +35,7 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
     <section className="panel">
       <h1>Duplicate artwork</h1>
       <div className="post-buttons">
-        <p className="hint" role="status">Visual checks · {pending} pending · {failed} failed</p>
+        <p className="hint" role="status">Visual checks · {pending} pending · {failed} failed{data.indexing ? ' · indexing now' : ''}</p>
         <button type="button" className="small ghost" onClick={refresh}>Refresh matches</button>
         {failed > 0 && <ActionForm action="/duplicates/retry">
           <button type="submit" className="small ghost">Retry failed checks</button>

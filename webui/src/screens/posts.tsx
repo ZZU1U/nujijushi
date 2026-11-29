@@ -6,6 +6,7 @@ import { ChannelSelect } from '../components/ChannelSelect'
 import { TagAutocomplete } from '../components/TagAutocomplete'
 import { Thumbnail } from '../components/Thumbnail'
 import { formatShortDateTime } from '../time'
+import { plural } from '../utils'
 
 export interface GridSnapshot {
   page: PostsPage
@@ -313,7 +314,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       </select>
       <TagAutocomplete name="tag" aria-label="Tag filter" placeholder="Search tags" value={filter.tag}
         onChange={(value) => edit('tag', value)} onPick={(tag) => edit('tag', tag, true)} />
-      {data && <span className="hint">{data.total} post(s)</span>}
+      {data && <span className="hint">{plural(data.total, 'post')}</span>}
       <PageLink className="hint post-duplicates-link" href="/duplicates">review duplicates</PageLink>
     </form>
     {data && data.top_tags.length > 0 && <details id="posts-tag-menu" className="panel" key={data.filters.tag ?? ''} open={Boolean(data.filters.tag)}>
@@ -338,7 +339,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           <button name="action" value="reject" className="small ghost" disabled={selected.size === 0}>Reject</button>
           <button name="action" value="nsfw_yes" className="small ghost" disabled={selected.size === 0}>Mark NSFW</button>
           <button name="action" value="nsfw_no" className="small ghost" disabled={selected.size === 0}>Mark SFW</button>
-          <button name="action" value="nsfw_auto" className="small ghost" disabled={selected.size === 0}>NSFW auto</button>
+          <button name="action" value="nsfw_auto" className="small ghost" disabled={selected.size === 0}>Automatic</button>
         </>}
         <ChannelSelect channels={data.channels} aria-label="Destination channel" emptyLabel="choose channel…"
           value={grid.channel} onChange={(event) => updateGrid({ ...grid, channel: event.target.value })} />

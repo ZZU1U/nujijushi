@@ -1107,7 +1107,7 @@ async fn posts_bulk(
                     Ok(())
                 })
                 .await?;
-            format!("{} post(s) -> {}", ids.len(), state)
+            format!("{} -> {state}", count_label(ids.len(), "post"))
         }
         "nsfw_yes" | "nsfw_no" | "nsfw_auto" => {
             let value = match action.as_str() {
@@ -1126,7 +1126,10 @@ async fn posts_bulk(
                     })
                 })
                 .await?;
-            format!("nsfw override updated on {} post(s)", ids.len())
+            format!(
+                "nsfw override updated on {}",
+                count_label(ids.len(), "post")
+            )
         }
         "queue" => {
             let Some(channel_id) = channel_id else {
@@ -1163,7 +1166,7 @@ async fn posts_bulk(
                     Ok(())
                 })
                 .await?;
-            format!("{} post(s) deleted", ids.len())
+            format!("{} deleted", count_label(ids.len(), "post"))
         }
         other => format!("unknown action {other}"),
     };
@@ -2473,6 +2476,10 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
     }
 }
 
+fn count_label(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
 /// What a job kind means to a person reading the page.
 fn kind_label(kind: &str) -> &str {
     match kind {
@@ -2732,8 +2739,8 @@ async fn import_submit(
         jobs
     };
     let note = format!(
-        "{} import job(s) queued. Open the results to review and queue artwork.",
-        jobs.len()
+        "{} queued. Open the results to review and queue artwork.",
+        count_label(jobs.len(), "import job")
     );
     Ok(accepted("/import", &note, jobs))
 }

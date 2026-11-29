@@ -1,5 +1,6 @@
 import { Fragment } from 'react'
 import { ActionForm, TextField, SelectField, TextArea, CaptionPreview, Timezones, text, capitalize, listKey, PageLink } from '../ui'
+import { plural } from '../utils'
 import type { ChannelEditPage } from '../api'
 
 export function ChannelEdit({ data }: { data: ChannelEditPage }) {
@@ -59,6 +60,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
                 <SelectField defaultValue={channel.parse_mode} name="parse_mode">
                   {parse_modes.map((m, index) => <Fragment key={listKey(m, index)}><option value={m}>{m}</option></Fragment>)}
                 </SelectField>
+                <span className="field-hint">Must match the template's markup — the built-in presets use HTML.</span>
               </label>
               <label>blocked tags (csv)<TextField name="blocked_tags" defaultValue={channel.blocked_tags} /></label>
               <label>required tags (csv)<TextField name="required_tags" defaultValue={channel.required_tags} /></label>
@@ -98,7 +100,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
       <aside className="panel">
         <h2>Next slot preview</h2>
         {sample ? <>
-          <div className="hint">{sample.reason} · {sample.media} media · {sample.messages} message(s){sample.spoiler ? <> · spoiler</> : null}</div>
+          <div className="hint">{sample.reason} · {plural(sample.media, 'item')} · {plural(sample.messages, 'message')}{sample.spoiler ? <> · spoiler</> : null}</div>
           <CaptionPreview caption={sample.caption}></CaptionPreview>
         </> : <>
           <p className="hint">Nothing queued for this channel yet.</p>
