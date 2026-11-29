@@ -6,6 +6,8 @@ export interface Column<Row> {
   className?: string
   title?: string
   hideLabel?: boolean
+  /** Preferred column width; the browser still shrinks it when space is tight. */
+  width?: string
 }
 
 interface RowAttributes {
@@ -24,18 +26,25 @@ interface TableProps<Row> {
   hideHeader?: boolean
   className?: string
   id?: string
+  /** `page` lets the whole document scroll instead of a 65vh inner scrollport. */
+  scroll?: 'bounded' | 'page'
 }
 
 export function DataTable<Row>({
-  label, rows, columns, rowKey, rowAttributes, empty, compact, hideHeader, className, id,
+  label, rows, columns, rowKey, rowAttributes, empty, compact, hideHeader, className, id, scroll = 'bounded',
 }: TableProps<Row>) {
   if (rows.length === 0) return empty ?? null
 
   const classes = [compact && 'compact', className].filter(Boolean).join(' ')
-  return <div className="table-scroll" role="region" aria-label={label} tabIndex={0}>
+  const scroller = 'table-scroll' + (scroll === 'page' ? ' table-scroll--page' : '')
+  return <div className={scroller} role="region" aria-label={label} tabIndex={0}>
     <table id={id} className={classes} aria-label={label}>
+      <colgroup>
+        {columns.map((column) => <col key={column.label} style={column.width ? { width: column.width } : undefined} />)}
+      </colgroup>
       <thead className={hideHeader ? 'table-head-hidden' : undefined}>
-        <tr>{columns.map((column) => <th key={column.label} scope="col" title={column.title}>
+        <tr>{columns.map((column) => <th key={column.label} scope="col" title={column.title}
+          className={column.className?.includes('nowrap') ? 'nowrap' : undefined}>
           {hideHeader || column.hideLabel
             ? <span className="visually-hidden">{column.label}</span>
             : column.label}

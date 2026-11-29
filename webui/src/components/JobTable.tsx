@@ -6,7 +6,7 @@ import { DataTable, type Column } from './DataTable'
 import { useLiveJobs } from './JobProgress'
 import StatusMark from '../admin-ui/react-bits/StatusMark'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
-import { formatDateTime } from '../time'
+import { formatShortDateTime } from '../time'
 import { ACTION, sentence } from '../labels'
 
 function RetryImport({ job, fromImport = false }: { job: Job; fromImport?: boolean }) {
@@ -56,7 +56,7 @@ const result: Column<Job> = {
 
 const history: Column<Job>[] = [
   id, kind, target, state, progress, result,
-  { label: 'age', className: 'hint', cell: (job) => <span data-role="age">{job.age}</span> },
+  { label: 'age', className: 'hint nowrap', width: '5rem', cell: (job) => <span data-role="age">{job.age}</span> },
   {
     label: 'actions', hideLabel: true, className: 'actions',
     cell: (job) => <>
@@ -75,7 +75,7 @@ const imports: Column<Job>[] = [
       <RetryImport job={job} fromImport />
     </>,
   },
-  { label: 'started', className: 'hint', cell: (job) => formatDateTime(job.created_at) },
+  { label: 'started', className: 'hint nowrap', width: '8rem', cell: (job) => formatShortDateTime(job.created_at) },
 ]
 const recent: Column<Job>[] = [
   { ...id, cell: (job) => '#' + job.id }, kind, state, progress, { ...result, className: 'hint job-message' },
@@ -92,6 +92,7 @@ export function JobTable({ jobs, layout, empty }: {
   empty: ReactNode
 }) {
   return <DataTable {...layouts[layout]} rows={jobs} compact hideHeader={layout === 'recent'} empty={empty}
+    scroll={layout === 'history' ? 'page' : 'bounded'}
     rowKey={(job) => job.id} rowAttributes={(job) => ({ 'data-job': job.id, 'data-state': job.state })} />
 }
 

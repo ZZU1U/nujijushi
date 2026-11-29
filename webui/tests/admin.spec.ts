@@ -810,7 +810,7 @@ test('Posts applies card tags and archive queue defaults with overrides', async 
   await expect(page.locator('[data-post-card]')).toHaveCount(0)
 })
 
-test('table headers align with their rows and stick to the table scrollport', async ({ page }) => {
+test('table headers align with their rows and stay put while the table scrolls', async ({ page }) => {
   const jobs = Array.from({ length: 40 }, (_, index) => ({
     id: index + 1, kind: 'import', kind_label: 'import', state: 'done', payload: '/archive/artwork',
     message: 'Imported', progress: 1, total: 1, percent: 100, age: '1m', created: '2026-01-01',
@@ -831,8 +831,7 @@ test('table headers align with their rows and stick to the table scrollport', as
     return Math.abs(cell.getBoundingClientRect().top - row.getBoundingClientRect().top)
   })).toBeLessThan(1)
 
-  await scrollport.evaluate((element) => element.scrollTo(80, 240))
-  await expect.poll(() => scrollport.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  await scrollport.evaluate((element) => element.scrollTo(80, 0))
   await expect.poll(() => scrollport.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
   const alignment = await header.evaluate((cell) => {
     const table = cell.closest('table')!
@@ -1629,4 +1628,37 @@ test('single image compression submits native JPEG quality and reveals only the 
   await expect(tile.getByRole('alert')).toHaveText('Compression fixture failed')
   await expect(page.locator('#media-tools .post-job-status')).toContainText('Compression fixture failed')
   expect(await artworkReveals(page)).toEqual(['media-2'])
+})
+
+
+test('queue and job tables keep rows compact and scroll with the page', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  cli('channel', 'add', 'layout-test', '@layout_test_channel', '--no-verify')
+  for (const post of [50, 51, 52]) cli('queue', 'add', String(post), '--channel', 'layout-test')
+  await signIn(page, '/channels')
+  await page.getByRole('row', { name: /layout-test/ }).getByRole('link', { name: 'View queue' }).click()
+  await expect(page).toHaveURL(/\/channels\/\d+\/queue/)
+
+  const table = page.getByRole('table', { name: 'Channel queue' })
+  const rows = table.locator('tbody tr')
+  await expect(rows).toHaveCount(3)
+  const heights = await rows.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height))
+  expect(Math.max(...heights), 'queue row height').toBeLessThan(70)
+
+  const region = page.getByRole('region', { name: 'Channel queue' })
+  expect(await region.evaluate((element) => element.scrollHeight - element.clientHeight), 'queue inner scroll').toBeLessThan(2)
+  for (const column of [8, 9]) {
+    const cells = await table.locator('tbody tr td:nth-child(' + column + ')').allInnerTexts()
+    expect(cells).toHaveLength(3)
+    for (const text of cells) expect(text, 'column ' + column).not.toContain('\n')
+  }
+
+  await page.getByRole('link', { name: 'jobs', exact: true }).click()
+  const jobRegion = page.getByRole('region', { name: 'Job history' })
+  await expect(jobRegion.locator('tbody tr').first()).toBeVisible()
+  expect(await jobRegion.evaluate((element) => element.scrollHeight - element.clientHeight), 'jobs inner scroll').toBeLessThan(2)
+  const ages = await page.getByRole('table', { name: 'Job history' }).locator('tbody tr td:nth-child(7)').allInnerTexts()
+  expect(ages.length).toBeGreaterThan(0)
+  for (const age of ages) expect(age, 'age cell').not.toContain('\n')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440)
 })

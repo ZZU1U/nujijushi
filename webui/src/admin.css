@@ -15,6 +15,7 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   max-block-size: 65vh;
   overflow: auto;
 }
+.table-scroll td.nowrap, .table-scroll th.nowrap { white-space: nowrap; }
 .table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .table-scroll table { border-collapse: separate; border-spacing: 0; }
 .table-scroll thead:not(.table-head-hidden) th {
@@ -25,8 +26,15 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
 }
 .panel.inset .table-scroll th { background: var(--panel-2); }
 .table-head-hidden th { padding: 0; border: 0; }
-.table-scroll .actions { white-space: normal; }
-.table-scroll .actions form { flex-wrap: wrap; }
+.table-scroll .actions { white-space: nowrap; }
+.table-scroll .actions form { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: .25rem; }
+/* Queue descriptions can be long; keep them from driving the row height. */
+.queue-post .hint {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -330,6 +338,8 @@ th {
 }
 td { padding: .35rem .45rem; border-bottom: 1px solid var(--line-soft); }
 .table-scroll { max-block-size: 60vh; }
+/* Long lists scroll with the page; only embedded tables keep an inner scrollport. */
+.table-scroll--page { max-block-size: none; }
 .table-scroll thead:not(.table-head-hidden) th {
   background: var(--bg);
   box-shadow: inset 0 -1px 0 var(--line);

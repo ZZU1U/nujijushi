@@ -6,7 +6,7 @@ import { ActionForm, PageLink } from '../ui'
 import { Thumbnail } from '../components/Thumbnail'
 import { channelPath, postPath } from '../routes'
 import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
-import { formatChannelSlot, formatCountdown, formatDateTime, useNow } from '../time'
+import { formatChannelSlot, formatCountdown, formatShortDateTime, useNow } from '../time'
 import { ACTION } from '../labels'
 
 export function Queue({ data }: { data: QueuePage }) {
@@ -62,9 +62,9 @@ function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel'
     .map((job) => job.queue_id))
 
   const columns: Column<QueueRow>[] = [
-    { label: '#', cell: (item) => item.id },
+    { label: '#', width: '3.5rem', cell: (item) => item.id },
     {
-      label: 'artwork', hideLabel: true, className: 'mini',
+      label: 'artwork', hideLabel: true, className: 'mini nowrap', width: '5rem',
       cell: (item) => <>
         {item.thumb && (item.nsfw
           ? <SensitiveThumbnail key={item.thumb} hash={item.thumb} postId={item.post_id} />
@@ -73,7 +73,7 @@ function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel'
       </>,
     },
     {
-      label: 'post',
+      label: 'post', className: 'queue-post',
       cell: (item) => <>
         <PageLink href={postPath(item.post_id)}>#{item.post_id}</PageLink>
         {item.pinned && <Badge>Pinned</Badge>}
@@ -85,26 +85,25 @@ function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel'
       </>,
     },
     {
-      label: 'state',
+      label: 'state', width: '9.5rem',
       cell: (item) => <Badge tone={item.state === 'unknown' || item.state === 'failed' || item.stale_sending ? 'red' : undefined}
         data-live-state={item.state}>{item.state_label}</Badge>,
     },
-    { label: 'prio', cell: (item) => item.priority },
-    { label: 'order', title: 'projected order if nobody interferes', cell: (item) => item.projected ?? '—' },
-    { label: 'attempts', cell: (item) => item.attempts },
-    { label: 'added', className: 'hint', cell: (item) => formatDateTime(item.added_at) },
+    { label: 'prio', width: '4rem', cell: (item) => item.priority },
+    { label: 'order', width: '5rem', title: 'projected order if nobody interferes', cell: (item) => item.projected ?? '—' },
+    { label: 'attempts', width: '5.5rem', cell: (item) => item.attempts },
+    { label: 'added', className: 'hint nowrap', width: '8rem', cell: (item) => formatShortDateTime(item.added_at) },
     {
-      label: 'est.', title: 'when it would go out if nobody interferes', className: 'hint',
-      cell: (item) => item.eta_at && <>{formatChannelSlot(item.eta_at, channel.tz, now)}<br />
-        <span className="hint">{formatCountdown(item.eta_at, now)}</span></>,
+      label: 'est.', title: 'when it would go out if nobody interferes', className: 'hint nowrap', width: '8.5rem',
+      cell: (item) => item.eta_at && <>{formatChannelSlot(item.eta_at, channel.tz, now)} · {formatCountdown(item.eta_at, now)}</>,
     },
     {
-      label: 'actions', hideLabel: true, className: 'actions',
+      label: 'actions', hideLabel: true, className: 'actions', width: '15rem',
       cell: (item) => <QueueActions item={item} channel={channel} />,
     },
   ]
 
-  return <DataTable label="Channel queue" id="channel-queue-items" rows={items} columns={columns}
+  return <DataTable label="Channel queue" id="channel-queue-items" rows={items} columns={columns} scroll="page"
     rowKey={(item) => item.id}
     rowAttributes={(item) => ({ className: item.state === 'unknown' || item.stale_sending ? 'row-unknown' : undefined, 'data-queue': item.id })}
     empty={<p className="hint">Empty. Queue posts from <PageLink href="/posts">the posts grid</PageLink>.</p>} />
