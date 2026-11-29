@@ -75,6 +75,18 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
     align-items: center;
     padding: .55rem .65rem;
   }
+  .mobile-nav nav a.active { background: var(--panel-2); }
+  @media (prefers-reduced-motion: no-preference) {
+    .mobile-nav nav { animation: nav-menu-in 170ms var(--ease-out); transform-origin: top right; }
+    .mobile-nav[open] nav a { animation: nav-item-in 190ms var(--ease-out) both; }
+    .mobile-nav[open] nav a:nth-child(2) { animation-delay: 15ms; }
+    .mobile-nav[open] nav a:nth-child(3) { animation-delay: 30ms; }
+    .mobile-nav[open] nav a:nth-child(4) { animation-delay: 45ms; }
+    .mobile-nav[open] nav a:nth-child(5) { animation-delay: 60ms; }
+    .mobile-nav[open] nav a:nth-child(6) { animation-delay: 75ms; }
+    .mobile-nav[open] nav a:nth-child(7) { animation-delay: 90ms; }
+    .mobile-nav[open] nav a:nth-child(8) { animation-delay: 105ms; }
+  }
   .top > .inline { order: 3; }
   .top > .inline .link { min-height: 44px; }
   .setup-steps { grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); }
@@ -88,16 +100,18 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
 .queue-connection { text-align: center; color: var(--muted); padding: .3rem .75rem; font-size: .85rem; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .admin-shell main { animation: view-in 130ms ease-out; }
+  .admin-shell main { animation: view-in 180ms ease-out; }
   .navigation-progress { transform-origin: left; animation: navigation-in 140ms ease-out; }
   .admin-notice, [data-live-state] { animation: feedback-in 140ms ease-out; }
   .admin-shell :is(button, .button) { transition: opacity 110ms ease-out, transform 90ms ease-out; }
   .admin-shell :is(button, .button):active { transform: scale(.98); }
 }
 
-@keyframes view-in { from { opacity: .86; } }
+@keyframes view-in { from { opacity: 0; } }
 @keyframes navigation-in { from { transform: scaleX(.25); } }
 @keyframes feedback-in { from { opacity: .68; } }
+@keyframes nav-menu-in { from { opacity: 0; transform: translateY(-5px) scale(.985); } }
+@keyframes nav-item-in { from { opacity: 0; transform: translateX(5px); } }
 
 [data-posts-more] { min-height: 2.5rem; }
 [data-jpeg-quality][hidden] { display: none; }

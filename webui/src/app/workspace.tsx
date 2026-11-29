@@ -5,6 +5,7 @@ import { Resource } from '../resource'
 import { setBackButton } from './telegram'
 import { readRoute, useLocation, type Route } from './router'
 import { AppLink, Empty } from './components'
+import { NavUnderline, useNavUnderline } from '../components/NavUnderline'
 import type { AppSession } from './auth'
 import { Dashboard } from './screens/dashboard'
 import { Posts } from './screens/posts'
@@ -50,6 +51,8 @@ export function Workspace({ session, onExpire, onSignOut }: {
   const mounted = useRef(true)
   const route = readRoute(path)
   const routeKey = route.name + ('id' in route ? ':' + route.id : '')
+  const activeTab = tabs.find((tab) => tab.match.includes(route.name))?.path ?? '/'
+  const navUnderline = useNavUnderline<HTMLElement>(activeTab)
 
   useEffect(() => {
     mounted.current = true
@@ -132,9 +135,11 @@ export function Workspace({ session, onExpire, onSignOut }: {
       <main className="app-main" key={routeKey}>
         <Screen route={route} />
       </main>
-      <nav className="app-nav" aria-label="Main navigation">
+      <nav className="app-nav" aria-label="Main navigation" ref={navUnderline.container}>
+        <NavUnderline marker={navUnderline.marker} />
         {tabs.map((tab) => <AppLink key={tab.path} to={tab.path}
           className={tab.match.includes(route.name) ? 'active' : ''}
+          data-nav-active={tab.match.includes(route.name) ? 'true' : undefined}
           aria-current={tab.match.includes(route.name) ? 'page' : undefined}>
           <span className="app-nav-label">{tab.label}</span>
         </AppLink>)}

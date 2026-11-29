@@ -6,6 +6,7 @@ import {
   type PreviewPage, type QueuePage, type QueueStatus, type Session, type SettingsPage, type UsersPage, type WatchesPage
 } from './api'
 import { Actions, ActionForm, useActions, PageLink } from './ui'
+import { NavUnderline, useNavUnderline } from './components/NavUnderline'
 import { Resource } from './resource'
 import { apiUrl, appPath, appUrl } from './paths'
 import { Channels } from './screens/channels'
@@ -267,6 +268,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
 
   const pathname = path.split(/[?#]/)[0]
   const tab = pathname === '/duplicates' ? '/posts' : '/' + (pathname.split('/')[1] ?? '')
+  const navUnderline = useNavUnderline<HTMLElement>(tab)
   useEffect(() => { document.title = 'nujijushi · ' + (tab === '/' ? 'dashboard' : tab.slice(1)) }, [tab])
   return <Actions.Provider value={{
     csrf: session.csrf, path, navigate, refresh: () => { }, guardNavigation, expire, notice: setNotice, follow, jobs, onReady,
@@ -274,10 +276,16 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
     <div className="admin-shell" onClick={click}>
       <header className="top">
         <PageLink className="brand" href="/"><span className="dot" />nujijushi</PageLink>
-        <nav className="desktop-nav">{nav.map(([href, label]) => <PageLink key={href} href={href} className={tab === href ? 'active' : ''}>{label}</PageLink>)}</nav>
+        <nav className="desktop-nav" ref={navUnderline.container}>
+          <NavUnderline marker={navUnderline.marker} />
+          {nav.map(([href, label]) => <PageLink key={href} href={href} className={tab === href ? 'active' : ''}
+            data-nav-active={tab === href ? 'true' : undefined}
+            aria-current={tab === href ? 'page' : undefined}>{label}</PageLink>)}
+        </nav>
         <details className="mobile-nav">
           <summary>Menu</summary>
-          <nav aria-label="Mobile navigation">{nav.map(([href, label]) => <PageLink key={href} href={href} className={tab === href ? 'active' : ''}>{label}</PageLink>)}</nav>
+          <nav aria-label="Mobile navigation">{nav.map(([href, label]) => <PageLink key={href} href={href} className={tab === href ? 'active' : ''}
+            aria-current={tab === href ? 'page' : undefined}>{label}</PageLink>)}</nav>
         </details>
         <ActionForm action="/logout" className="inline" beforeSubmit={async () => await navigationGuard.current?.() ?? true}>
           <button className="link" type="submit">log out</button>

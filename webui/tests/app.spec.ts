@@ -182,6 +182,28 @@ test('signs in with the admin token and browses posts', async ({ page }) => {
   await expect(page.getByText('Changes saved')).toBeVisible()
 })
 
+test('the phone navigation underline follows the active tab', async ({ page }) => {
+  await page.goto(base + '/app')
+  await page.getByLabel(/ui token/i).fill(token)
+  await page.getByRole('button', { name: /unlock/i }).click()
+  const nav = page.getByRole('navigation', { name: /main navigation/i })
+  const underline = nav.locator('.nav-underline')
+  const active = nav.locator('a.active')
+  await expect(underline).toBeVisible()
+  await expect(active).toContainText('Home')
+  const start = await underline.evaluate((element) => getComputedStyle(element).transform)
+
+  await nav.getByRole('link', { name: 'Posts', exact: true }).click()
+  await expect(page).toHaveURL(base + '/app/posts')
+  await expect(active).toContainText('Posts')
+  await expect.poll(() => underline.evaluate((element) => getComputedStyle(element).transform)).not.toBe(start)
+  await expect.poll(async () => {
+    const [line, link] = await Promise.all([underline.boundingBox(), active.boundingBox()])
+    if (!line || !link) return 99
+    return Math.abs(line.x - link.x) + Math.abs((line.y + line.height) - (link.y + link.height))
+  }).toBeLessThan(2)
+})
+
 test('long-press selects posts and bulk approval refreshes the grid', async ({ page }) => {
   await page.goto(base + '/app')
   await page.getByLabel(/ui token/i).fill(token)

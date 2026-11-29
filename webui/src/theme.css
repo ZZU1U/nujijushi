@@ -54,12 +54,33 @@ code { background: #0f1318; padding: .1rem .3rem; border-radius: 4px; font-size:
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   display: inline-block;
 }
-.top nav { display: flex; gap: .25rem; flex: 1; }
-.top nav a { color: var(--muted); padding: .35rem .7rem; border-radius: 999px; }
-.top nav a:hover { color: var(--text); background: var(--panel-2); text-decoration: none; }
-.top nav a.active { color: var(--text); background: var(--panel-2); }
+.top nav { position: relative; display: flex; gap: .25rem; flex: 1; }
+.top nav a { position: relative; z-index: 1; color: var(--muted); padding: .35rem .7rem; border-radius: 999px; }
+.top nav a:hover { color: var(--text); text-decoration: none; }
+.top nav a:not(.active):hover { background: var(--panel-2); }
+.top nav a.active { color: var(--text); background: transparent; }
+
+.nav-underline {
+  --nav-underline-size: 2px;
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  left: 0;
+  width: var(--nav-underline-w, 0);
+  height: var(--nav-underline-size);
+  transform: translate(var(--nav-underline-x, 0px),
+    calc(var(--nav-underline-y, 0px) + var(--nav-underline-h, 0px) - var(--nav-underline-size)));
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 20%, transparent);
+  pointer-events: none;
+  transition: transform 300ms var(--ease-spring), width 300ms var(--ease-spring);
+}
 
 main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
+@media (prefers-reduced-motion: reduce) {
+  .app-main, .nav-underline { animation: none; transition: none; }
+}
 .foot { color: var(--muted); font-size: .8rem; padding: 2rem 1.5rem; text-align: center; }
 
 .panel {

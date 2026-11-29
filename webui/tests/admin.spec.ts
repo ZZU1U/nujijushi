@@ -379,6 +379,26 @@ test('settings groups its sections and jumps between them', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'System', exact: true })).toBeInViewport()
 })
 
+test('the active navigation underline slides to the current page', async ({ page }) => {
+  await signIn(page, '/')
+  const nav = page.locator('.desktop-nav')
+  const underline = nav.locator('.nav-underline')
+  const active = nav.locator('a.active')
+  await expect(underline).toBeVisible()
+  await expect(active).toHaveText('dashboard')
+  const start = await underline.evaluate((element) => getComputedStyle(element).transform)
+
+  await nav.getByRole('link', { name: 'posts', exact: true }).click()
+  await expect(page).toHaveURL(base + '/posts')
+  await expect(active).toHaveText('posts')
+  await expect.poll(() => underline.evaluate((element) => getComputedStyle(element).transform)).not.toBe(start)
+  await expect.poll(async () => {
+    const [line, link] = await Promise.all([underline.boundingBox(), active.boundingBox()])
+    if (!line || !link) return 99
+    return Math.abs(line.x - link.x) + Math.abs((line.y + line.height) - (link.y + link.height))
+  }).toBeLessThan(2)
+})
+
 test('thumbnail preference keeps full-resolution media unloaded in the gallery', async ({ page }) => {
   await signIn(page, '/settings')
   const name = 'Use thumbnails for media previews'
