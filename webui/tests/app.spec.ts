@@ -195,7 +195,7 @@ test('long-press selects posts and bulk approval refreshes the grid', async ({ p
   await page.locator('.app-post-card').nth(1).click()
   await expect(page.getByText('2 selected')).toBeVisible()
   await page.getByRole('button', { name: 'Approve', exact: true }).click()
-  await expect(page.getByText(/2 post\(s\) -> approved/)).toBeVisible()
+  await expect(page.getByText(/2 posts -> approved/)).toBeVisible()
   await expect(page.getByText('2 selected')).toHaveCount(0)
 })
 

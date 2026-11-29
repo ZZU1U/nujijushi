@@ -725,7 +725,7 @@ test('compress all updates the post and Settings cleans a confirmed sent gallery
     await expect(cleanup.getByRole('button', { name: 'Apply cleanup' })).toBeVisible()
     page.once('dialog', (dialog) => void dialog.accept())
     await cleanup.getByRole('button', { name: 'Apply cleanup' }).click()
-    await expect(cleanup.getByText(/1 post\(s\) cleaned.*0 file\(s\) to retry/)).toBeVisible()
+    await expect(cleanup.getByText(/1 post cleaned.*0 files to retry/)).toBeVisible()
 
     await page.goto(base + '/posts/' + id)
     await expect(page.locator('.media-grid figcaption').first()).toContainText('jpg')
