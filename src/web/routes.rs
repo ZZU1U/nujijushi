@@ -1895,7 +1895,7 @@ async fn channel_edit_page(
             max_tags: channel.max_tags,
             attribution: channel.attribution.as_str(),
             parse_mode: channel.parse_mode.as_str(),
-            template_name: channel.template_name,
+            template_name: channel.template_name.clone(),
             template: channel.template,
             silent: channel.silent,
             protect: channel.protect,
@@ -1921,7 +1921,10 @@ async fn channel_edit_page(
             .map(|p| p.as_str())
             .collect::<Vec<_>>(),
         templates: app.renderer.template_names(),
-        default_template: app.renderer.template_source("default").unwrap_or_default(),
+        default_template: app
+            .renderer
+            .template_source(&channel.template_name)
+            .unwrap_or_default(),
         sample: preview.first().map(|item| CaptionSample {
             caption: item.caption.clone(),
             reason: item.reason.clone(),

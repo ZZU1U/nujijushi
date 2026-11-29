@@ -371,7 +371,8 @@ test('both channel forms suggest scheduler timezones and creation preserves fail
   async function suggestions() {
     return timezone().evaluate((element: HTMLInputElement) => Array.from(element.list?.options || [], (option) => option.value))
   }
-  await expect(timezone()).toHaveValue('Europe/Berlin')
+  const browserTimeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin')
+  await expect(timezone()).toHaveValue(browserTimeZone)
   const initial = await suggestions()
   expect(initial).toContain('Pacific/Chatham')
   expect(initial).toContain('Europe/Moscow')

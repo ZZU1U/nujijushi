@@ -11,7 +11,13 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
         <p className="hint">
           <PageLink href={text("/channels/", channel.id, "/queue")}>open queue</PageLink> ·
           <PageLink href={text("/channels/", channel.id, "/preview")}>preview next slots</PageLink>
-          {channel.paused ? <><span className="badge red">paused after {channel.failures} failures</span></> : null}
+          {channel.paused ? <>
+            <span className="badge red">
+              {channel.failures > 0
+                ? 'paused after ' + channel.failures + (channel.failures === 1 ? ' failure' : ' failures')
+                : 'paused manually'}
+            </span>
+          </> : null}
         </p>
         <ActionForm action={text("/channels/", channel.id, "/edit")} data-verify-destination={channel.tg_id}>
           <div className="grid-form">
@@ -68,10 +74,13 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
               <TextArea name={"template"} rows={12} spellCheck={"false"} placeholder={default_template} defaultValue={channel.template ?? undefined}></TextArea>
             </label>
             <p className="hint">
-              Available: <code>author.name</code>, <code>author.handle</code>, <code>author.url</code>,
+              Available: <code>author.label</code>, <code>author.name</code>, <code>author.given</code>,
+              <code>author.handle</code>, <code>author.mention</code>, <code>author.url</code>,
               <code>post.title</code>, <code>post.description</code>, <code>post.url</code>,
-              <code>post.date</code>, <code>post.media_count</code>, <code>tags</code>, <code>hashtags</code>,
-              <code>source_label</code>, <code>source_link</code>, <code>nsfw</code>, <code>spoiler</code>.
+              <code>post.date</code>, <code>post.media_count</code>, <code>post.source</code>,
+              <code>channel.title</code>, <code>tags</code>, <code>hashtags</code>,
+              <code>source_label</code>, <code>source_link</code>, <code>attribution_inline</code>,
+              <code>attribution_footer</code>, <code>nsfw</code>, <code>spoiler</code>.
               Filters: <code>truncate_words(n)</code>, <code>hashtags</code>, <code>one_line</code>.
             </p>
 

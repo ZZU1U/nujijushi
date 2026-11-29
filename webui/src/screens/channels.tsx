@@ -33,6 +33,7 @@ const columns: Column<ChannelSummaryRow>[] = [
 
 export function Channels({ data }: { data: ChannelsPage }) {
   const { channels, timezones, templates } = data
+  const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin'
   return <>
     <section className="panel">
       <h2>Channels</h2>
@@ -53,7 +54,7 @@ export function Channels({ data }: { data: ChannelsPage }) {
         <label>interval (minutes)<TextField name="interval_minutes" type="number" min="1" defaultValue="180" /></label>
         <label>active from<TextField name="active_from" defaultValue="09:00" /></label>
         <label>active to<TextField name="active_to" defaultValue="23:00" /></label>
-        <label>timezone<TextField name="tz" list="tz-zones" defaultValue="Europe/Berlin" placeholder="Europe/Berlin" autoComplete="off" spellCheck="false" /></label>
+        <label>timezone<TextField name="tz" list="tz-zones" defaultValue={browserTimeZone} placeholder="Europe/Berlin" autoComplete="off" spellCheck="false" /></label>
         <label>nsfw policy
           <SelectField name="nsfw_policy" defaultValue="spoil">
             <option value="spoil">spoil (blur + #nsfw)</option>
