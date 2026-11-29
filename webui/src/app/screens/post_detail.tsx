@@ -66,7 +66,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
 
     <section className="app-panel">
       <h2>Details</h2>
-      <ActionForm action={'/posts/' + post.id} className="app-form">
+      <ActionForm action={'/posts/' + post.id} className="app-form" dirtyGuard>
         <label>Title<input name="title" defaultValue={post.title ?? ''} /></label>
         <label>Description<textarea name="description" rows={4} defaultValue={post.description ?? ''} /></label>
         <div className="app-form-grid">

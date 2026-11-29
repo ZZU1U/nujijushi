@@ -71,7 +71,7 @@ function ImportForm({ data }: { data: ImportPage }) {
         <code> {data.cookies}</code> when a site needs them.
       </p>
       {channelError && <p className="hint err">{channelError}</p>}
-      <ActionForm action="/import" className="app-form" onSaved={(result) => {
+      <ActionForm action="/import" className="app-form" dirtyGuard onSaved={(result) => {
         if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
       }}>
         <label>Targets

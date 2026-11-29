@@ -12,7 +12,7 @@ export function Settings({ data }: { data: SettingsPage }) {
   return <>
     <section className="panel">
       <h2>Settings</h2>
-      <ActionForm action="/settings">
+      <ActionForm action="/settings" dirtyGuard>
         <label>Default queue channel
           <ChannelSelect channels={channels} defaultValue={default_channel ?? ''} name="channel" emptyLabel="No default" />
         </label>

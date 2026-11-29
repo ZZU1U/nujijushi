@@ -19,7 +19,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
             </span>
           </> : null}
         </p>
-        <ActionForm action={text("/channels/", channel.id, "/edit")} data-verify-destination={channel.tg_id}>
+        <ActionForm action={text("/channels/", channel.id, "/edit")} data-verify-destination={channel.tg_id} dirtyGuard>
           <div className="grid-form">
             <label>alias<TextField name="alias" defaultValue={channel.alias} required pattern={"[A-Za-z0-9_\\-]+"} /></label>
             <label>title<TextField name="title" defaultValue={channel.title} required /></label>

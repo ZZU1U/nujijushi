@@ -397,6 +397,7 @@ test('both channel forms suggest scheduler timezones and creation preserves fail
   await expect(form.locator('.action-error')).toContainText('Configure a Telegram bot token')
   await expect(timezone()).toHaveValue('Pacific/Chatham')
   await expect(form.getByLabel('title')).toHaveValue('New Art')
+  page.once('dialog', (dialog) => void dialog.accept())
   await page.getByRole('link', { name: 'art', exact: true }).click()
   await expect(page).toHaveURL(base + '/channels/1/edit')
   await expect.poll(suggestions).toEqual(initial)

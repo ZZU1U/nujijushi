@@ -15,7 +15,7 @@ export function Import({ data }: { data: ImportPage }) {
         <code>https://x.com/user/status/…</code>) or a folder on this machine.
         Cookies are read from <code>{cookies}</code> when a site needs them.
       </p>
-      <ActionForm action="/import" fields={{ targets }} onSaved={(result) => {
+      <ActionForm action="/import" fields={{ targets }} dirtyGuard onSaved={(result) => {
         if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
       }}>
         <TextArea name={"targets"} rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>

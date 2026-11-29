@@ -47,7 +47,7 @@ export function Channels({ data }: { data: ChannelsPage }) {
         Create the channel in Telegram, add your bot as an administrator with "post messages",
         then paste its <code>@username</code> or numeric id (<code>-100…</code>).
       </p>
-      <ActionForm action="/channels" className="grid-form" data-verify-destination="">
+      <ActionForm action="/channels" className="grid-form" data-verify-destination="" dirtyGuard>
         <label>alias<TextField name="alias" required placeholder="night-shift" pattern={"[A-Za-z0-9_\\-]+"} /></label>
         <label>title<TextField name="title" required placeholder="Late night art" /></label>
         <label>channel<TextField name="tg_id" required placeholder="@mychannel" /></label>

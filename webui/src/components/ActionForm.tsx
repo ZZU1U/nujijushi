@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type FormHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type FormHTMLAttributes, type ReactNode } from 'react'
 import { action, expired, friendly, type ActionFields, type ActionResult } from '../api'
 import { useActions } from '../context'
 import { apiUrl } from '../paths'
@@ -33,6 +33,8 @@ type FormProps = Omit<FormHTMLAttributes<HTMLFormElement>, 'action' | 'onSubmit'
   onSaved?: (result: ActionResult) => void
   onJobDone?: () => void
   feedback?: 'inline' | 'notice'
+  dirtyGuard?: boolean
+  dirtyMessage?: string
   children?: ReactNode
 }
 
@@ -50,7 +52,8 @@ function formValues(form: HTMLFormElement, fields: ActionFields | undefined, but
 }
 
 export function ActionForm({
-  action: endpoint, fields, beforeSubmit, onBusyChange, onSaved, onJobDone, feedback = 'notice', children, ...props
+  action: endpoint, fields, beforeSubmit, onBusyChange, onSaved, onJobDone, feedback = 'notice',
+  dirtyGuard = false, dirtyMessage = 'Discard unsaved changes?', children, ...props
 }: FormProps) {
   const page = useActions()
   const pending = useRef(false)
@@ -59,6 +62,21 @@ export function ActionForm({
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [failed, setFailed] = useState(false)
+  const [dirty, setDirty] = useState(false)
+
+  useEffect(() => {
+    if (!dirtyGuard || !dirty) return
+    const unregister = page.guardNavigation(async () => window.confirm(dirtyMessage))
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => {
+      unregister()
+      window.removeEventListener('beforeunload', beforeUnload)
+    }
+  }, [dirty, dirtyGuard, dirtyMessage, page])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -85,6 +103,7 @@ export function ActionForm({
         page.expire()
         return
       }
+      setDirty(false)
       onSaved?.(result)
       if (result.location && result.location !== page.path) {
         page.navigate(result.location)
@@ -124,7 +143,8 @@ export function ActionForm({
     }
   }
 
-  return <form {...props} method="post" action={apiUrl(endpoint)} aria-busy={busy || undefined} onSubmit={submit}>
+  return <form {...props} method="post" action={apiUrl(endpoint)} aria-busy={busy || undefined}
+    onInput={dirtyGuard ? () => { if (!dirty) setDirty(true) } : undefined} onSubmit={submit}>
     {children}
     {message && <span className={'action-feedback' + (failed ? ' action-error' : '')}
       role={failed ? 'alert' : 'status'}>{message}</span>}
