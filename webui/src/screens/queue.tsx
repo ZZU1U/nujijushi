@@ -6,7 +6,8 @@ import { ActionForm, PageLink } from '../ui'
 import { Thumbnail } from '../components/Thumbnail'
 import { channelPath, postPath } from '../routes'
 import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
-import { formatChannelSlot, formatCountdown, formatShortDateTime, useNow } from '../time'
+import { formatChannelSlot, formatCountdown, formatDateTime, formatDateTimeInZone, formatShortDateTime } from '../time'
+import { useNow } from '../use-now'
 import { ACTION } from '../labels'
 
 export function Queue({ data }: { data: QueuePage }) {
@@ -48,10 +49,10 @@ export function Queue({ data }: { data: QueuePage }) {
     </ul>}
     <QueueTable channel={channel} activity={activity} items={items} now={now} />
     {items.length > 0 && <p className="hint">
-      <b>order</b> is the scheduler's projected pick order and <b>est.</b> is when that post
-      would go out if nobody interferes; the actual draw is fresh at send time. The times come
-      from the interval, the active hours and the daily cap{eta_hint && <> — {eta_hint}</>}.
-      Times are shown in {channel.tz}.
+      <b>Order</b> is the scheduler's projected pick order; <b>Est.</b> is when that post would
+      go out if nobody interferes, in {channel.tz}. <b>Added</b> is your local time. The actual
+      draw is fresh at send time; times come from the interval, the active hours and the daily
+      cap{eta_hint && <> — {eta_hint}</>}.
     </p>}
   </section>
 }
@@ -92,10 +93,16 @@ function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel'
     { label: 'prio', width: '4rem', cell: (item) => item.priority },
     { label: 'order', width: '5rem', title: 'projected order if nobody interferes', cell: (item) => item.projected ?? '—' },
     { label: 'attempts', width: '5.5rem', cell: (item) => item.attempts },
-    { label: 'added', className: 'hint nowrap', width: '8rem', cell: (item) => formatShortDateTime(item.added_at) },
     {
-      label: 'est.', title: 'when it would go out if nobody interferes', className: 'hint nowrap', width: '8.5rem',
-      cell: (item) => item.eta_at && <>{formatChannelSlot(item.eta_at, channel.tz, now)} · {formatCountdown(item.eta_at, now)}</>,
+      label: 'added', title: 'when the post entered this queue (your local time)', className: 'hint nowrap', width: '8rem',
+      cell: (item) => <span title={formatDateTime(item.added_at)}>{formatShortDateTime(item.added_at)}</span>,
+    },
+    {
+      label: 'est.', title: 'when it would go out if nobody interferes, in ' + channel.tz,
+      className: 'hint nowrap', width: '8.5rem',
+      cell: (item) => item.eta_at && <span title={formatDateTimeInZone(item.eta_at, channel.tz)}>
+        {formatChannelSlot(item.eta_at, channel.tz, now)} · {formatCountdown(item.eta_at, now)}
+      </span>,
     },
     {
       label: 'actions', hideLabel: true, className: 'actions', width: '15rem',

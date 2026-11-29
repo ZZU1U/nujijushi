@@ -20,7 +20,7 @@ const columns: Column<UsersPage['users'][number]>[] = [
   { label: 'archived', title: 'posts this user imported', cell: (user) => user.archived },
   { label: 'pushed', title: 'channel pushes of those posts', cell: (user) => user.pushed },
   { label: 'sent', title: 'pushes that already reached Telegram', cell: (user) => user.sent },
-  { label: 'last seen', className: 'hint', cell: (user) => formatDateTime(user.last_seen_at) },
+  { label: 'last seen (local)', className: 'hint', cell: (user) => formatDateTime(user.last_seen_at) },
   {
     label: 'today (UTC)', className: 'hint',
     title: 'bot quota used today: imports and queueing',

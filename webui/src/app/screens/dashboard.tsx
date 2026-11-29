@@ -6,7 +6,8 @@ import { DeliveryActions } from '../../components/DeliveryActions'
 import { useLiveJobs } from '../../components/JobProgress'
 import { AppLink, JobLine } from '../components'
 import { serverToAppPath } from '../router'
-import { formatCountdown, useNow } from '../../time'
+import { formatCountdown } from '../../time'
+import { useNow } from '../../use-now'
 
 export function Dashboard({ data }: { data: DashboardPage }) {
   const { setup, scheduler, stats, channels, recent_unknown, storage } = data

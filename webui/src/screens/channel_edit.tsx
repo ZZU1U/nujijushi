@@ -5,13 +5,15 @@ import { Badge } from '../components/Badge'
 import { CopyCaption } from '../components/CopyCaption'
 import { DataTable, type Column } from '../components/DataTable'
 import { SwitchField } from '../components/Switch'
-import { formatDateTime } from '../time'
+import { formatDateTimeInZone } from '../time'
 import { plural } from '../utils'
 import { ACTION, attributionLabel, nsfwPolicyOptionLabel, parseModeLabel } from '../labels'
 import type { ChannelEditPage, ChannelSend, TemplatePreview } from '../api'
 
-const sendColumns: Column<ChannelSend>[] = [
-  { label: 'time', className: 'hint', cell: (send) => formatDateTime(send.at_iso) },
+function sendColumns(timeZone: string): Column<ChannelSend>[] {
+  return [
+  { label: 'time (' + timeZone + ')', className: 'hint nowrap', width: '11rem',
+    cell: (send) => formatDateTimeInZone(send.at_iso, timeZone) },
   {
     label: 'post',
     cell: (send) => send.post_id
@@ -26,7 +28,8 @@ const sendColumns: Column<ChannelSend>[] = [
       ? <a href={send.url} target="_blank" rel="noopener noreferrer">Open message ↗</a>
       : '—',
   },
-]
+  ]
+}
 
 export function ChannelEdit({ data }: { data: ChannelEditPage }) {
   const { channel, timezones, policies, tag_styles, attributions, parse_modes, templates, default_template, sample, analytics } = data
@@ -211,7 +214,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
           <span className="num">{analytics.failed_30d}</span><span className="lbl">failed · 30 days</span>
         </div>
       </div>
-      <DataTable label="Recent sends" rows={analytics.sends} columns={sendColumns} compact
+      <DataTable label="Recent sends" rows={analytics.sends} columns={sendColumns(channel.tz)} compact
         rowKey={(_, index) => index}
         empty={<p className="hint">No sends recorded for this channel yet.</p>} />
     </section>

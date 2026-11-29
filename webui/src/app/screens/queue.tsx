@@ -6,7 +6,8 @@ import { DeliveryActions } from '../../components/DeliveryActions'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
 import { AppLink, AppThumb, ConfirmSubmit, Empty } from '../components'
-import { formatChannelSlot, formatCountdown, useNow } from '../../time'
+import { formatChannelSlot, formatCountdown } from '../../time'
+import { useNow } from '../../use-now'
 import { ACTION } from '../../labels'
 
 export function Queues({ data }: { data: ChannelsPage }) {

@@ -10,7 +10,8 @@ import { JobTable } from '../components/JobTable'
 import { useLiveJobs } from '../components/JobProgress'
 import Counter from '../admin-ui/react-bits/Counter'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
-import { formatChannelSlot, formatCountdown, formatDateTime, useNow } from '../time'
+import { formatChannelSlot, formatCountdown, formatDateTime } from '../time'
+import { useNow } from '../use-now'
 
 const countFormat = { useGrouping: false }
 
@@ -237,7 +238,7 @@ const storageColumns: Column<DashboardPage['storage'][number]>[] = [
 ]
 
 const sendColumns: Column<DashboardPage['sends'][number]>[] = [
-  { label: 'time', cell: (send) => formatDateTime(send.at_iso) },
+  { label: 'time (local)', title: 'when the send was attempted, in your timezone', cell: (send) => formatDateTime(send.at_iso) },
   { label: 'channel', cell: (send) => send.channel },
   { label: 'post', cell: (send) => send.post_id && <PageLink href={'/posts/' + send.post_id}>#{send.post_id}</PageLink> },
   { label: 'result', cell: (send) => send.ok ? <Badge tone="green">OK</Badge> : <Badge tone="red">Fail</Badge> },
