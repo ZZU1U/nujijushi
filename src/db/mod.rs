@@ -5,6 +5,7 @@ pub(crate) mod cleanup;
 pub mod duplicates;
 pub mod jobs;
 pub mod media_merges;
+pub mod merge;
 pub mod migrate;
 pub mod mirrors;
 pub mod posts;
