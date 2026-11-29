@@ -5672,3 +5672,41 @@ async fn import_can_queue_the_result_in_a_channel() {
             .contains("channel #")
     );
 }
+
+#[tokio::test]
+async fn an_import_and_queue_job_queues_the_new_post() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    let folder = h._dir.path().join("import-queue-source");
+    std::fs::create_dir(&folder).unwrap();
+    image::RgbImage::from_pixel(12, 12, image::Rgb([40, 80, 120]))
+        .save(folder.join("piece.png"))
+        .unwrap();
+    let target = folder.to_str().unwrap();
+
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", &h.ws.csrf)
+        .append_pair("targets", target)
+        .append_pair("channel", &channel.id.to_string())
+        .append_pair("priority", "9")
+        .finish();
+    let response = h.send(h.post("/import", &form)).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let job_id = Harness::json(&response)["job_ids"][0].as_i64().unwrap();
+    let job = h
+        .state
+        .db
+        .with(|conn| job_db::get(conn, job_id))
+        .unwrap()
+        .unwrap();
+    let report = nujijushi::jobs::run_job(&h.state, &job).await.unwrap();
+    assert!(report.message().contains("queued into"));
+
+    let queue = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::queue::list(conn, channel.id, &[QueueState::Queued], 10))
+        .unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].priority, 9);
+}
