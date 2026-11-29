@@ -136,8 +136,13 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       const restored = revision === 0 && before?.appended.length
         ? { appended: before.appended, cursor: before.cursor }
         : { appended, cursor }
+      // A bulk action can remove cards from the current filter (reject, delete,
+      // a delivery change). Keep only selections that are still on screen, or a
+      // second action could hit posts the operator can no longer see.
+      const visible = new Set([...data.cards, ...restored.appended].map((card) => card.id))
+      const selected = new Set([...(before?.selected ?? [])].filter((id) => visible.has(id)))
       const grid: GridSnapshot = {
-        page: data, ...restored, selected: before?.selected ?? new Set(),
+        page: data, ...restored, selected,
         channel: before?.channel ?? String(data.default_channel ?? ''),
       }
       snapshots.set(path, grid)
@@ -329,16 +334,16 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         </div>}
         {!setup && <>
           <span className="hint">Select posts, then:</span>
-          <button name="action" value="approve" className="small">Approve</button>
-          <button name="action" value="reject" className="small ghost">Reject</button>
-          <button name="action" value="nsfw_yes" className="small ghost">Mark NSFW</button>
-          <button name="action" value="nsfw_no" className="small ghost">Mark SFW</button>
-          <button name="action" value="nsfw_auto" className="small ghost">NSFW auto</button>
+          <button name="action" value="approve" className="small" disabled={selected.size === 0}>Approve</button>
+          <button name="action" value="reject" className="small ghost" disabled={selected.size === 0}>Reject</button>
+          <button name="action" value="nsfw_yes" className="small ghost" disabled={selected.size === 0}>Mark NSFW</button>
+          <button name="action" value="nsfw_no" className="small ghost" disabled={selected.size === 0}>Mark SFW</button>
+          <button name="action" value="nsfw_auto" className="small ghost" disabled={selected.size === 0}>NSFW auto</button>
         </>}
         <ChannelSelect channels={data.channels} aria-label="Destination channel" emptyLabel="choose channel…"
           value={grid.channel} onChange={(event) => updateGrid({ ...grid, channel: event.target.value })} />
-        <button name="action" value="queue" className="small">{setup ? 'Hold for preview' : 'Queue'}</button>
-        {!setup && <button name="action" value="delete" className="small danger" data-confirm="Delete the selected posts and their media links?">Delete</button>}
+        <button name="action" value="queue" className="small" disabled={selected.size === 0 || !grid.channel}>{setup ? 'Hold for preview' : 'Queue'}</button>
+        {!setup && <button name="action" value="delete" className="small danger" disabled={selected.size === 0} data-confirm="Delete the selected posts and their media links?">Delete</button>}
       </div>
       {cards.length ? <div className="grid">
         {cards.map((card) => <PostCard key={card.id} card={card} setup={setup} selected={selected.has(card.id)} select={() => {
