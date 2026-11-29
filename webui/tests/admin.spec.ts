@@ -571,6 +571,38 @@ test('bulk actions need a selection and drop cards hidden by their own action', 
   await expect(approve).toBeDisabled()
 })
 
+test('the import form stays usable while a previous import is running', async ({ page }) => {
+  const running = {
+    id: 999999, kind: 'import', kind_label: 'import', state: 'running', message: null,
+    payload: '/tmp/slow-import', progress: 0, total: 1, percent: 0, age: 'now',
+    created: '2026-01-01 00:00:00', created_at: '2026-01-01T00:00:00Z',
+    post_id: null, watch_id: null, active: true, retryable: false, track: false,
+  }
+  let posts = 0
+  await page.route('**/api/v1/import', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    posts += 1
+    await route.fulfill({
+      status: 202,
+      json: { location: '/import', message: '1 import job queued', job_ids: [running.id] },
+    })
+  })
+  await page.route('**/api/v1/jobs/' + running.id + '/status', (route) => route.fulfill({ json: running }))
+
+  await signIn(page, '/import')
+  const targets = page.locator('textarea[name="targets"]')
+  const form = targets.locator('xpath=ancestor::form')
+  await targets.fill('https://x.test/first')
+  await page.getByRole('button', { name: 'Start import' }).click()
+  await expect.poll(() => posts).toBe(1)
+  await expect(targets).toHaveValue('')
+  await expect(form).not.toHaveAttribute('aria-busy', 'true')
+
+  await targets.fill('https://x.test/second')
+  await page.getByRole('button', { name: 'Start import' }).click()
+  await expect.poll(() => posts).toBe(2)
+})
+
 test('Posts applies card tags and archive queue defaults with overrides', async ({ page }) => {
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
   try {
