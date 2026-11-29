@@ -150,16 +150,22 @@ async function browserPostWithSource(name: string, meta: Record<string, unknown>
   }
 }
 
-test('post detail credits the artist and links the source', async ({ page }) => {
+test('post detail credits a forwarded source and links the original post', async ({ page }) => {
   const id = await browserPostWithSource('Source line', {
     artist: 'Some Artist',
     handle: '@some_artist',
     source_url: 'https://t.me/source_channel/77',
   })
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    db.exec(`UPDATE posts SET source = 'telegram_forward' WHERE id = ${id}`)
+  } finally {
+    db.close()
+  }
   await signIn(page, '/posts/' + id)
   const line = page.locator('.post-source')
-  await expect(line).toContainText('artist: Some Artist')
-  await expect(line.getByRole('link', { name: 'source' }))
+  await expect(line).toContainText('forwarded from Some Artist')
+  await expect(line.getByRole('link', { name: 'original post' }))
     .toHaveAttribute('href', 'https://t.me/source_channel/77')
 })
 
