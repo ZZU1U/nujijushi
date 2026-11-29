@@ -567,6 +567,11 @@ pub(super) struct UserView {
     pub config_admin: bool,
     pub last_seen: String,
     pub last_seen_at: Option<String>,
+    pub import_used: u32,
+    pub queue_used: u32,
+    pub import_limit: u32,
+    pub queue_limit: u32,
+    pub quota_exempt: bool,
 }
 
 #[derive(Serialize)]

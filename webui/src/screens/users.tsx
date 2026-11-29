@@ -19,6 +19,13 @@ const columns: Column<UsersPage['users'][number]>[] = [
   { label: 'sent', title: 'pushes that already reached Telegram', cell: (user) => user.sent },
   { label: 'last seen', className: 'hint', cell: (user) => formatDateTime(user.last_seen_at) },
   {
+    label: 'today (UTC)', className: 'hint',
+    title: 'bot quota used today: imports and queueing',
+    cell: (user) => user.quota_exempt ? '—' : <>
+      {user.import_used}/{user.import_limit} imports · {user.queue_used}/{user.queue_limit} queue
+    </>,
+  },
+  {
     label: 'actions', hideLabel: true, className: 'actions',
     cell: (user) => !user.config_admin && <ActionForm action="/users" className="inline" fields={{ tg_id: user.tg_id }}>
       <button name="role" value="admin" className="small ghost" disabled={user.role === 'admin'}>Make admin</button>

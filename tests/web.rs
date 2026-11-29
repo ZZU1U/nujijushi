@@ -5547,3 +5547,27 @@ async fn app_shell_is_public_and_telegram_can_frame_it() {
         assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
     }
 }
+
+#[tokio::test]
+async fn users_page_shows_guest_quota_usage() {
+    let h = harness();
+    h.state
+        .db
+        .with(|conn| {
+            nujijushi::db::users::touch(conn, 9, Some("guest"), Some("Guest"))?;
+            nujijushi::db::usage::bump(conn, 9, "import", 20)?;
+            Ok(())
+        })
+        .unwrap();
+    let page = h.page("/users").await;
+    let user = page["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["tg_id"] == 9)
+        .unwrap();
+    assert_eq!(user["import_used"], 1);
+    assert_eq!(user["queue_used"], 0);
+    assert_eq!(user["import_limit"], 20);
+    assert_eq!(user["quota_exempt"], false);
+}

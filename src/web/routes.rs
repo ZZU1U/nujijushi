@@ -2772,6 +2772,15 @@ async fn users_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<UsersPage
         // config wins at runtime, so show the role the bot will actually use
         // (the same helper the CLI and the bot's /users use)
         let role = crate::bot::access::display_role(config_admin, &user.role);
+        let usage = app
+            .db
+            .call(move |conn| {
+                Ok((
+                    crate::db::usage::count(conn, tg_id, "import")?,
+                    crate::db::usage::count(conn, tg_id, "queue")?,
+                ))
+            })
+            .await?;
         views.push(UserView {
             tg_id: user.tg_id,
             label: user.label(),
@@ -2796,6 +2805,11 @@ async fn users_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<UsersPage
                 .as_deref()
                 .and_then(crate::db::parse_ts)
                 .map(|ts| ts.to_rfc3339()),
+            import_used: usage.0,
+            queue_used: usage.1,
+            import_limit: app.cfg.access.import_quota_per_day,
+            queue_limit: app.cfg.access.queue_quota_per_day,
+            quota_exempt: config_admin || role == "admin",
         });
     }
     Ok(Json(UsersPage { users: views }))
