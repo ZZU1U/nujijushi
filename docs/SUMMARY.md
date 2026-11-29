@@ -36,6 +36,7 @@
 - [Outbound proxy](operating/proxy.md)
 - [Storage mirrors](operating/storage.md)
 - [Docker](operating/docker.md)
+- [Merging archives](operating/merge.md)
 - [Health and metrics](operating/monitoring.md)
 - [Troubleshooting](operating/troubleshooting.md)
 

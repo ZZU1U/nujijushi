@@ -1,0 +1,35 @@
+# Merging archives
+
+Two machines can run nujijushi against the same Telegram channels: a VPS while the home server is down, then the home server again. A merge moves what one machine *did* — posts, send history, watches, user stats — into the other without replacing anything it already has.
+
+```bash
+# on the machine that has the progress (the VPS)
+nujijushi export --progress --out bundle/            # add --with-media to include files
+
+# carry the directory over (scp, rsync, a synced folder, …), then:
+nujijushi merge bundle/ --dry-run                    # preview
+nujijushi merge bundle/
+```
+
+`export --progress` writes `progress.sqlite` — a full metadata snapshot with this machine's secrets stripped and a random bundle id stamped in — plus, with `--with-media`, the blob and thumbnail files the archive's media reference. The default output is `export/progress-<timestamp>/` under the data directory.
+
+## What merges and what wins
+
+| area | matched by | when both machines have it |
+|---|---|---|
+| posts, media, tags, gallery edits | source and source id | the target's copy wins (local edits survive) |
+| channels | Telegram chat id | the target's settings win; schedule state follows whoever sent more recently |
+| queue and send history | post + channel (+ send time) | new rows arrive; a stale in-flight send becomes `unknown`, never auto-resent |
+| watches | URL | run state (checkpoint, last run, enabled) follows whoever ran the watch more recently |
+| users | Telegram user id | new users arrive; roles keep the target's grants |
+| usage counters | user + day + action | the higher count wins |
+| reputation | event ledger | the bundle's events are appended, balances recomputed, no re-notifications |
+| tag rules, aliases, tagger catalog | tag / character id | new rows arrive; existing ones keep the local copy |
+
+Jobs, image fingerprints, and tag-suggestion scratch are machine-local and never merged; the duplicate worker re-derives its own. The bundle never contains `config.toml`, cookies, or webhook secrets — copy `[access] admins` by hand if the revived machine needs them.
+
+## Rules
+
+* **Both machines must run the same release**: a bundle whose schema version differs from the archive is refused with the versions named.
+* **A bundle merges once**: re-merging the same bundle is refused by its id, so carrying it around cannot duplicate sends or reputation points. Export a fresh bundle to pick up new progress.
+* **Media is optional**: without `--with-media`, merged posts keep their metadata but their files arrive only when the bundle has them or a later re-import re-downloads. With it, missing files are filled in — content addressing makes the copy idempotent.

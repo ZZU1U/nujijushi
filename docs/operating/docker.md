@@ -59,3 +59,5 @@ docker compose up -d
 ```
 
 Back up `data/` before upgrading, select the image you want, then run `docker compose pull && docker compose up -d`. Database migrations run at startup.
+
+To carry one machine's progress into another archive instead of replacing it, use a [progress bundle](merge.md).

@@ -31,6 +31,8 @@
 | `nujijushi gc [--dry-run]` | delete unreferenced blobs and thumbnails |
 | `nujijushi gc --sent [--older-than-days N] [--yes]` | preview or apply storage cleanup for confirmed sent posts |
 | `nujijushi export [--out DIR] [--with-media]` | backup: DB snapshot + JSONL + channels.json (+ blobs) |
+| `nujijushi export --progress [--out DIR] [--with-media]` | write a [mergeable bundle](../operating/merge.md) of posts, send history, watches, and user stats |
+| `nujijushi merge <DIR> [--dry-run]` | absorb a progress bundle from another machine |
 | `nujijushi export --share --out DIR` | export outgoing artwork and its `post.json` sidecars |
 
 Global: `--home DIR` (or `$NUJIJUSHI_HOME`), `-v/-vv` for more logging.
