@@ -58,6 +58,7 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
               {caption.channel}
               <Badge tone={caption.allowed ? 'green' : 'red'}>{caption.allowed ? 'sendable' : 'vetoed'}</Badge>
               {caption.spoiler && <Badge>spoiler</Badge>}
+              {caption.truncated && <Badge tone="amber">truncated</Badge>}
               {caption.eta_at && <span className="badge accent" title={caption.tz}>est. {formatChannelSlot(caption.eta_at, caption.tz, now)} · {formatCountdown(caption.eta_at, now)}</span>}
             </summary>
             <CaptionPreview caption={caption.caption} />

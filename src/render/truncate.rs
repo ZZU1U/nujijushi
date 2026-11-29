@@ -41,38 +41,142 @@ pub(crate) fn take_units(text: &str, max: usize) -> String {
     out
 }
 
-/// Fit `text` into `limit` UTF-16 code units, closing any HTML we cut through.
+/// Length of the text a Telegram client will render, excluding HTML tags and
+/// decoding the entities produced by `htmlescape`.
+pub(crate) fn visible_len(html: &str) -> usize {
+    let mut length = 0;
+    let mut rest = html;
+    while !rest.is_empty() {
+        if rest.starts_with('<')
+            && let Some(end) = tag_end(rest)
+        {
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if let Some((raw, units)) = entity(rest) {
+            length += units;
+            rest = &rest[raw..];
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else { break };
+        length += ch.len_utf16();
+        rest = &rest[ch.len_utf8()..];
+    }
+    length
+}
+
+/// Index of the closing `>` of a tag that starts at the beginning of `text`.
+/// Quotes are respected so an attribute value may contain `>`.
+fn tag_end(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '"' | '\'' if quote.is_none() => quote = Some(ch),
+            current if quote == Some(current) => quote = None,
+            '>' if quote.is_none() => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Decode one of the entities htmlescape emits. Returns the raw byte length and
+/// Telegram's UTF-16 width for the decoded character.
+fn entity(text: &str) -> Option<(usize, usize)> {
+    let end = text.find(';')?;
+    if end > 10 {
+        return None;
+    }
+    let body = &text[1..end];
+    let ch = match body {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        _ => {
+            let value = body.strip_prefix('#').and_then(|value| {
+                value
+                    .strip_prefix(['x', 'X'])
+                    .map(|value| u32::from_str_radix(value, 16).ok())
+                    .unwrap_or_else(|| value.parse::<u32>().ok())
+            })?;
+            char::from_u32(value)?
+        }
+    };
+    Some((end + 1, ch.len_utf16()))
+}
+
+/// Append the visible characters of `text`, stopping before the first one that
+/// would exceed `budget`. Returns false when it stopped early.
+fn push_visible(text: &str, budget: usize, used: &mut usize, out: &mut String) -> bool {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (raw, units) = if rest.starts_with('&') {
+            entity(rest).unwrap_or_else(|| {
+                let ch = rest.chars().next().unwrap();
+                (ch.len_utf8(), ch.len_utf16())
+            })
+        } else {
+            let ch = rest.chars().next().unwrap();
+            (ch.len_utf8(), ch.len_utf16())
+        };
+        if *used + units > budget {
+            return false;
+        }
+        out.push_str(&rest[..raw]);
+        *used += units;
+        rest = &rest[raw..];
+    }
+    true
+}
+
+/// Fit `text` into `limit` visible UTF-16 code units, closing any HTML we cut
+/// through. Telegram counts the rendered text, not the markup, so links and
+/// formatting must not consume the caption budget.
 pub fn fit_caption(text: String, limit: usize) -> RenderedCaption {
     let limit = limit.max(32);
-    let length = telegram_len(&text);
-    if length <= limit {
+    let visible = visible_len(&text);
+    if visible <= limit {
         return RenderedCaption {
             text,
             truncated: false,
-            length,
+            length: visible,
             limit,
         };
     }
 
-    // Closing the tags we cut through costs units, so the cut has to leave
-    // room for them: shrink the budget until the finished string fits, otherwise
-    // a markup-heavy caption silently exceeds Telegram's hard limit.
-    let mut budget = limit.saturating_sub(1);
-    let text = loop {
-        let prefix = take_units(&text, budget);
-        let repaired = close_open_tags(&prefix);
-        let trimmed = repaired
-            .trim_end()
-            .trim_end_matches([',', '.', ';', ':', '-'])
-            .trim_end();
-        let candidate = format!("{trimmed}…");
-        let overflow = telegram_len(&candidate).saturating_sub(limit);
-        if overflow == 0 || budget == 0 {
-            break candidate;
+    // Leave one unit for the ellipsis, then copy complete tags and the visible
+    // text that fits. `close_open_tags` repairs the markup after the cut.
+    let budget = limit.saturating_sub(1);
+    let mut out = String::with_capacity(text.len());
+    let mut used = 0;
+    let mut rest = text.as_str();
+    let mut cut = false;
+    while let Some(start) = rest.find('<') {
+        if !push_visible(&rest[..start], budget, &mut used, &mut out) {
+            cut = true;
+            break;
         }
-        budget = budget.saturating_sub(overflow.max(1));
-    };
-    let length = telegram_len(&text);
+        let after = &rest[start..];
+        let Some(end) = tag_end(after) else {
+            // A half-written tag at the cut point is dropped.
+            cut = true;
+            break;
+        };
+        out.push_str(&after[..=end]);
+        rest = &after[end + 1..];
+    }
+    if !cut && !rest.is_empty() {
+        let _ = push_visible(rest, budget, &mut used, &mut out);
+    }
+    // Trim dangling punctuation from the visible text before the ellipsis.
+    let trimmed = out
+        .trim_end()
+        .trim_end_matches([',', '.', ';', ':', '-'])
+        .trim_end();
+    let text = close_open_tags(&format!("{trimmed}…"));
+    let length = visible_len(&text);
     RenderedCaption {
         text,
         truncated: true,
@@ -203,7 +307,7 @@ mod tests {
 
         let html = format!("<b>{}</b>", "🎨".repeat(600));
         let cut = shorten_html(&html, 100);
-        assert!(telegram_len(&cut) <= 100);
+        assert!(visible_len(&cut) <= 100);
         assert!(cut.contains("</b>"));
     }
 
@@ -246,6 +350,31 @@ mod tests {
     }
 
     #[test]
+    fn markup_and_entities_do_not_consume_the_visible_budget() {
+        let caption = "<b>K_arina</b>\n<a href=\"https://x.com/i/web/status/2126704854823477544\">Twitter</a> &amp; more";
+        assert_eq!(visible_len(caption), 22);
+        let out = fit_caption(caption.into(), 1024);
+        assert!(!out.truncated);
+        assert_eq!(out.length, 22);
+        assert_eq!(out.text, caption);
+    }
+
+    #[test]
+    fn a_long_description_with_a_link_is_cut_at_the_visible_limit() {
+        let caption = format!(
+            "<b>Artist</b>\n<a href=\"https://x.com/i/web/status/2126704854823477544\">{}</a>",
+            "word ".repeat(300)
+        );
+        let out = fit_caption(caption, 100);
+        assert!(out.truncated);
+        assert!(out.length <= 100);
+        assert_eq!(out.length, visible_len(&out.text));
+        assert!(out.text.contains("<a href="));
+        assert!(out.text.contains("</a>"));
+        assert!(out.text.ends_with("…</a>"), "{}", out.text);
+    }
+
+    #[test]
     fn shorten_keeps_short_text_and_ellipsises_the_rest() {
         assert_eq!(shorten("short", 10), "short");
         assert_eq!(shorten("exactly-10", 10), "exactly-10");
@@ -262,9 +391,9 @@ mod tests {
         let html = format!("<b>{}</b>", "x".repeat(300));
         let cut = shorten_html(&html, 40);
         assert!(
-            cut.chars().count() <= 40,
-            "got {} chars",
-            cut.chars().count()
+            visible_len(&cut) <= 40,
+            "got {} visible chars",
+            visible_len(&cut)
         );
         assert!(cut.contains("<b>"));
         assert!(

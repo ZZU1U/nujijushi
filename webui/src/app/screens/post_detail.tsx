@@ -109,9 +109,10 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
           <span>{caption.channel}</span>
           <Badge tone={caption.allowed ? 'green' : 'red'}>{caption.allowed ? 'sendable' : 'vetoed'}</Badge>
           {caption.spoiler && <Badge>spoiler</Badge>}
+          {caption.truncated && <Badge tone="amber">truncated</Badge>}
         </summary>
         <CaptionPreview caption={caption.caption} />
-        <p className="hint">{caption.length} chars · {caption.messages} message(s) · {caption.verdict}</p>
+        <p className="hint">{caption.length} chars · {caption.messages} message(s) · {caption.verdict}{caption.truncated ? ' · truncated' : ''}</p>
       </details>)}
     </section>
 
