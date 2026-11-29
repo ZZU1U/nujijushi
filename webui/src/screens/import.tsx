@@ -12,13 +12,13 @@ export function Import({ data }: { data: ImportPage }) {
       <h2>Import artwork</h2>
       <p className="hint">
         One target per line: a post URL (<code>https://www.pixiv.net/artworks/…</code>,
-        <code>https://x.com/user/status/…</code>) or a folder on this machine.
+        <code>https://x.com/user/status/…</code>) or a folder on the server.
         Cookies are read from <code>{cookies}</code> when a site needs them.
       </p>
       <ActionForm action="/import" fields={{ targets }} dirtyGuard onSaved={(result) => {
         if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
       }}>
-        <TextArea name={"targets"} rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
+        <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
         <div className="fieldrow">
           <button type="submit">Start import</button>
           <span className="hint">the worker picks jobs up within a couple of seconds</span>

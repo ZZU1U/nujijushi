@@ -41,7 +41,7 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
           <button type="submit" className="small ghost">Retry failed checks</button>
         </ActionForm>}
       </div>
-      {pairs.length === 0 ? <><p className="hint">No duplicate pairs on this page.</p></> : null}
+      {pairs.length === 0 ? <><p className="hint">No duplicate pairs right now.</p></> : null}
       {pairs.map((pair, index, all) => <Fragment key={pair.left.id + ":" + pair.right.id}>
         <article className="panel inset">
           <div className="duplicate-columns">{details(pair.left)}{details(pair.right)}</div>
@@ -59,10 +59,10 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
           </ActionForm>
         </article>
       </Fragment>)}
-      <nav className="pager">
+      {(previous || next) && <nav className="pager">
         {previous ? <><PageLink href={text("/duplicates?page=", previous)}>Previous</PageLink></> : null}
         {next ? <><PageLink href={text("/duplicates?page=", next)}>Next</PageLink></> : null}
-      </nav>
+      </nav>}
     </section>
   </>
 }

@@ -1,10 +1,11 @@
-import { Fragment, useEffect } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { ActionForm, TextField, JobProgress, externalUrl, text, listKey } from '../ui'
 import type { WatchesPage } from '../api'
 import { formatDateTime } from '../time'
 
 export function Watches({ data, reload }: { data: WatchesPage; reload: (quiet?: boolean) => Promise<WatchesPage | undefined> }) {
   const { watches } = data
+  const [formKey, setFormKey] = useState(0)
   useEffect(() => {
     let inFlight = false
     function refresh() {
@@ -23,7 +24,8 @@ export function Watches({ data, reload }: { data: WatchesPage; reload: (quiet?: 
   return <>
     <section className="panel">
       <h1>Watched sources</h1>
-      <ActionForm action="/watches" className="fieldrow">
+      <ActionForm key={formKey} action="/watches" className="fieldrow" dirtyGuard
+        onSaved={(result) => { if (result.message === 'Watch added') setFormKey((key) => key + 1) }}>
         <label>Name <TextField name="name" maxLength={100} required /></label>
         <label>Feed URL <TextField name="url" type="url" required /></label>
         <label>First check limit <TextField name="initial_batch" type="number" min="1" max="100" defaultValue="10" /></label>
