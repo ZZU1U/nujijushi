@@ -144,6 +144,15 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   --overlay: rgba(247, 241, 230, .9);
   --shadow: rgba(51, 41, 33, .14);
   --radius: 3px;
+  /* Derivative control tokens shared with theme.css. */
+  --field-line: var(--line);
+  --media-bg: var(--panel-2);
+  --corner-bg: rgba(51, 41, 33, .72);
+  --danger-bg: var(--err);
+  --on-danger: var(--on-accent);
+  --ok-line: color-mix(in srgb, var(--ok) 35%, var(--line));
+  --err-line: color-mix(in srgb, var(--err) 35%, var(--line));
+  --amber-line: color-mix(in srgb, var(--amber) 35%, var(--line));
   --font-serif: "Geist Serif", "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -171,6 +180,14 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
     --ok-soft: #242d1c;
     --overlay: rgba(27, 23, 18, .88);
     --shadow: rgba(0, 0, 0, .5);
+    --field-line: var(--line);
+    --media-bg: var(--panel-2);
+    --corner-bg: rgba(0, 0, 0, .55);
+    --danger-bg: var(--err);
+    --on-danger: var(--on-accent);
+    --ok-line: color-mix(in srgb, var(--ok) 35%, var(--line));
+    --err-line: color-mix(in srgb, var(--err) 35%, var(--line));
+    --amber-line: color-mix(in srgb, var(--amber) 35%, var(--line));
   }
 }
 

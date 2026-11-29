@@ -53,6 +53,8 @@
   width: var(--ss-w);
   height: var(--ss-h);
   border-radius: var(--ss-r);
+  /* The off track and the panel are close in both themes; keep a visible edge. */
+  border: 1px solid var(--field-line, var(--line));
   background: var(--ss-track);
   transition: background-color var(--ss-fade) ease;
 }

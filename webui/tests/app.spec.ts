@@ -247,6 +247,53 @@ test('post detail can swap full media for thumbnails', async ({ page }) => {
   await expect(page.locator('.app-media').first()).toHaveAttribute('src', /\/thumb\//)
 })
 
+test('the light theme keeps form controls and primary actions readable', async ({ page }) => {
+  await page.goto(base + '/app')
+  await page.getByLabel(/ui token/i).fill(token)
+  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByRole('link', { name: 'Posts', exact: true }).click()
+  await page.locator('.app-post-card').first().getByRole('link').first().click()
+  await expect(page.getByRole('heading', { name: 'Details' })).toBeVisible()
+
+  const pairs = await page.evaluate(() => {
+    const read = (selector: string) => {
+      const element = document.querySelector(selector)
+      if (!element) return null
+      const style = getComputedStyle(element)
+      return { foreground: style.color, background: style.backgroundColor }
+    }
+    const button = [...document.querySelectorAll('button')].find((element) => /^(Add to queue|Approve and queue)$/.test(element.textContent?.trim() ?? ''))
+    return {
+      title: read('input[name="title"]'),
+      description: read('textarea[name="description"]'),
+      rating: read('select[name="rating"]'),
+      button: button ? { foreground: getComputedStyle(button).color, background: getComputedStyle(button).backgroundColor } : null,
+    }
+  })
+
+  function channels(color: string) {
+    const match = color.match(/rgba?\(([^)]+)\)/)
+    if (!match) throw new Error('not an rgb colour: ' + color)
+    return match[1].split(',').slice(0, 3).map((part) => Number(part.trim()) / 255)
+  }
+  function luminance(color: string) {
+    const [r, g, b] = channels(color).map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  function contrast(first: string, second: string) {
+    const [a, b] = [luminance(first), luminance(second)].sort((x, y) => y - x)
+    return (a + 0.05) / (b + 0.05)
+  }
+
+  for (const name of ['title', 'description', 'rating'] as const) {
+    const pair = pairs[name]
+    expect(pair, name + ' should exist').not.toBeNull()
+    expect(contrast(pair!.foreground, pair!.background), name + ' contrast').toBeGreaterThanOrEqual(7)
+  }
+  expect(pairs.button, 'Add to queue button should exist').not.toBeNull()
+  expect(contrast(pairs.button!.foreground, pairs.button!.background), 'button contrast').toBeGreaterThanOrEqual(4.5)
+})
+
 test('a guest sees their submissions, rating, and rank', async ({ page }) => {
   await stubTelegram(page, telegramInitData(9))
   await page.goto(base + '/app')

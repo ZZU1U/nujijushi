@@ -12,6 +12,20 @@
   --accent-2: #6d28d9;
   --ok: #15803d;
   --err: #b91c1c;
+  /* Controls keep their own tokens: theme.css is dark-first and would
+     otherwise paint dark fields and dark ink on these light panels. */
+  --field: #eef1f5;
+  --field-line: #8a97a6;
+  --on-accent: #ffffff;
+  --media-bg: #e8ecf1;
+  --corner-bg: #f6e2e1;
+  --err-soft: #fdecea;
+  --ok-soft: #eaf3e6;
+  --danger-bg: #b91c1c;
+  --amber: #8a5a1f;
+  --amber-line: #a16207;
+  --ok-line: color-mix(in srgb, var(--ok) 35%, var(--line));
+  --err-line: color-mix(in srgb, var(--err) 35%, var(--line));
 }
 
 @media (prefers-color-scheme: light) {
@@ -26,6 +40,18 @@
     --accent-2: #6d28d9;
     --ok: #15803d;
     --err: #b91c1c;
+    --field: #eef1f5;
+    --field-line: #8a97a6;
+    --on-accent: #ffffff;
+    --media-bg: #e8ecf1;
+    --corner-bg: #f6e2e1;
+    --err-soft: #fdecea;
+    --ok-soft: #eaf3e6;
+    --danger-bg: #b91c1c;
+    --amber: #8a5a1f;
+    --amber-line: #a16207;
+    --ok-line: color-mix(in srgb, var(--ok) 35%, var(--line));
+    --err-line: color-mix(in srgb, var(--err) 35%, var(--line));
   }
 }
 
@@ -139,8 +165,8 @@ body.app-body {
 .app-panel-heading h2 { margin-bottom: 0; }
 
 .app-alert {
-  border-color: #7f1d1d;
-  background: color-mix(in srgb, var(--panel) 80%, #7f1d1d);
+  border-color: var(--err-line);
+  background: color-mix(in srgb, var(--panel) 80%, var(--err-line));
 }
 
 .app-row {
@@ -262,7 +288,7 @@ body.app-body {
 }
 
 .app-stat.warn {
-  border-color: #92400e;
+  border-color: var(--amber-line);
 }
 
 .app-unknown {
@@ -330,7 +356,7 @@ body.app-body {
 
 .app-chip.active {
   background: var(--accent);
-  color: #06202b;
+  color: var(--on-accent);
   border-color: transparent;
 }
 
@@ -418,7 +444,7 @@ body.app-body {
 
 .app-post-card.selected .app-select-dot {
   background: var(--accent);
-  color: #06202b;
+  color: var(--on-accent);
   border-color: #fff;
 }
 
@@ -440,7 +466,7 @@ body.app-body {
   position: relative;
   display: block;
   aspect-ratio: 4 / 3;
-  background: #0f1318;
+  background: var(--media-bg);
   overflow: hidden;
 }
 
@@ -498,7 +524,7 @@ body.app-body {
 
 .app-thumb {
   object-fit: contain;
-  background: #0f1318;
+  background: var(--media-bg);
   display: block;
 }
 
@@ -539,7 +565,7 @@ body.app-body {
   max-height: 68vh;
   max-width: 100%;
   border-radius: 10px;
-  background: #0f1318;
+  background: var(--media-bg);
   display: block;
 }
 
@@ -613,7 +639,7 @@ body.app-body {
 }
 
 .app-danger-zone {
-  border-color: #7f1d1d;
+  border-color: var(--err-line);
 }
 
 .app-confirm {
@@ -639,7 +665,7 @@ body.app-body {
   height: 4.8rem;
   overflow: hidden;
   border-radius: 8px;
-  background: #0f1318;
+  background: var(--media-bg);
 }
 
 .app-queue-art .app-thumb {
@@ -883,9 +909,9 @@ body.app-body {
 
 .app-login-message {
   padding: .6rem .75rem;
-  border: 1px solid #7f1d1d;
+  border: 1px solid var(--err-line);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--panel) 80%, #7f1d1d);
+  background: color-mix(in srgb, var(--panel) 80%, var(--err-line));
   font-size: .85rem;
 }
 
