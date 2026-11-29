@@ -8,7 +8,7 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). Scri
 
 ## Pages
 
-Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs) · posts grid with filters + bulk approve/reject/NSFW/queue/delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create · channel editor with live next-slot preview · ordered queue with pin/skip/requeue/remove · next-slots preview · import box with job progress · **jobs** (every action, live) · **users** (roles, quotas, ban/promote).
+Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve/reject/NSFW/queue/delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters and a new-jobs probe · **watches** with next-check times · **users** with today's guest quotas · **settings** with a system panel.
 
 When you add a channel or change its Telegram destination in the UI, it verifies that the destination is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
 
@@ -19,6 +19,30 @@ On **Posts**, filters apply as you change them and more cards load as you scroll
 Click a post card to select it, or click its post number to open it. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 
 The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive.
+
+## Importing
+
+The import box accepts one URL or server folder per line. Choose **after import → a channel** to have the new posts queued in that channel when the import finishes; **queue priority** controls their order in that channel. **Reuse an active import target** returns the existing job instead of starting the same target twice. Without a channel, imports stay archive-only. This is the same job path used by the mobile app and the bot.
+
+## Watching sources and jobs
+
+**Watched sources** show their last run, the next automatic check, and **checking now** while a check is active. A paused watch has no next run. **Jobs** can be filtered by kind and state; a lightweight probe shows jobs started elsewhere, with a **Show new jobs** action. The dashboard polls its own resource every 30 seconds while visible.
+
+## Channel removal
+
+Open a channel's editor and choose **Remove channel…**. The confirmation lists the queue entries and send records that will be removed; archived posts and media stay. Removal is refused while a send is in flight. Use **Disable** on the editor to keep the channel but stop scheduling instead.
+
+## Users and quotas
+
+**Users** shows the effective role and today's guest quota usage against `[access] import_quota_per_day` and `queue_quota_per_day`. Config admins and DB admins are exempt. The **today (UTC)** counters reset at UTC midnight, matching the bot's quota check.
+
+## Queue projection and previews
+
+The queue's **order** column is the scheduler's projected pick order; **est.** is the time at that pick if nobody interferes. The actual draw is fresh at send time. Queue, preview, caption and delivery times use the channel's timezone. The next-slots preview includes the first four outgoing artwork thumbnails per slot, with the NSFW reveal treatment.
+
+## System status
+
+**Settings → System** shows the build version and revision, scheduler heartbeat, bot mode/token state, guest-reputation and queue-alert switches, configured storage sinks, proxy mode, web base path and data directory. It never prints tokens or proxy credentials.
 
 ## Editing a post
 
