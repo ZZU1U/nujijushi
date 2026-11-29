@@ -26,6 +26,16 @@ pub struct ImportOutcome {
     pub gallery_edits_reset: usize,
     /// Still images auto-fitted for Telegram during this import.
     pub fitted: usize,
+    /// Optional post-import queue result for `import_queue` jobs.
+    pub queue_note: Option<String>,
+}
+
+/// Payload for an import that queues the resulting posts in one channel.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ImportQueuePayload {
+    pub target: String,
+    pub channel_id: i64,
+    pub priority: i64,
 }
 
 impl ImportOutcome {
@@ -58,6 +68,9 @@ impl ImportOutcome {
                 lines.push(note.clone());
             }
             lines.extend(gallery_edits_reset);
+            if let Some(note) = &self.queue_note {
+                lines.push(note.clone());
+            }
             return lines.join("\n");
         }
         let posts = self.post_ids.len();
@@ -81,6 +94,9 @@ impl ImportOutcome {
             out.push_str(&format!(" · {note}"));
         }
         if let Some(note) = fitted {
+            out.push_str(&format!(" · {note}"));
+        }
+        if let Some(note) = &self.queue_note {
             out.push_str(&format!(" · {note}"));
         }
         out
@@ -370,6 +386,7 @@ async fn poster_for(state: &AppState, video: &Path, hash: &str) -> Result<Option
 /// string, so the worker never learns about HTTP and no request waits on a
 /// Telegram upload.
 pub const KIND_IMPORT: &str = "import";
+pub const KIND_IMPORT_QUEUE: &str = "import_queue";
 pub const KIND_PUBLISH_CHANNEL: &str = "publish_channel";
 pub const KIND_PUBLISH_ITEM: &str = "publish_item";
 pub const KIND_FLUSH_CHANNEL: &str = "flush_channel";
@@ -387,6 +404,32 @@ pub fn is_gallery_edit(kind: &str) -> bool {
 /// Create the job row for a target (CLI / web UI).
 pub async fn create_job(state: &AppState, target: &str) -> Result<i64> {
     create_job_for(state, target, None).await
+}
+
+/// Queue an import and put its resulting posts into a channel.
+pub async fn create_import_queue_job(
+    state: &AppState,
+    target: &str,
+    channel_id: i64,
+    priority: i64,
+    reuse_active: bool,
+) -> Result<Option<i64>> {
+    let payload = serde_json::to_string(&ImportQueuePayload {
+        target: target.to_string(),
+        channel_id,
+        priority,
+    })?;
+    state
+        .db
+        .call(move |conn| {
+            if reuse_active
+                && let Some(id) = job_db::find_active(conn, KIND_IMPORT_QUEUE, &payload)?
+            {
+                return Ok(Some(id));
+            }
+            job_db::create_for(conn, KIND_IMPORT_QUEUE, &payload, 0, None).map(Some)
+        })
+        .await
 }
 
 /// Create a job row on behalf of a Telegram user (the bot's path).
@@ -618,6 +661,7 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
     };
     let label = match job.kind.as_str() {
         KIND_IMPORT => "importing",
+        KIND_IMPORT_QUEUE => "importing and queueing",
         KIND_WATCH_CHECK => "scanning source",
         KIND_TAG_SUGGESTIONS => "analyzing artwork",
         KIND_MERGE_MEDIA => "merging images",
@@ -697,6 +741,23 @@ async fn run_kind(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
             let target = job.payload.clone().unwrap_or_default();
             let outcome =
                 import_target_tracked(state, &target, job.submitted_by, Some(job.id)).await?;
+            Ok(JobReport::Import(outcome))
+        }
+        KIND_IMPORT_QUEUE => {
+            let payload: ImportQueuePayload =
+                serde_json::from_str(job.payload.as_deref().unwrap_or_default())?;
+            let mut outcome =
+                import_target_tracked(state, &payload.target, job.submitted_by, Some(job.id))
+                    .await?;
+            let channel_id = payload.channel_id;
+            let channel = state
+                .db
+                .call(move |conn| crate::db::channels::get(conn, channel_id))
+                .await?;
+            let summary =
+                crate::queue::enqueue_many(state, &channel, &outcome.post_ids, payload.priority)
+                    .await;
+            outcome.queue_note = Some(format!("{} into {}", summary.describe(), channel.title));
             Ok(JobReport::Import(outcome))
         }
         KIND_WATCH_CHECK => watch::check(state, payload_i64(job)?, job.id).await,
@@ -845,6 +906,7 @@ mod tests {
             suggestions: Vec::new(),
             gallery_edits_reset: 0,
             fitted: 0,
+            queue_note: None,
         }
     }
 

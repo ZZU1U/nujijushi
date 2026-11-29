@@ -168,7 +168,7 @@ export interface JobsPage {
   jobs: Job[]; parallel: number; waiting: number; next_cursor: number | null
   kinds?: { kind: string; label: string }[]; states?: string[]
 }
-export interface ImportPage extends JobsPage { cookies: string }
+export interface ImportPage extends JobsPage { cookies: string; channels: ChannelChoice[] }
 export interface WatchesPage {
   watches: { id: number; name: string; url: string; initial_batch: number; enabled: boolean; last_run_at: string | null; next_run_at: string | null; job: Job | null }[]
 }

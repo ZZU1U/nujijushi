@@ -200,6 +200,7 @@ pub(super) struct ImportPage {
     pub parallel: usize,
     pub waiting: i64,
     pub cookies: String,
+    pub channels: Vec<ChannelChoice>,
     /// Id to pass as `?before=` for the next older page.
     pub next_cursor: Option<i64>,
 }

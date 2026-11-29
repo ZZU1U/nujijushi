@@ -13,7 +13,11 @@ const QUICK_KINDS: &[&str] = &[
     crate::jobs::KIND_PUBLISH_ITEM,
     crate::jobs::KIND_STORAGE_DRAIN,
 ];
-const IMPORT_KINDS: &[&str] = &[crate::jobs::KIND_IMPORT, crate::jobs::KIND_WATCH_CHECK];
+const IMPORT_KINDS: &[&str] = &[
+    crate::jobs::KIND_IMPORT,
+    crate::jobs::KIND_IMPORT_QUEUE,
+    crate::jobs::KIND_WATCH_CHECK,
+];
 const FLUSH_KINDS: &[&str] = &[crate::jobs::KIND_FLUSH_CHANNEL];
 const CLEANUP_KINDS: &[&str] = &[crate::jobs::KIND_STORAGE_CLEANUP];
 const MEDIA_KINDS: &[&str] = &[

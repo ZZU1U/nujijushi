@@ -5623,3 +5623,47 @@ async fn jobs_page_filters_by_kind_and_state_and_counts_newer_jobs() {
         .await;
     assert_eq!(probe["count"], 0);
 }
+
+#[tokio::test]
+async fn import_can_queue_the_result_in_a_channel() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", &h.ws.csrf)
+        .append_pair("targets", "https://x.test/artist/status/1")
+        .append_pair("channel", &channel.id.to_string())
+        .append_pair("priority", "7")
+        .append_pair("reuse_active", "true")
+        .finish();
+    let response = h.send(h.post("/import", &form)).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let job_id = Harness::json(&response)["job_ids"][0].as_i64().unwrap();
+    let job = h
+        .state
+        .db
+        .with(|conn| job_db::get(conn, job_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.kind, nujijushi::jobs::KIND_IMPORT_QUEUE);
+    let payload: nujijushi::jobs::ImportQueuePayload =
+        serde_json::from_str(job.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(payload.channel_id, channel.id);
+    assert_eq!(payload.priority, 7);
+    assert_eq!(payload.target, "https://x.test/artist/status/1");
+
+    let page = h.page("/import").await;
+    assert!(
+        page["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == channel.id)
+    );
+    assert_eq!(page["jobs"][0]["kind"], nujijushi::jobs::KIND_IMPORT_QUEUE);
+    assert!(
+        page["jobs"][0]["payload"]
+            .as_str()
+            .unwrap()
+            .contains("channel #")
+    );
+}

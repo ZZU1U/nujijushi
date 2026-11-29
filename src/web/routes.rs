@@ -2477,6 +2477,17 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
             job.payload
                 .as_deref()
                 .map(|target| crate::source::display_import_target(target).into_owned())
+        } else if job.kind == crate::jobs::KIND_IMPORT_QUEUE {
+            job.payload
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<crate::jobs::ImportQueuePayload>(raw).ok())
+                .map(|payload| {
+                    format!(
+                        "{} → channel #{}",
+                        crate::source::display_import_target(&payload.target),
+                        payload.channel_id
+                    )
+                })
         } else {
             job.payload.clone()
         },
@@ -2510,6 +2521,7 @@ fn count_label(count: usize, one: &str) -> String {
 fn kind_label(kind: &str) -> &str {
     match kind {
         crate::jobs::KIND_IMPORT => "import",
+        crate::jobs::KIND_IMPORT_QUEUE => "import + queue",
         crate::jobs::KIND_PUBLISH_CHANNEL => "publish next",
         crate::jobs::KIND_PUBLISH_ITEM => "publish item",
         crate::jobs::KIND_FLUSH_CHANNEL => "flush queue",
@@ -2582,6 +2594,7 @@ async fn jobs_new(
 fn job_kinds() -> Vec<JobKindView> {
     [
         crate::jobs::KIND_IMPORT,
+        crate::jobs::KIND_IMPORT_QUEUE,
         crate::jobs::KIND_WATCH_CHECK,
         crate::jobs::KIND_MERGE_MEDIA,
         crate::jobs::KIND_COMPRESS_MEDIA,
@@ -2775,13 +2788,24 @@ async fn import_page(
     let before = query.before.filter(|id| *id > 0);
     let jobs = app
         .db
-        .call(move |conn| job_db::list_before_kind(conn, crate::jobs::KIND_IMPORT, limit, before))
+        .call(move |conn| {
+            job_db::list_before_kinds(
+                conn,
+                &[crate::jobs::KIND_IMPORT, crate::jobs::KIND_IMPORT_QUEUE],
+                limit,
+                before,
+            )
+        })
         .await?;
     let next_cursor = next_job_cursor(&jobs, limit);
     let waiting = app
         .db
-        .call(|conn| job_db::count_pending(conn, crate::jobs::KIND_IMPORT))
+        .call(|conn| {
+            Ok(job_db::count_pending(conn, crate::jobs::KIND_IMPORT)?
+                + job_db::count_pending(conn, crate::jobs::KIND_IMPORT_QUEUE)?)
+        })
         .await?;
+    let channels = app.db.call(|conn| channel_db::list(conn)).await?;
     Ok(Json(ImportPage {
         jobs: jobs
             .iter()
@@ -2790,6 +2814,7 @@ async fn import_page(
         parallel: app.cfg.max_concurrent_imports,
         waiting,
         cookies: app.cfg.cookies_dir().display().to_string(),
+        channels: channels.iter().map(ChannelChoice::from).collect(),
         next_cursor,
     }))
 }
@@ -2804,19 +2829,50 @@ async fn import_submit(
         return Ok(action_result("/import", "no targets given"));
     }
     let app = &ws.app;
-    let jobs = if form.reuse_active {
-        crate::jobs::create_import_jobs_reusing_active(app, targets).await?
+    let (jobs, destination) = if let Some(channel_id) = form.channel {
+        let channel = app
+            .db
+            .call(move |conn| channel_db::get(conn, channel_id))
+            .await?;
+        let priority = form.priority.unwrap_or(0);
+        let mut jobs = Vec::new();
+        for target in &targets {
+            if let Some(id) = crate::jobs::create_import_queue_job(
+                app,
+                target,
+                channel_id,
+                priority,
+                form.reuse_active,
+            )
+            .await?
+            {
+                jobs.push(id);
+            }
+        }
+        (jobs, Some(channel.title))
+    } else if form.reuse_active {
+        (
+            crate::jobs::create_import_jobs_reusing_active(app, targets).await?,
+            None,
+        )
     } else {
         let mut jobs = Vec::new();
         for target in &targets {
             jobs.push(crate::jobs::create_job(app, target).await?);
         }
-        jobs
+        (jobs, None)
     };
-    let note = format!(
+    let mut note = format!(
         "{} queued. Open the results to review and queue artwork.",
         count_label(jobs.len(), "import job")
     );
+    if let Some(destination) = destination {
+        note = format!(
+            "{} queued for {}. Imported posts will be added to that channel when each import finishes.",
+            count_label(jobs.len(), "import job"),
+            destination
+        );
+    }
     Ok(accepted("/import", &note, jobs))
 }
 

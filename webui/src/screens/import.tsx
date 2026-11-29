@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { ActionForm, TextArea, PageLink } from '../ui'
+import { ActionForm, TextArea, TextField, PageLink } from '../ui'
+import { ChannelSelect } from '../components/ChannelSelect'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
 import type { ImportPage } from '../api'
 
@@ -7,6 +8,7 @@ export function Import({ data }: { data: ImportPage }) {
   const { parallel, waiting, cookies } = data
   const { jobs, cursor, busy, failed, load } = useJobPages(data, '/import', 10)
   const [targets, setTargets] = useState('')
+  const [channel, setChannel] = useState('')
   return <>
     <section className="panel">
       <h2>Import artwork</h2>
@@ -19,6 +21,19 @@ export function Import({ data }: { data: ImportPage }) {
         if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
       }}>
         <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
+        <div className="grid-form">
+          <label>after import
+            <ChannelSelect channels={data.channels} name="channel" value={channel}
+              emptyLabel="Do not queue" onChange={(event) => setChannel(event.target.value)} />
+          </label>
+          <label>queue priority
+            <TextField name="priority" type="number" defaultValue={0} min="0" />
+          </label>
+        </div>
+        <label className="check">
+          <input type="checkbox" name="reuse_active" value="true" /> reuse an active import target
+        </label>
+        <p className="hint">If you choose a channel, imported posts are queued there when the import finishes.</p>
         <div className="fieldrow">
           <button type="submit">Start import</button>
           <span className="hint">the worker picks jobs up within a couple of seconds</span>

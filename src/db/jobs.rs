@@ -194,6 +194,38 @@ pub fn list_before_filtered(
     Ok(out)
 }
 
+/// Newest jobs of several kinds with an exclusive id cursor.
+pub fn list_before_kinds(
+    conn: &Connection,
+    kinds: &[&str],
+    limit: i64,
+    before: Option<i64>,
+) -> Result<Vec<Job>> {
+    let limit = limit.clamp(1, 100);
+    let mut clauses = vec![format!("kind IN ({})", vec!["?"; kinds.len()].join(", "))];
+    let mut values: Vec<Value> = kinds
+        .iter()
+        .map(|kind| Value::Text((*kind).into()))
+        .collect();
+    if let Some(before) = before {
+        clauses.push("id < ?".into());
+        values.push(Value::Integer(before));
+    }
+    let sql = format!(
+        "SELECT {COLUMNS} FROM jobs WHERE {} ORDER BY id DESC LIMIT ?{}",
+        clauses.join(" AND "),
+        values.len() + 1
+    );
+    values.push(Value::Integer(limit));
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(values), from_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
 /// Count jobs newer than `after` that match the optional filters.
 pub fn count_after(
     conn: &Connection,
