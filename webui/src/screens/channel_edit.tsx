@@ -4,6 +4,7 @@ import { action, friendly } from '../api'
 import { Badge } from '../components/Badge'
 import { CopyCaption } from '../components/CopyCaption'
 import { DataTable, type Column } from '../components/DataTable'
+import { SwitchField } from '../components/Switch'
 import { formatDateTime } from '../time'
 import { plural } from '../utils'
 import type { ChannelEditPage, ChannelSend, TemplatePreview } from '../api'
@@ -151,11 +152,11 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
             </p>
 
           </details>
-          <div className="checks">
-            <label className="check"><TextField type="checkbox" name="enabled" {...(channel.enabled ? { "defaultChecked": true } : {})} /> enabled</label>
-            <label className="check"><TextField type="checkbox" name="include_source_tag" {...(channel.include_source_tag ? { "defaultChecked": true } : {})} /> source hashtag</label>
-            <label className="check"><TextField type="checkbox" name="silent" {...(channel.silent ? { "defaultChecked": true } : {})} /> silent</label>
-            <label className="check"><TextField type="checkbox" name="protect" {...(channel.protect ? { "defaultChecked": true } : {})} /> protect content</label>
+          <div className="switches">
+            <SwitchField name="enabled" label="enabled" defaultChecked={channel.enabled} />
+            <SwitchField name="include_source_tag" label="source hashtag" defaultChecked={channel.include_source_tag} />
+            <SwitchField name="silent" label="silent" defaultChecked={channel.silent} />
+            <SwitchField name="protect" label="protect content" defaultChecked={channel.protect} />
           </div>
           <div className="form-actions"><button type="submit">Save channel</button></div>
         </ActionForm>

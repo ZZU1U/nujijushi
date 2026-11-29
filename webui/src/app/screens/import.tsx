@@ -4,6 +4,7 @@ import { useLiveJobs } from '../../components/JobProgress'
 import { useActions } from '../../context'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
+import { SwitchField } from '../../components/Switch'
 import { JobLine, LoadMore, useInfiniteTrigger } from '../components'
 
 export function ImportScreen() {
@@ -90,7 +91,7 @@ function ImportForm({ data }: { data: ImportPage }) {
             <input name="priority" type="number" defaultValue={0} min={0} />
           </label>
         </div>
-        <label className="check"><input type="checkbox" name="reuse_active" value="true" /> reuse an active import target</label>
+        <SwitchField name="reuse_active" label="reuse an active import target" />
         <button type="submit">Start import</button>
       </ActionForm>
       <p className="hint">{data.parallel} import{data.parallel === 1 ? '' : 's'} run in parallel{data.waiting ? ', ' + data.waiting + ' waiting' : ''}.</p>

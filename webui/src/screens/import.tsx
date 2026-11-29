@@ -3,6 +3,7 @@ import { ActionForm, TextArea, TextField, PageLink } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { InfoTip } from '../components/InfoTip'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
+import { SwitchField } from '../components/Switch'
 import type { ImportPage } from '../api'
 
 export function Import({ data }: { data: ImportPage }) {
@@ -44,9 +45,7 @@ export function Import({ data }: { data: ImportPage }) {
             <TextField name="priority" type="number" defaultValue={0} min="0" />
           </label>
         </div>
-        <label className="check">
-          <input type="checkbox" name="reuse_active" value="true" /> reuse an active import target
-        </label>
+        <SwitchField name="reuse_active" label="reuse an active import target" />
         <div className="fieldrow">
           <button type="submit">Start import</button>
           <span className="hint">each line is one job; the worker picks it up within seconds</span>

@@ -2,11 +2,11 @@ import { lazy, Suspense, useEffect, useRef, useState, type DragEvent, type React
 import type { ActionFields, ActionResult, Media, PostDetailPage } from '../api'
 import { Thumbnail, thumbnailUrl } from '../components/Thumbnail'
 import { Badge } from '../components/Badge'
+import { Switch } from '../components/Switch'
 import { useThumbnailsOnly } from '../preferences'
 import { appUrl } from '../paths'
 import { ActionForm, JobProgress, externalUrl } from '../ui'
 import { CompressionOptions } from '../admin-ui/CompressionOptions'
-import SpringCheck from '../admin-ui/react-bits/SpringCheck'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatDateTime } from '../time'
 import type { PostAutosave } from './post_autosave'
@@ -153,16 +153,8 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
                 <button type="button" className="small ghost" disabled={editing || index === 0} onClick={() => move(item.id, index - 1)}>Move earlier</button>
                 <button type="button" className="small ghost" disabled={editing || index === ordered.length - 1} onClick={() => move(item.id, index + 1)}>Move later</button>
               </>}
-              {item.can_select && (desktopMotion
-                ? <SpringCheck label="Include in merge" ariaLabel={`Include image ${index + 1} in merge`}
-                  checked={selected.has(item.id)} onChange={() => toggleSelection(item.id)} disabled={editing}
-                  strike="none" doneOpacity={1} fontSize={12} boxSize={16} boxRadius={3}
-                  color="var(--text)" fillColor="var(--accent)" checkColor="var(--on-accent)" />
-                : <label className="check">
-                  <input type="checkbox" checked={selected.has(item.id)} onChange={() => toggleSelection(item.id)} disabled={editing}
-                    aria-label={`Include image ${index + 1} in merge`} />
-                  Include in merge
-                </label>)}
+              {item.can_select && <Switch label="Include in merge" ariaLabel={`Include image ${index + 1} in merge`}
+                checked={selected.has(item.id)} onChange={() => toggleSelection(item.id)} disabled={editing} />}
               {item.can_compress && <details className="post-inline-options">
                 <summary>Compress image</summary>
                 {command('compress', 'Compress', { media_id: item.id }, <CompressionOptions />, ({ job_ids }) => {

@@ -4,6 +4,7 @@ import type { ChannelsPage, ChannelSummaryRow } from '../api'
 import { Badge } from '../components/Badge'
 import { ChannelLinks } from '../components/ChannelLinks'
 import { DataTable, type Column } from '../components/DataTable'
+import { SwitchField } from '../components/Switch'
 
 const columns: Column<ChannelSummaryRow>[] = [
   {
@@ -67,8 +68,8 @@ export function Channels({ data }: { data: ChannelsPage }) {
             {templates.map((t, index) => <Fragment key={listKey(t, index)}><option value={t}>{capitalize(t)}</option></Fragment>)}
           </SelectField>
         </label>
-        <label className="check"><TextField type="checkbox" name="enabled" /> enable scheduled publishing now</label>
-        <label className="check"><TextField type="checkbox" name="include_source_tag" defaultChecked /> add source hashtag</label>
+        <SwitchField name="enabled" label="enable scheduled publishing now" />
+        <SwitchField name="include_source_tag" label="add source hashtag" defaultChecked />
         <div className="form-actions"><button type="submit">Create channel</button></div>
       </ActionForm>
       <Timezones zones={timezones} />

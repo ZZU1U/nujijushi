@@ -206,6 +206,19 @@ test('the channel editor previews template edits and copies the caption', async 
 
   await template.fill('{% if %}')
   await expect(preview.getByRole('alert')).toBeVisible()
+
+  // form switches submit their hidden true/false value
+  await template.fill('')
+  const silent = page.getByRole('switch', { name: 'silent', exact: true })
+  await silent.click()
+  await page.getByRole('button', { name: 'Save channel' }).click()
+  await expect(page.locator('.admin-notice')).toContainText('saved')
+  await page.reload()
+  await page.getByText('Advanced channel settings').click()
+  await expect(page.getByRole('switch', { name: 'silent', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('switch', { name: 'silent', exact: true }).click()
+  await page.getByRole('button', { name: 'Save channel' }).click()
+  await expect(page.locator('.admin-notice')).toContainText('saved')
 })
 
 test('a channel can be removed from its confirmation page', async ({ page }) => {
@@ -386,10 +399,10 @@ test('thumbnail preference keeps full-resolution media unloaded in the gallery',
 test('a failed merge keeps selection and its error beside the controls', async ({ page }) => {
   const documents = countDocuments(page)
   await signIn(page, '/posts/2')
-  for (const index of [1, 2]) await (await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge').check()
+  for (const index of [1, 2]) await (await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge').click()
   await page.getByRole('button', { name: 'Merge side by side' }).click()
   await expect(page.locator('#merge-gallery .action-error')).toContainText('same height')
-  for (const index of [1, 2]) await expect((await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge')).toBeChecked()
+  for (const index of [1, 2]) await expect((await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge')).toHaveAttribute('aria-checked', 'true')
   await expect(page).toHaveURL(base + '/posts/2')
   expect(documents()).toBe(1)
 })
@@ -399,7 +412,7 @@ test('merge 1, 2, and 4, then hide the remaining image in place', async ({ page 
   await signIn(page, '/posts/1')
   const draft = page.getByLabel('Title', { exact: true })
   await draft.fill('Merge panels, edited')
-  for (const index of [1, 2, 4]) await (await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge').check()
+  for (const index of [1, 2, 4]) await (await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge').click()
   await page.getByRole('button', { name: 'Merge side by side' }).click()
   await expect(page.locator('.media-grid figure')).toHaveCount(2)
   await expect(draft).toHaveValue('Merge panels, edited')
@@ -476,7 +489,7 @@ test('JPEG quality only appears in exact mode and remembers the draft', async ({
   await mode.selectOption('quality')
   await expect(quality).toHaveValue('67')
 
-  await options.getByLabel('Include image 1 in merge').check()
+  await options.getByLabel('Include image 1 in merge').click()
   await page.getByText('Merge output options', { exact: true }).click()
   const merge = page.locator('#merge-gallery')
   await expect(merge.getByLabel('Output')).toHaveValue('lossless')

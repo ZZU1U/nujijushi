@@ -269,9 +269,9 @@ input, select, textarea {
 textarea { font-family: var(--font-mono); font-size: .85rem; resize: vertical; }
 label { display: block; margin-bottom: .6rem; color: var(--muted); font-size: .85rem; }
 label input, label select, label textarea { margin-top: .25rem; color: var(--text); }
-label.check { display: flex; align-items: center; gap: .45rem; }
-label.check input { width: auto; }
-.checks { display: flex; flex-wrap: wrap; gap: 1rem; margin: .6rem 0; }
+.switch-field { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem; }
+.switch-field .field-hint { flex-basis: 100%; margin-top: 0; }
+.switches { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .75rem 1.25rem; margin: .7rem 0; }
 .grid-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 .8rem; }
 .fieldrow { display: flex; flex-wrap: wrap; gap: .8rem; align-items: flex-end; margin: .4rem 0; }
 .fieldrow label { margin-bottom: 0; min-width: 160px; }
@@ -421,7 +421,6 @@ label.check input { width: auto; }
 }
 .artwork-popover[hidden] { display: none; }
 .artwork-popover > button, .artwork-popover > form > button { width: 100%; text-align: start; }
-.artwork-popover label.check { margin: .25rem .55rem; }
 .artwork-popover .post-inline-options { margin: .15rem .55rem; }
 .post-chips { display: flex; flex-wrap: wrap; gap: .28rem; padding: 0; margin: 0 0 .6rem; list-style: none; }
 .post-chip {
@@ -652,8 +651,6 @@ tr[data-state="done"] .progress > span { background-image: none; background-colo
   button, .button { min-height: 44px; }
   button.small, .button.small { min-height: 44px; padding-inline: .75rem; }
   input, select, textarea { min-height: 44px; }
-  label.check { min-height: 44px; }
-  label.check input { min-height: auto; }
   .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
   .filters input, .filters select, .filters .tag-autocomplete { width: 100%; min-width: 0; max-width: none; }
   .filters .page-size { justify-content: space-between; }
