@@ -99,6 +99,53 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
 .cols.wide-left { grid-template-columns: 1.6fr 1fr; }
 @media (max-width: 900px) { .cols, .cols.wide-left { grid-template-columns: 1fr; } }
 
+.settings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem 1.5rem;
+  margin: 0 0 1rem;
+}
+.settings-toolbar h1 { margin: 0; font-size: 1.15rem; font-weight: 650; }
+.settings-toolbar p { margin: .15rem 0 0; }
+.settings-nav { display: flex; flex-wrap: wrap; gap: .3rem; }
+.settings-nav a {
+  padding: .22rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: .78rem;
+}
+.settings-nav a:hover { color: var(--text); border-color: #3b4a5a; text-decoration: none; }
+.settings-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 0 1.1rem; }
+.settings-section { scroll-margin-top: 4.5rem; }
+.settings-subsection h3 { margin: 0 0 .2rem; font-size: .9rem; font-weight: 600; }
+.setting-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.setting-row p { margin: .2rem 0 0; max-width: 34rem; }
+.system-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .75rem; }
+.system-card {
+  padding: .65rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+.system-card h3 {
+  margin: 0 0 .45rem;
+  color: var(--accent);
+  font-size: .72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+.system-card .facts { grid-template-columns: auto 1fr; gap: .2rem .6rem; margin: 0; }
+.system-card .facts dt { padding-top: .1rem; }
+@media (max-width: 900px) {
+  .settings-grid { grid-template-columns: 1fr; }
+  .setting-row { align-items: center; }
+}
+
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; color: var(--muted); font-weight: 500; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; padding: .4rem .5rem; border-bottom: 1px solid var(--line); }
 td { padding: .5rem; border-bottom: 1px solid #1c2229; vertical-align: top; font-family: var(--font-mono); }

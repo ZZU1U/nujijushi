@@ -8,7 +8,13 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). Scri
 
 ## Pages
 
-Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve/reject/NSFW/queue/delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters and a new-jobs probe · **watches** with next-check times · **users** with today's guest quotas and search · **settings** with a system panel.
+Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve/reject/NSFW/queue/delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters and a new-jobs probe · **watches** with next-check times · **users** with today's guest quotas and search · **settings** grouped into defaults, browser preferences, maintenance and system status.
+
+## Settings
+
+**Settings** is split into four anchored sections with a jump bar at the top: **Defaults** (the default queue channel), **This browser** (the thumbnail preference), **Maintenance** (storage cleanup) and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant card directly.
+
+Archive defaults need **Save defaults**. Browser preferences apply immediately and are stored in this browser only. Maintenance actions run as background jobs; follow them on **Jobs**. System groups build, scheduler, Telegram, access, storage and instance details into cards and never prints tokens or proxy credentials.
 
 When you add a channel or change its Telegram destination in the UI, it verifies that the destination is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
 
@@ -46,7 +52,7 @@ The queue's **order** column is the scheduler's projected pick order; **est.** i
 
 ## System status
 
-**Settings → System** shows the build version and revision, scheduler heartbeat, bot mode/token state, guest-reputation and queue-alert switches, configured storage sinks, proxy mode, web base path and data directory. It never prints tokens or proxy credentials.
+**Settings → System** shows the build version and revision, scheduler heartbeat, bot mode/token state, guest-reputation and queue-alert state, configured storage sinks, proxy mode, web base path and data directory, grouped into cards. It never prints tokens or proxy credentials.
 
 ## Editing a post
 

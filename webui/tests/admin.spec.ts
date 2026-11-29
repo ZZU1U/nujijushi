@@ -350,6 +350,22 @@ test('queue on page 3 and return from a post in the same browser document', asyn
   expect(documents()).toBe(1)
 })
 
+test('settings groups its sections and jumps between them', async ({ page }) => {
+  await signIn(page, '/settings')
+  const nav = page.getByRole('navigation', { name: 'Settings sections' })
+  await expect(nav.getByRole('link')).toHaveCount(4)
+  await expect(nav.getByRole('link', { name: 'Defaults' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Defaults', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'This browser', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toBeVisible()
+  for (const card of ['Build', 'Scheduler', 'Telegram', 'Access', 'Storage', 'Instance']) {
+    await expect(page.getByRole('heading', { name: card, exact: true })).toBeVisible()
+  }
+  await nav.getByRole('link', { name: 'System' }).click()
+  await expect(page).toHaveURL(/#system$/)
+  await expect(page.getByRole('heading', { name: 'System', exact: true })).toBeInViewport()
+})
+
 test('thumbnail preference keeps full-resolution media unloaded in the gallery', async ({ page }) => {
   await signIn(page, '/settings')
   const name = 'Use thumbnails for media previews'
@@ -359,7 +375,7 @@ test('thumbnail preference keeps full-resolution media unloaded in the gallery',
   await page.reload()
   await expect(preference).toBeChecked()
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await expect(page.getByRole('checkbox', { name })).toBeChecked()
+  await expect(page.getByRole('switch', { name })).toBeChecked()
 
   await page.goto(base + '/posts/2')
   await expect(page.locator('.media-grid img').first()).toHaveAttribute('src', /\/thumb\//)
@@ -723,7 +739,7 @@ test('Posts applies card tags and archive queue defaults with overrides', async 
   cli('channel', 'add', 'second', '@local_suggestion', '--no-verify')
   await signIn(page, '/settings')
   await page.getByLabel('Default queue channel').selectOption('2')
-  await page.getByRole('button', { name: 'Save settings' }).click()
+  await page.getByRole('button', { name: 'Save defaults' }).click()
   await expect(page.getByText('Queue preference saved')).toBeVisible()
   await page.getByRole('link', { name: 'posts', exact: true }).click()
   await page.getByRole('combobox', { name: 'Source', exact: true }).selectOption('local')
