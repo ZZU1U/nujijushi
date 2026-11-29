@@ -1436,7 +1436,10 @@ async fn post_page(
             source_id: post.source_id,
             url: post.url,
             title: post.title,
-            description: post.description,
+            description: post
+                .description
+                .as_deref()
+                .map(crate::text::plain_if_markup),
             artist: post.author.as_ref().map(|a| a.display()),
             artist_url: post.author.as_ref().and_then(|a| a.url.clone()),
             rating: post.rating.as_str(),

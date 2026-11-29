@@ -313,8 +313,11 @@ fn first_timestamp(value: &Value, keys: &[&str]) -> Option<DateTime<Utc>> {
 
 /// Strip trailing hashtag spam blocks and collapse whitespace in descriptions.
 pub fn tidy_description(raw: &str) -> Option<String> {
+    // Source sites hand us HTML bodies; flatten before the tag/whitespace rules
+    // so the stored description (and every caption built from it) is text.
+    let plain = crate::text::plain_if_markup(raw);
     let mut lines: Vec<String> = Vec::new();
-    for line in raw.replace('\r', "").lines() {
+    for line in plain.replace('\r', "").lines() {
         if line.trim().is_empty() {
             // keep the paragraph break; the fold below collapses runs of them
             lines.push(String::new());
@@ -918,6 +921,14 @@ mod tests {
                 "media": [{"sensitive": "no"}],
             })),
             Rating::Sfw
+        );
+    }
+
+    #[test]
+    fn tidy_flattens_source_html() {
+        assert_eq!(
+            tidy_description("first<br />second &amp; third").unwrap(),
+            "first\nsecond & third"
         );
     }
 

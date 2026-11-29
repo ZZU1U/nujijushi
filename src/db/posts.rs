@@ -614,7 +614,10 @@ fn card_from_row(row: &Row<'_>) -> rusqlite::Result<PostCard> {
         submitted_by,
         submitter: row.get("submitter")?,
         submitter_guest: submitted_by.is_some() && !submitter_admin,
-        snippet: description.map(|d| d.lines().next().unwrap_or_default().to_string()),
+        snippet: description.map(|d| {
+            let plain = crate::text::plain_if_markup(&d);
+            plain.lines().next().unwrap_or_default().to_string()
+        }),
     })
 }
 

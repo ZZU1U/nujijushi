@@ -18,6 +18,7 @@ pub mod render;
 pub mod source;
 pub mod state;
 pub mod storage;
+pub mod text;
 pub mod tg;
 pub mod web;
 

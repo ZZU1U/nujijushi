@@ -557,6 +557,25 @@ async fn post_details_can_be_edited_and_cleared_across_source_refreshes() {
 }
 
 #[tokio::test]
+async fn post_pages_flatten_source_html_descriptions() {
+    let h = harness();
+    let post_id = h.post_only("html-description").await;
+    h.state
+        .db
+        .with(|conn| {
+            nujijushi::db::posts::edit_text(conn, post_id, None, Some("one<br />two &amp; three"))
+        })
+        .unwrap();
+
+    let detail = h.page(&format!("/posts/{post_id}")).await;
+    assert_eq!(detail["post"]["description"], "one\ntwo & three");
+
+    let grid = h.page("/posts?state=all").await;
+    let card = row(&grid["cards"], post_id);
+    assert_eq!(card["snippet"], "one");
+}
+
+#[tokio::test]
 async fn post_detail_shows_tag_provenance_and_can_undo_a_source_removal() {
     use nujijushi::db::tags;
 

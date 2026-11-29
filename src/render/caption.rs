@@ -138,7 +138,12 @@ pub fn build_context(
     );
     post_map.insert(
         "description".to_string(),
-        Value::from(post.description.clone().unwrap_or_default()),
+        Value::from(
+            post.description
+                .as_deref()
+                .map(crate::text::plain_if_markup)
+                .unwrap_or_default(),
+        ),
     );
     post_map.insert("rating".to_string(), Value::from(post.rating.as_str()));
     post_map.insert("media_count".to_string(), Value::from(post.media.len()));
@@ -450,6 +455,20 @@ mod tests {
         let out = renderer.render(&channel, &context).unwrap();
         assert!(out.text.contains("5 &lt; 6 &amp;"));
         assert!(!out.text.contains("<script>"));
+    }
+
+    #[test]
+    fn source_html_descriptions_render_as_text() {
+        let renderer = Renderer::new().unwrap();
+        let mut channel = Channel::new("ch", "@ch");
+        channel.template = Some("{{ post.description }}".into());
+        let mut post = sample_post();
+        post.description =
+            Some("first<br />second &amp; <a href=\"https://x.test/p/1\">link</a>".into());
+        let context = build_context(&channel, &post, false, false, CAPTION_LIMIT);
+        let out = renderer.render(&channel, &context).unwrap();
+        assert!(!out.text.contains("<br"), "got {}", out.text);
+        assert!(out.text.contains("second &amp; link"), "got {}", out.text);
     }
 
     #[test]
