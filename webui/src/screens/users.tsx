@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { UsersPage } from '../api'
 import { Badge } from '../components/Badge'
 import { DataTable, type Column } from '../components/DataTable'
@@ -37,6 +38,15 @@ const columns: Column<UsersPage['users'][number]>[] = [
 ]
 
 export function Users({ data }: { data: UsersPage }) {
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const users = needle
+    ? data.users.filter((user) =>
+      user.label.toLowerCase().includes(needle)
+      || String(user.tg_id).includes(needle)
+      || user.role.includes(needle)
+      || user.db_role.includes(needle))
+    : data.users
   return <section className="panel">
     <div className="panel-heading">
       <h2>Bot users</h2>
@@ -49,7 +59,12 @@ export function Users({ data }: { data: UsersPage }) {
         <p><b>today (UTC)</b> counts bot imports and queue actions against the configured daily quotas; admins are exempt.</p>
       </InfoTip>
     </div>
-    <DataTable label="Bot users" rows={data.users} columns={columns} rowKey={(user) => user.tg_id}
-      empty={<p className="hint">Nobody has messaged the bot yet.</p>} />
+    <form className="filters" role="search" onSubmit={(event) => event.preventDefault()}>
+      <input type="search" aria-label="Search users" placeholder="name, @handle or id" value={query}
+        onChange={(event) => setQuery(event.target.value)} />
+      <span className="hint">{needle ? users.length + ' of ' + data.users.length : data.users.length} {data.users.length === 1 ? 'user' : 'users'}</span>
+    </form>
+    <DataTable label="Bot users" rows={users} columns={columns} rowKey={(user) => user.tg_id}
+      empty={<p className="hint">{needle ? 'No users match this search.' : 'Nobody has messaged the bot yet.'}</p>} />
   </section>
 }

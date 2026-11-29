@@ -163,6 +163,29 @@ test('post detail credits the artist and links the source', async ({ page }) => 
     .toHaveAttribute('href', 'https://t.me/source_channel/77')
 })
 
+test('users can be searched by name, handle or id', async ({ page }) => {
+  const user = (tg_id: number, label: string) => ({
+    tg_id, label, role: 'guest', db_role: 'guest', archived: 0, pushed: 0, sent: 0,
+    config_admin: false, last_seen: '', last_seen_at: null, import_used: 0, queue_used: 0,
+    import_limit: 10, queue_limit: 5, quota_exempt: false,
+  })
+  await page.route('**/api/v1/users', (route) => route.fulfill({
+    json: { users: [user(4242, '@night_artist'), user(7, 'Quiet Reader'), user(99, '@someone_else')] },
+  }))
+  await signIn(page, '/users')
+  const rows = page.locator('tbody tr')
+  await expect(rows).toHaveCount(3)
+  const search = page.getByLabel('Search users')
+  await search.fill('artist')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('@night_artist')
+  await search.fill('4242')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('@night_artist')
+  await search.fill('zzz')
+  await expect(page.getByText('No users match this search.')).toBeVisible()
+})
+
 test('the channel editor previews template edits and copies the caption', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await signIn(page, '/channels/1/edit')
