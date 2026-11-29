@@ -164,7 +164,10 @@ export interface PreviewPage {
   held: (Pick<PreviewItem, 'queue_id' | 'post_id' | 'caption' | 'media' | 'messages'> & { allowed: boolean; reason: string }) | null
   stopped: boolean; enable_item: { queue_id: number; post_id: number } | null; items: PreviewItem[]
 }
-export interface JobsPage { jobs: Job[]; parallel: number; waiting: number; next_cursor: number | null }
+export interface JobsPage {
+  jobs: Job[]; parallel: number; waiting: number; next_cursor: number | null
+  kinds?: { kind: string; label: string }[]; states?: string[]
+}
 export interface ImportPage extends JobsPage { cookies: string }
 export interface WatchesPage {
   watches: { id: number; name: string; url: string; initial_batch: number; enabled: boolean; last_run_at: string | null; next_run_at: string | null; job: Job | null }[]

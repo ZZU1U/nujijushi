@@ -25,6 +25,10 @@ pub struct JobPageQuery {
     pub before: Option<i64>,
     #[serde(default)]
     pub limit: Option<i64>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

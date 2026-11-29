@@ -105,6 +105,7 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/storage/drain", post(storage_drain))
         .route("/storage/cleanup", get(cleanup_preview).post(cleanup_apply))
         .route("/jobs", get(jobs_page))
+        .route("/jobs/new", get(jobs_new))
         .route("/jobs/retry", post(jobs_retry))
         .route("/import", get(import_page).post(import_submit))
         .route("/users", get(users_page).post(users_action))
@@ -2530,9 +2531,13 @@ async fn jobs_page(
     let now = chrono::Utc::now();
     let limit = job_page_limit(query.limit, 50);
     let before = query.before.filter(|id| *id > 0);
+    let kind = query.kind.filter(|value| !value.trim().is_empty());
+    let state = query.state.filter(|value| !value.trim().is_empty());
     let jobs = app
         .db
-        .call(move |conn| job_db::list_before(conn, limit, before))
+        .call(move |conn| {
+            job_db::list_before_filtered(conn, kind.as_deref(), state.as_deref(), limit, before)
+        })
         .await?;
     let next_cursor = next_job_cursor(&jobs, limit);
     let waiting = app
@@ -2547,7 +2552,52 @@ async fn jobs_page(
         parallel: app.cfg.max_concurrent_imports,
         waiting,
         next_cursor,
+        kinds: job_kinds(),
+        states: vec!["pending", "running", "failed", "done"],
     }))
+}
+
+#[derive(serde::Deserialize)]
+struct JobProbeQuery {
+    after: Option<i64>,
+    kind: Option<String>,
+    state: Option<String>,
+}
+
+async fn jobs_new(
+    State(ws): State<Arc<WebState>>,
+    Query(query): Query<JobProbeQuery>,
+) -> WebResult<Json<serde_json::Value>> {
+    let after = query.after.unwrap_or(0).max(0);
+    let kind = query.kind.filter(|value| !value.trim().is_empty());
+    let state = query.state.filter(|value| !value.trim().is_empty());
+    let count = ws
+        .app
+        .db
+        .call(move |conn| job_db::count_after(conn, after, kind.as_deref(), state.as_deref()))
+        .await?;
+    Ok(Json(serde_json::json!({ "count": count })))
+}
+
+fn job_kinds() -> Vec<JobKindView> {
+    [
+        crate::jobs::KIND_IMPORT,
+        crate::jobs::KIND_WATCH_CHECK,
+        crate::jobs::KIND_MERGE_MEDIA,
+        crate::jobs::KIND_COMPRESS_MEDIA,
+        crate::jobs::KIND_TAG_SUGGESTIONS,
+        crate::jobs::KIND_PUBLISH_CHANNEL,
+        crate::jobs::KIND_PUBLISH_ITEM,
+        crate::jobs::KIND_FLUSH_CHANNEL,
+        crate::jobs::KIND_STORAGE_DRAIN,
+        crate::jobs::KIND_STORAGE_CLEANUP,
+    ]
+    .into_iter()
+    .map(|kind| JobKindView {
+        kind,
+        label: kind_label(kind),
+    })
+    .collect()
 }
 
 fn job_page_limit(requested: Option<i64>, default: i64) -> i64 {

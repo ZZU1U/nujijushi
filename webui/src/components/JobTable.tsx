@@ -95,6 +95,14 @@ export function JobTable({ jobs, layout, empty }: {
 }
 
 
+function jobPageUrl(path: string, limit: number, before: number) {
+  const [head, search] = path.split('?')
+  const params = new URLSearchParams(search)
+  params.set('limit', String(limit))
+  params.set('before', String(before))
+  return head + '?' + params.toString()
+}
+
 /** Job-list paging shared by the Jobs and Import screens. */
 export function useJobPages<T extends JobsPage>(data: T, path: string, limit: number) {
   const page = useActions()
@@ -116,7 +124,7 @@ export function useJobPages<T extends JobsPage>(data: T, path: string, limit: nu
     setBusy(true)
     setFailed(false)
     try {
-      const next = await api<T>(`${path}?limit=${limit}&before=${cursor}`)
+      const next = await api<T>(jobPageUrl(path, limit, cursor))
       const seen = new Set([...data.jobs, ...extra].map((job) => job.id))
       const fresh = next.jobs.filter((job) => !seen.has(job.id))
       setExtra((current) => [...current, ...fresh])

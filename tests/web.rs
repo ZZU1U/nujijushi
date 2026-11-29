@@ -5585,3 +5585,41 @@ async fn settings_page_reports_system_status() {
     assert!(page["system"]["scheduler"]["stale"].as_bool().unwrap());
     assert!(!page["system"]["home"].as_str().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn jobs_page_filters_by_kind_and_state_and_counts_newer_jobs() {
+    let h = harness();
+    let (import, watch) = h
+        .state
+        .db
+        .with(|conn| {
+            let import = job_db::create(conn, nujijushi::jobs::KIND_IMPORT, "https://x.test/a", 0)?;
+            job_db::set_state(conn, import, "done", None)?;
+            let watch = job_db::create(conn, nujijushi::jobs::KIND_WATCH_CHECK, "1", 0)?;
+            job_db::set_state(conn, watch, "failed", None)?;
+            Ok((import, watch))
+        })
+        .unwrap();
+
+    let filtered = h.page("/jobs?kind=watch_check&state=failed").await;
+    let jobs = filtered["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["id"], watch);
+    assert!(!filtered["kinds"].as_array().unwrap().is_empty());
+    assert!(
+        filtered["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|state| state == "failed")
+    );
+
+    let probe = h
+        .page(&format!("/jobs/new?after={import}&state=failed"))
+        .await;
+    assert_eq!(probe["count"], 1);
+    let probe = h
+        .page(&format!("/jobs/new?after={watch}&state=failed"))
+        .await;
+    assert_eq!(probe["count"], 0);
+}

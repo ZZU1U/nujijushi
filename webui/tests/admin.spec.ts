@@ -1189,6 +1189,19 @@ test('jobs and imports load older pages', async ({ page }) => {
 })
 
 
+test('jobs can be filtered by kind and state', async ({ page }) => {
+  await signIn(page, '/jobs')
+  await page.getByRole('combobox', { name: 'Job kind' }).selectOption('import')
+  await expect(page).toHaveURL(/kind=import/)
+  await expect(page.getByText(/\d+ shown/)).toBeVisible()
+  await page.getByRole('combobox', { name: 'Job state' }).selectOption('done')
+  await expect(page).toHaveURL(/state=done/)
+  const kinds = page.getByRole('table', { name: 'Job history' }).locator('tbody tr td:nth-child(2)')
+  await expect(kinds.first()).toContainText('import')
+  expect((await kinds.allTextContents()).every((kind) => kind === 'import')).toBeTruthy()
+  await expect(page.getByRole('table', { name: 'Job history' })).toBeVisible()
+})
+
 test('the admin follows the browser colour scheme', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' })
   await signIn(page, '/')

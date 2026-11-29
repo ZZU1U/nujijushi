@@ -131,7 +131,11 @@ function Screen({ path, grids }: { path: string; grids: Map<string, GridSnapshot
   if (/^\/channels\/\d+\/edit$/.test(route)) return <Resource<ChannelEditPage> path={endpoint}>{(data) => <ChannelEdit data={data} />}</Resource>
   if (/^\/channels\/\d+\/queue$/.test(route)) return <Resource<QueuePage> path={endpoint}>{(data) => <LiveQueue data={data} />}</Resource>
   if (/^\/channels\/\d+\/preview$/.test(route)) return <Resource<PreviewPage> path={endpoint}>{(data) => <Preview data={data} />}</Resource>
-  if (route === '/jobs') return <Resource<JobsPage> path="/jobs?limit=25" initialJobs={(data) => data.jobs}>{(data) => <Jobs data={data} />}</Resource>
+  if (route === '/jobs') {
+    const params = new URLSearchParams(url.search)
+    params.set('limit', '25')
+    return <Resource<JobsPage> path={'/jobs?' + params.toString()} initialJobs={(data) => data.jobs}>{(data) => <Jobs data={data} />}</Resource>
+  }
   if (route === '/import') return <Resource<ImportPage> path="/import?limit=10" initialJobs={(data) => data.jobs}>{(data) => <Import data={data} />}</Resource>
   if (route === '/watches') return <Resource<WatchesPage> path={endpoint} initialJobs={(data) => data.watches.map((watch) => watch.job)}>{(data, reload) => <Watches data={data} reload={reload} />}</Resource>
   if (route === '/duplicates') return <Resource<DuplicatesPage> path={endpoint}>{(data) => <Duplicates data={data} />}</Resource>

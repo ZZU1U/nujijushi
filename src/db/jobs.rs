@@ -1,7 +1,7 @@
 //! Import job bookkeeping (progress shown in CLI and web UI).
 
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 
 use crate::error::Result;
 
@@ -148,29 +148,7 @@ pub fn list(conn: &Connection, limit: i64) -> Result<Vec<Job>> {
 /// Newest jobs with an exclusive id cursor. New arrivals at the top therefore
 /// cannot duplicate or skip an older page while the user scrolls.
 pub fn list_before(conn: &Connection, limit: i64, before: Option<i64>) -> Result<Vec<Job>> {
-    let limit = limit.clamp(1, 100);
-    let mut out = Vec::new();
-    match before {
-        Some(before) => {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM jobs WHERE id < ?1 ORDER BY id DESC LIMIT ?2"
-            ))?;
-            let rows = stmt.query_map(params![before, limit], from_row)?;
-            for row in rows {
-                out.push(row?);
-            }
-        }
-        None => {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM jobs ORDER BY id DESC LIMIT ?1"
-            ))?;
-            let rows = stmt.query_map([limit], from_row)?;
-            for row in rows {
-                out.push(row?);
-            }
-        }
-    }
-    Ok(out)
+    list_before_filtered(conn, None, None, limit, before)
 }
 
 /// Newest jobs of one kind with an exclusive id cursor.
@@ -180,29 +158,68 @@ pub fn list_before_kind(
     limit: i64,
     before: Option<i64>,
 ) -> Result<Vec<Job>> {
+    list_before_filtered(conn, Some(kind), None, limit, before)
+}
+
+/// Newest jobs matching optional kind/state filters, with an exclusive cursor.
+pub fn list_before_filtered(
+    conn: &Connection,
+    kind: Option<&str>,
+    state: Option<&str>,
+    limit: i64,
+    before: Option<i64>,
+) -> Result<Vec<Job>> {
     let limit = limit.clamp(1, 100);
+    let (mut clauses, mut values) = job_filter(kind, state);
+    if let Some(before) = before {
+        clauses.push("id < ?".into());
+        values.push(Value::Integer(before));
+    }
+    let where_clause = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    let sql = format!(
+        "SELECT {COLUMNS} FROM jobs{where_clause} ORDER BY id DESC LIMIT ?{}",
+        values.len() + 1
+    );
+    values.push(Value::Integer(limit));
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(values), from_row)?;
     let mut out = Vec::new();
-    match before {
-        Some(before) => {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM jobs WHERE kind = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3"
-            ))?;
-            let rows = stmt.query_map(params![kind, before, limit], from_row)?;
-            for row in rows {
-                out.push(row?);
-            }
-        }
-        None => {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM jobs WHERE kind = ?1 ORDER BY id DESC LIMIT ?2"
-            ))?;
-            let rows = stmt.query_map(params![kind, limit], from_row)?;
-            for row in rows {
-                out.push(row?);
-            }
-        }
+    for row in rows {
+        out.push(row?);
     }
     Ok(out)
+}
+
+/// Count jobs newer than `after` that match the optional filters.
+pub fn count_after(
+    conn: &Connection,
+    after: i64,
+    kind: Option<&str>,
+    state: Option<&str>,
+) -> Result<i64> {
+    let (mut clauses, mut values) = job_filter(kind, state);
+    clauses.push("id > ?".into());
+    values.push(Value::Integer(after));
+    let sql = format!("SELECT COUNT(*) FROM jobs WHERE {}", clauses.join(" AND "));
+    Ok(conn.query_row(&sql, params_from_iter(values), |row| row.get(0))?)
+}
+
+fn job_filter(kind: Option<&str>, state: Option<&str>) -> (Vec<String>, Vec<Value>) {
+    let mut clauses = Vec::new();
+    let mut values = Vec::new();
+    if let Some(kind) = kind.filter(|value| !value.trim().is_empty()) {
+        clauses.push("kind = ?".to_string());
+        values.push(Value::Text(kind.to_string()));
+    }
+    if let Some(state) = state.filter(|value| !value.trim().is_empty()) {
+        clauses.push("state = ?".to_string());
+        values.push(Value::Text(state.to_string()));
+    }
+    (clauses, values)
 }
 
 /// Id of a `pending`/`running` job with this kind and payload, if one exists.

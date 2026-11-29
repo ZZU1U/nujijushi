@@ -184,6 +184,14 @@ pub(super) struct JobsPage {
     pub waiting: i64,
     /// Id to pass as `?before=` for the next older page.
     pub next_cursor: Option<i64>,
+    pub kinds: Vec<JobKindView>,
+    pub states: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct JobKindView {
+    pub kind: &'static str,
+    pub label: &'static str,
 }
 
 #[derive(Serialize)]
