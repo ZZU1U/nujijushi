@@ -5710,3 +5710,35 @@ async fn an_import_and_queue_job_queues_the_new_post() {
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].priority, 9);
 }
+
+#[tokio::test]
+async fn retrying_an_import_and_queue_job_keeps_its_channel() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    let failed = nujijushi::jobs::create_import_queue_job(
+        &h.state,
+        "https://x.test/queued",
+        channel.id,
+        11,
+        false,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    h.state
+        .db
+        .with(|conn| job_db::set_state(conn, failed, "failed", Some("boom")))
+        .unwrap();
+    let response = h
+        .send(h.post("/jobs/retry", &format!("csrf={}&id={failed}", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let jobs = h.jobs().await;
+    let retried = jobs.iter().find(|job| job.id != failed).unwrap();
+    assert_eq!(retried.kind, nujijushi::jobs::KIND_IMPORT_QUEUE);
+    let payload: nujijushi::jobs::ImportQueuePayload =
+        serde_json::from_str(retried.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(payload.channel_id, channel.id);
+    assert_eq!(payload.priority, 11);
+    assert_eq!(payload.target, "https://x.test/queued");
+}

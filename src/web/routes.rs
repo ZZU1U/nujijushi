@@ -2507,7 +2507,10 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
         message: job.message.clone(),
         post_id: job.post_id,
         active: job.is_active(),
-        retryable: job.kind == crate::jobs::KIND_IMPORT && job.state == "failed",
+        retryable: matches!(
+            job.kind.as_str(),
+            crate::jobs::KIND_IMPORT | crate::jobs::KIND_IMPORT_QUEUE
+        ) && job.state == "failed",
         age_secs: age.num_seconds().max(0),
         age: crate::tg::publish::format_duration(age),
         created: job
@@ -2651,7 +2654,10 @@ async fn jobs_retry(
         .call(move |conn| job_db::get(conn, id))
         .await?
         .ok_or_else(|| Error::NotFound(format!("job {id}")))?;
-    if job.kind != crate::jobs::KIND_IMPORT {
+    if !matches!(
+        job.kind.as_str(),
+        crate::jobs::KIND_IMPORT | crate::jobs::KIND_IMPORT_QUEUE
+    ) {
         return Ok(action_result(
             back,
             "only imports can be retried - publishing has its own button",
@@ -2662,11 +2668,25 @@ async fn jobs_retry(
     if job.state != "failed" {
         return Ok(action_result(back, "only failed jobs can be retried"));
     }
-    let target = job.payload.clone().unwrap_or_default();
-    if target.trim().is_empty() {
-        return Ok(action_result(back, "that job has no target to retry"));
-    }
-    let job = crate::jobs::create_import_job_unique(app, &target).await?;
+    let job = if job.kind == crate::jobs::KIND_IMPORT_QUEUE {
+        let payload: crate::jobs::ImportQueuePayload =
+            serde_json::from_str(job.payload.as_deref().unwrap_or_default())
+                .map_err(|err| Error::invalid(format!("that job has no retry target: {err}")))?;
+        crate::jobs::create_import_queue_job(
+            app,
+            &payload.target,
+            payload.channel_id,
+            payload.priority,
+            false,
+        )
+        .await?
+    } else {
+        let target = job.payload.clone().unwrap_or_default();
+        if target.trim().is_empty() {
+            return Ok(action_result(back, "that job has no target to retry"));
+        }
+        crate::jobs::create_import_job_unique(app, &target).await?
+    };
     let note = match job {
         Some(new_id) => format!("job #{id} re-queued as #{new_id}"),
         None => format!("job #{id} is already queued or running"),
