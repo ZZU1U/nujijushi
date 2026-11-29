@@ -16,7 +16,7 @@ use crate::source::gallerydl::run_with_timeout;
 use crate::source::{NormalizedPost, PostAuthor, PostFile, Source, normalize};
 use crate::state::AppState;
 use crate::tg::Transport;
-use crate::tg::botapi::{BotFile, BotMessage, CopiedMessage};
+use crate::tg::botapi::{BotFile, BotMessage, CopiedMessage, ForwardOrigin};
 
 /// Bot API download limit per file.
 pub const MAX_DOWNLOAD_BYTES: u64 = 20 * 1024 * 1024;
@@ -408,14 +408,13 @@ pub async fn from_forwarded(
     if staged.is_empty() {
         return Ok(Vec::new());
     }
-    let source_id = match (
-        message.forward_from_chat_id,
-        message.forward_from_message_id,
-    ) {
-        (Some(chat_id), Some(message_id)) => format!("{chat_id}/{message_id}"),
+    let origin = message.forward_origin.as_ref();
+    let source_id = match origin {
+        Some(ForwardOrigin::Channel { id, message_id, .. }) => format!("{id}/{message_id}"),
         _ => format!("forward/{}/{}", message.chat_id, message.message_id),
     };
     let mut post = NormalizedPost::new("telegram_forward", source_id);
+    post.url = origin.and_then(ForwardOrigin::message_url);
     post.description = message
         .caption
         .as_deref()
@@ -423,19 +422,59 @@ pub async fn from_forwarded(
     post.tags = message.caption.as_deref().map(hashtags).unwrap_or_default();
     post.rating = rating_for(&post.tags, message.caption.as_deref());
     post.files = staged;
-    post.author = message
-        .forward_from_chat_title
-        .clone()
-        .map(|title| PostAuthor {
-            source_id: message
-                .forward_from_chat_id
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| title.clone()),
-            name: Some(title),
+    post.author = origin.map(author_for_origin);
+    post.raw_json = origin.map(|origin| {
+        serde_json::json!({
+            "forwarded_from": {
+                "origin": origin.label(),
+                "profile_url": origin.profile_url(),
+                "message_url": origin.message_url(),
+            }
+        })
+        .to_string()
+    });
+    Ok(vec![post])
+}
+
+fn author_for_origin(origin: &ForwardOrigin) -> PostAuthor {
+    match origin {
+        ForwardOrigin::User { id, name, username } => PostAuthor {
+            source_id: id.to_string(),
+            name: Some(name.clone()),
+            handle: username.as_ref().map(|name| format!("@{name}")),
+            url: username.as_ref().map(|name| format!("https://t.me/{name}")),
+        },
+        ForwardOrigin::HiddenUser { name } => PostAuthor {
+            source_id: format!("hidden:{name}"),
+            name: Some(name.clone()),
             handle: None,
             url: None,
-        });
-    Ok(vec![post])
+        },
+        ForwardOrigin::Chat {
+            id,
+            title,
+            username,
+        }
+        | ForwardOrigin::Channel {
+            id,
+            title,
+            username,
+            ..
+        } => {
+            let handle = username.as_ref().map(|name| format!("@{name}"));
+            PostAuthor {
+                source_id: id.to_string(),
+                name: Some(
+                    title
+                        .clone()
+                        .or_else(|| handle.clone())
+                        .unwrap_or_else(|| id.to_string()),
+                ),
+                handle,
+                url: username.as_ref().map(|name| format!("https://t.me/{name}")),
+            }
+        }
+    }
 }
 
 /// A `Source` adapter so `nujijushi import <t.me link>` reuses the same routing.

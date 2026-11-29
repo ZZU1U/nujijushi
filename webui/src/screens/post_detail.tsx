@@ -27,6 +27,7 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
         <PageLink href="/posts" className="hint" data-return-to-posts="">← Posts</PageLink>
         <h1>{post.title || 'Post #' + post.id}</h1>
         <div className="hint">#{post.id} · {post.source} / {post.source_id}</div>
+        <SourceLine post={post} />
         <DeliverySummary queues={data.queues} />
       </div>
       <div className="post-heading-actions">
@@ -97,6 +98,20 @@ function DeliverySummary({ queues }: { queues: PostDelivery[] }) {
           target="_blank" rel="noopener noreferrer" title={queue.url}>{label}</a>
         : <span key={queue.channel_id} className={'badge ' + deliveryTone(queue.state)}>{label}</span>
     })}
+  </div>
+}
+
+function SourceLine({ post }: { post: PostDetailPage['post'] }) {
+  const link = (url: string, label: string) => <a href={url} target="_blank" rel="noopener noreferrer">{label}</a>
+  const artist = post.artist_url ? link(post.artist_url, post.artist ?? post.artist_url) : post.artist
+  if (!post.artist && !post.url) return null
+  return <div className="hint post-source">
+    {post.artist && <>
+      {post.source === 'telegram_forward' ? 'forwarded from ' : 'artist: '}
+      {artist}
+    </>}
+    {post.artist && post.url && ' · '}
+    {post.url && link(post.url, post.source === 'telegram_forward' ? 'original post' : 'source')}
   </div>
 }
 

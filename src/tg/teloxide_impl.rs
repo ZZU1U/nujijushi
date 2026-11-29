@@ -14,8 +14,8 @@ use teloxide::types::{
 use teloxide::{Bot, RequestError};
 
 use super::botapi::{
-    BotFile, BotMessage, BotUpdate, BotUser, ChatInfo, CopiedMessage, FileKind, MemberChange,
-    UpdateKind as BotUpdateKind, WebhookInfo,
+    BotFile, BotMessage, BotUpdate, BotUser, ChatInfo, CopiedMessage, FileKind, ForwardOrigin,
+    MemberChange, UpdateKind as BotUpdateKind, WebhookInfo,
 };
 use super::transport::{
     AdminStatus, BotCommands, MediaKind, OutgoingMedia, SendOptions, SentBatch, TgError, TgResult,
@@ -194,14 +194,35 @@ fn extract_files(message: &tt::Message) -> Vec<BotFile> {
     files
 }
 
-fn map_message(message: &tt::Message) -> BotMessage {
-    let (forward_chat, forward_message) = match message.forward_origin() {
-        Some(tt::MessageOrigin::Channel {
+fn map_forward_origin(origin: &tt::MessageOrigin) -> ForwardOrigin {
+    match origin {
+        tt::MessageOrigin::User { sender_user, .. } => ForwardOrigin::User {
+            id: sender_user.id.0 as i64,
+            name: sender_user.full_name(),
+            username: sender_user.username.clone(),
+        },
+        tt::MessageOrigin::HiddenUser {
+            sender_user_name, ..
+        } => ForwardOrigin::HiddenUser {
+            name: sender_user_name.clone(),
+        },
+        tt::MessageOrigin::Chat { sender_chat, .. } => ForwardOrigin::Chat {
+            id: sender_chat.id.0,
+            title: sender_chat.title().map(str::to_string),
+            username: sender_chat.username().map(str::to_string),
+        },
+        tt::MessageOrigin::Channel {
             chat, message_id, ..
-        }) => (Some(chat), Some(message_id.0)),
-        Some(tt::MessageOrigin::Chat { sender_chat, .. }) => (Some(sender_chat), None),
-        _ => (None, None),
-    };
+        } => ForwardOrigin::Channel {
+            id: chat.id.0,
+            title: chat.title().map(str::to_string),
+            username: chat.username().map(str::to_string),
+            message_id: message_id.0,
+        },
+    }
+}
+
+fn map_message(message: &tt::Message) -> BotMessage {
     BotMessage {
         chat_id: message.chat.id.0,
         chat_is_private: message.chat.is_private(),
@@ -211,11 +232,7 @@ fn map_message(message: &tt::Message) -> BotMessage {
         caption: message.caption().map(str::to_string),
         files: extract_files(message),
         media_group_id: message.media_group_id().map(|group| group.0.clone()),
-        forward_from_chat_id: forward_chat.map(|chat| chat.id.0),
-        forward_from_chat_title: forward_chat.and_then(|chat| chat.title().map(str::to_string)),
-        forward_from_chat_username: forward_chat
-            .and_then(|chat| chat.username().map(str::to_string)),
-        forward_from_message_id: forward_message,
+        forward_origin: message.forward_origin().map(map_forward_origin),
     }
 }
 

@@ -138,6 +138,31 @@ async function browserPost(name: string, heights: number[]) {
   }
 }
 
+async function browserPostWithSource(name: string, meta: Record<string, unknown>) {
+  const artwork = await gallery(name, [19])
+  await writeFile(join(artwork, 'post.json'), JSON.stringify({ id: name, title: name, ...meta }))
+  cli('import', artwork)
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    return Number(db.prepare('SELECT id FROM posts WHERE title = ?').get(name)?.id)
+  } finally {
+    db.close()
+  }
+}
+
+test('post detail credits the artist and links the source', async ({ page }) => {
+  const id = await browserPostWithSource('Source line', {
+    artist: 'Some Artist',
+    handle: '@some_artist',
+    source_url: 'https://t.me/source_channel/77',
+  })
+  await signIn(page, '/posts/' + id)
+  const line = page.locator('.post-source')
+  await expect(line).toContainText('artist: Some Artist')
+  await expect(line.getByRole('link', { name: 'source' }))
+    .toHaveAttribute('href', 'https://t.me/source_channel/77')
+})
+
 test('a channel can be removed from its confirmation page', async ({ page }) => {
   cli('channel', 'add', 'delete-me', '@delete_me_channel', '--no-verify')
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))

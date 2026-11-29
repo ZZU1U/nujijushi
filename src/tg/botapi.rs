@@ -75,6 +75,99 @@ fn ext_from_mime(mime: &str) -> Option<&'static str> {
     })
 }
 
+/// Where a forwarded message originally came from. Telegram hides the identity
+/// behind `HiddenUser` when the sender opted out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForwardOrigin {
+    User {
+        id: i64,
+        name: String,
+        username: Option<String>,
+    },
+    HiddenUser {
+        name: String,
+    },
+    Chat {
+        id: i64,
+        title: Option<String>,
+        username: Option<String>,
+    },
+    Channel {
+        id: i64,
+        title: Option<String>,
+        username: Option<String>,
+        message_id: i32,
+    },
+}
+
+impl ForwardOrigin {
+    pub fn label(&self) -> String {
+        match self {
+            Self::User { name, username, .. } => username
+                .as_ref()
+                .map(|name| format!("@{name}"))
+                .unwrap_or_else(|| name.clone()),
+            Self::HiddenUser { name } => name.clone(),
+            Self::Chat {
+                id,
+                title,
+                username,
+            }
+            | Self::Channel {
+                id,
+                title,
+                username,
+                ..
+            } => title
+                .clone()
+                .or_else(|| username.as_ref().map(|name| format!("@{name}")))
+                .unwrap_or_else(|| id.to_string()),
+        }
+    }
+
+    /// A link to the sender's profile, when it has a public one.
+    pub fn profile_url(&self) -> Option<String> {
+        match self {
+            Self::User { username, .. } | Self::Chat { username, .. } => {
+                username.as_ref().map(|name| format!("https://t.me/{name}"))
+            }
+            Self::Channel { username, .. } => {
+                username.as_ref().map(|name| format!("https://t.me/{name}"))
+            }
+            Self::HiddenUser { .. } => None,
+        }
+    }
+
+    /// A link to the original message, when Telegram exposes one.
+    pub fn message_url(&self) -> Option<String> {
+        match self {
+            Self::Channel {
+                id,
+                username,
+                message_id,
+                ..
+            } => Some(match username {
+                Some(name) => format!("https://t.me/{name}/{message_id}"),
+                None => format!("https://t.me/c/{}/{message_id}", internal_id(*id)),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The channel post this forward points at, for duplicate-submission checks.
+    pub fn channel_message(&self) -> Option<(i64, i32)> {
+        match self {
+            Self::Channel { id, message_id, .. } => Some((*id, *message_id)),
+            _ => None,
+        }
+    }
+}
+
+fn internal_id(chat_id: i64) -> String {
+    let id = chat_id.to_string();
+    id.strip_prefix("-100").unwrap_or(&id).to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotMessage {
     pub chat_id: i64,
@@ -85,11 +178,8 @@ pub struct BotMessage {
     pub caption: Option<String>,
     pub files: Vec<BotFile>,
     pub media_group_id: Option<String>,
-    /// Original channel when this message is a forward.
-    pub forward_from_chat_id: Option<i64>,
-    pub forward_from_chat_title: Option<String>,
-    pub forward_from_chat_username: Option<String>,
-    pub forward_from_message_id: Option<i32>,
+    /// Original sender when this message is a forward.
+    pub forward_origin: Option<ForwardOrigin>,
 }
 
 impl BotMessage {
@@ -245,10 +335,7 @@ mod tests {
             caption: Some("caption".into()),
             files: vec![],
             media_group_id: None,
-            forward_from_chat_id: None,
-            forward_from_chat_title: None,
-            forward_from_chat_username: None,
-            forward_from_message_id: None,
+            forward_origin: None,
         };
         assert_eq!(message.body(), Some("hello"));
     }

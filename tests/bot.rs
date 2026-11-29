@@ -11,8 +11,8 @@ use nujijushi::source::{NormalizedPost, PostAuthor};
 use nujijushi::state::AppState;
 use nujijushi::tg::mock::MockTransport;
 use nujijushi::tg::{
-    BotFile, BotMessage, ChatInfo, CopiedMessage, FileKind, MemberChange, TgError, Transport,
-    UpdateKind,
+    BotFile, BotMessage, ChatInfo, CopiedMessage, FileKind, ForwardOrigin, MemberChange, TgError,
+    Transport, UpdateKind,
 };
 
 const ADMIN: i64 = 1;
@@ -71,10 +71,7 @@ fn private_message(from: i64, id: i32, body: &str) -> BotMessage {
         caption: None,
         files: Vec::new(),
         media_group_id: None,
-        forward_from_chat_id: None,
-        forward_from_chat_title: None,
-        forward_from_chat_username: None,
-        forward_from_message_id: None,
+        forward_origin: None,
     }
 }
 
@@ -398,8 +395,12 @@ async fn guest_links_and_forwards_find_deliveries_across_channels() {
     );
     let private_url = format!("https://t.me/c/456/{}", sent[1]);
     let mut forward = private_message(GUEST, 994, "");
-    forward.forward_from_chat_id = Some(-100456);
-    forward.forward_from_message_id = Some(sent[1]);
+    forward.forward_origin = Some(ForwardOrigin::Channel {
+        id: -100456,
+        title: None,
+        username: None,
+        message_id: sent[1],
+    });
     forward.files = vec![photo("not-downloaded")];
     h.send(forward).await;
     assert!(h.last_text().contains(&private_url));
@@ -862,8 +863,12 @@ async fn forwarded_posts_are_imported_inline() {
         message.text = None;
         message.caption = Some("from a channel #landscape".into());
         message.files = vec![photo("fw1"), photo("fw2")];
-        message.forward_from_chat_id = Some(-100555);
-        message.forward_from_chat_title = Some("Source Channel".into());
+        message.forward_origin = Some(ForwardOrigin::Channel {
+            id: -100555,
+            title: Some("Source Channel".into()),
+            username: Some("source_channel".into()),
+            message_id: 77,
+        });
 
         harness.send(message).await;
         assert!(
@@ -896,12 +901,77 @@ async fn forwarded_posts_are_imported_inline() {
             full.author.as_ref().and_then(|a| a.name.clone()).as_deref(),
             Some("Source Channel")
         );
+        assert_eq!(
+            full.author
+                .as_ref()
+                .and_then(|a| a.handle.clone())
+                .as_deref(),
+            Some("@source_channel")
+        );
+        assert_eq!(
+            full.url.as_deref(),
+            Some("https://t.me/source_channel/77"),
+            "the original post link is kept"
+        );
         assert!(full.tags.contains(&"landscape".to_string()));
         assert!(
             forwarding_staging_dirs(&harness).is_empty(),
             "forwarded media must not stay in staging"
         );
     }
+}
+
+#[tokio::test]
+async fn forwards_from_people_keep_the_sender_they_expose() {
+    let harness = harness(MockTransport::new(), OPEN_CONFIG);
+
+    let mut person = private_message(GUEST, 1, "");
+    person.text = None;
+    person.caption = Some("from a friend".into());
+    person.files = vec![photo("fw-user")];
+    person.forward_origin = Some(ForwardOrigin::User {
+        id: 4242,
+        name: "Some Artist".into(),
+        username: Some("some_artist".into()),
+    });
+    harness.send(person).await;
+    assert!(harness.last_text().contains("Archived"));
+
+    let mut hidden = private_message(GUEST, 2, "");
+    hidden.text = None;
+    hidden.files = vec![photo("fw-hidden")];
+    hidden.forward_origin = Some(ForwardOrigin::HiddenUser {
+        name: "Secret Admirer".into(),
+    });
+    harness.send(hidden).await;
+    assert!(harness.last_text().contains("Archived"));
+
+    let cards = harness
+        .state
+        .db
+        .call(|conn| nujijushi::db::posts::cards(conn, &Default::default()))
+        .await
+        .unwrap();
+    let mut authors = Vec::new();
+    for card in cards {
+        let post = harness
+            .state
+            .db
+            .call(move |conn| nujijushi::db::posts::get(conn, card.id))
+            .await
+            .unwrap();
+        assert_eq!(post.source, "telegram_forward");
+        assert_eq!(post.url, None, "a user forward has no original post link");
+        authors.push(post.author);
+    }
+    authors.sort_by_key(|author| author.as_ref().map(|a| a.name.clone()));
+    let user = authors[0].as_ref().unwrap();
+    assert_eq!(user.name.as_deref(), Some("Secret Admirer"));
+    assert_eq!(user.handle, None);
+    let public = authors[1].as_ref().unwrap();
+    assert_eq!(public.name.as_deref(), Some("Some Artist"));
+    assert_eq!(public.handle.as_deref(), Some("@some_artist"));
+    assert_eq!(public.url.as_deref(), Some("https://t.me/some_artist"));
 }
 
 #[tokio::test]
@@ -913,8 +983,12 @@ async fn a_failed_forward_download_leaves_no_staging_directory() {
     let mut message = private_message(GUEST, 1, "");
     message.text = None;
     message.files = vec![photo("fw1"), photo("fw2")];
-    message.forward_from_chat_id = Some(-100555);
-    message.forward_from_chat_title = Some("Source Channel".into());
+    message.forward_origin = Some(ForwardOrigin::Channel {
+        id: -100555,
+        title: Some("Source Channel".into()),
+        username: Some("source_channel".into()),
+        message_id: 77,
+    });
 
     let result = nujijushi::source::telegram::from_forwarded(
         &harness.state,

@@ -10,7 +10,7 @@ pub mod transport;
 
 pub use botapi::{
     BotFile, BotMessage, BotUpdate, BotUser, ChatInfo, CopiedMessage, DownloadedFile, FileKind,
-    MemberChange, UpdateKind, WebhookInfo,
+    ForwardOrigin, MemberChange, UpdateKind, WebhookInfo,
 };
 pub use transport::{
     AdminStatus, ChatTarget, MediaKind, OutgoingMedia, SendOptions, SentBatch, TgError, Transport,

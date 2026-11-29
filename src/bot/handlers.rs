@@ -42,8 +42,8 @@ impl<'a> Bot<'a> {
             return self.reply(&message, &not_allowed(&from)).await;
         }
 
-        // a forwarded channel post: the media is already in this update
-        if message.forward_from_chat_id.is_some() && !message.files.is_empty() {
+        // a forwarded post or user message: the media is already in this update
+        if message.forward_origin.is_some() && !message.files.is_empty() {
             return self.import_forwarded(&message, &from, role).await;
         }
 
@@ -385,12 +385,21 @@ impl<'a> Bot<'a> {
         if !self.allow(message, role, Perm::Import).await? {
             return Ok(());
         }
-        if let (Some(chat), Some(id)) = (
-            message.forward_from_chat_id,
-            message.forward_from_message_id,
-        ) {
+        if let Some((chat, id)) = message
+            .forward_origin
+            .as_ref()
+            .and_then(|origin| origin.channel_message())
+        {
             let mut targets = vec![chat.to_string()];
-            if let Some(username) = &message.forward_from_chat_username {
+            if let Some(username) =
+                message
+                    .forward_origin
+                    .as_ref()
+                    .and_then(|origin| match origin {
+                        crate::tg::ForwardOrigin::Channel { username, .. } => username.as_deref(),
+                        _ => None,
+                    })
+            {
                 targets.push(format!("@{username}"));
             }
             if let Some(matched) =
