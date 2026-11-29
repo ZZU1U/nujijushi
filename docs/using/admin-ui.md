@@ -4,11 +4,11 @@
 
 Before upgrading an existing archive, stop older nujijushi workers and take a full backup with `nujijushi export --with-media --out <backup-directory>`. The new binary applies pending SQLite migrations when it opens the archive.
 
-The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). Scripted access is documented under [Admin API](admin-api.md).
+The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). On screens narrower than 640px the desktop admin shows a banner with an **Open the mobile app** link. Any table too wide for its column scrolls sideways and says so. Scripted access is documented under [Admin API](admin-api.md).
 
 ## Pages
 
-Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve/reject/NSFW/queue/delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters and a new-jobs probe · **watches** with next-check times · **users** with today's guest quotas and search · **settings** grouped into defaults, browser preferences, maintenance and system status.
+Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve, reject, mark NSFW/SFW, add to queue and delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters and a new-jobs probe · **watches** with next-check times · **users** with today's guest quotas and search · **settings** grouped into defaults, browser preferences, maintenance and system status.
 
 ## Settings
 
@@ -18,11 +18,11 @@ Archive defaults need **Save defaults**. Browser preferences apply immediately a
 
 Small circled **i** icons next to some headings open a short explanation after a 0.3-second hover. Click one to pin it open for touch or keyboard use; Escape or an outside click closes it.
 
-When you add a channel or change its Telegram destination in the UI, it verifies that the destination is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
+When you add a channel or change its Telegram channel in the UI, it verifies that the channel is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
 
 ## Posts grid
 
-On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first. Open **Tags** to browse popular tags and see the active filter. Use **Settings → Default queue channel** to preselect a destination for web queue actions.
+On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first. Open **Tags** to browse popular tags and see the active filter. Use **Settings → Default queue channel** to preselect a channel for web queue actions.
 
 Click a post card to select it, or click its post number to open it. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 
@@ -30,7 +30,7 @@ The post gallery loads full-resolution images as you scroll. Click an image to o
 
 ## Importing
 
-The import box accepts one URL or server folder per line. Choose **after import → a channel** to have the new posts queued in that channel when the import finishes; **queue priority** controls their order in that channel. **Reuse an active import target** returns the existing job instead of starting the same target twice. Without a channel, imports stay archive-only. This is the same job path used by the mobile app and the bot.
+The import box accepts one URL or server folder per line. Choose a channel under **After import** to have the new posts queued in that channel when the import finishes; **Queue priority** controls their order in that channel. **Reuse an active import target** returns the existing job instead of starting the same target twice. Without a channel, imports stay archive-only. **Queue priority** is disabled until a channel is selected. This is the same job path used by the mobile app and the bot.
 
 ## Watching sources and jobs
 
@@ -42,19 +42,19 @@ Open a channel's editor and choose **Remove channel…**. The confirmation lists
 
 ## Users and quotas
 
-**Users** shows the effective role and today's guest quota usage against `[access] import_quota_per_day` and `queue_quota_per_day`. Config admins and DB admins are exempt. The **today (UTC)** counters reset at UTC midnight, matching the bot's quota check. Type in the search box to filter by display name, handle, numeric Telegram id or role.
+**Users** shows the effective role and today's guest quota usage against `[access] import_quota_per_day` and `queue_quota_per_day`. Config admins and DB admins are exempt; a config-managed admin row shows **Managed in config** instead of role buttons. The **today (UTC)** counters reset at UTC midnight, matching the bot's quota check. Type in the search box to filter by display name, handle, numeric Telegram id or role.
 
 ## Channel activity
 
-The bottom of a channel's editor summarizes successful and failed sends over the last 7 and 30 days and lists the last ten attempts. Each attempt links to the post and, when Telegram returned a message id, to the delivered message (private channels use the `t.me/c/…` form). The destination recorded with the attempt is used, so the links stay correct after the channel's id or username changes.
+The bottom of a channel's editor summarizes successful and failed sends over the last 7 and 30 days and lists the last ten attempts. Each attempt links to the post and, when Telegram returned a message id, to the delivered message (private channels use the `t.me/c/…` form). The channel recorded with the attempt is used, so the links stay correct after the channel's id or username changes.
 
 ## Queue projection and previews
 
-The queue's **order** column is the scheduler's projected pick order; **est.** is the time at that pick if nobody interferes. The actual draw is fresh at send time. Queue, preview, caption and delivery times use the channel's timezone. The next-slots preview includes the first four outgoing artwork thumbnails per slot, with the NSFW reveal treatment.
+The queue's **Order** column is the scheduler's projected pick order; **Est.** is the time at that pick if nobody interferes. The actual draw is fresh at send time. Queue, preview, caption and channel-activity times use the channel's timezone; the queue's **Added** column is your local time. Times use a 24-hour clock. Long queues scroll with the page rather than inside a fixed-height box. The next-slots preview includes the first four outgoing artwork thumbnails per slot, with the NSFW reveal treatment.
 
 ## System status
 
-**Settings → System** shows the build version and revision, scheduler heartbeat, bot mode/token state, guest-reputation and queue-alert state, configured storage sinks, proxy mode, web base path and data directory, grouped into cards. It never prints tokens or proxy credentials.
+**Settings → System** shows the build version and a shortened revision (the full hash is in its title), scheduler heartbeat, bot mode/token state, guest-reputation and queue-alert state, configured storage sinks, proxy mode, web base path and data directory, grouped into cards. It never prints tokens or proxy credentials. A **Not secure** cookie badge explains how to enable `[web] secure_cookies` behind TLS.
 
 ## Editing a post
 
@@ -84,16 +84,16 @@ Use `nujijushi export --share --out <new-directory>` to copy outgoing images and
 
 **Publishing on demand** is available from the dashboard and the queue.
 
-* dashboard → **publish next** per channel — sends the next queued post,
-* a channel's queue page → **publish** per item — sends exactly that post.
+* dashboard → **Publish next** per channel — sends the next queued post,
+* a channel's queue page → **Publish now** per item — sends exactly that post.
 
-Both ask for confirmation and bypass the schedule, active hours, and daily cap. The channel's NSFW rules, media grouping, and lease protections still apply. A successful manual send advances the channel's next slot. The CLI equivalent of **publish next** is `nujijushi push --channel <alias> --force`.
+Both ask for confirmation and bypass the schedule, active hours, and daily cap. The channel's NSFW rules, media grouping, and lease protections still apply. A successful manual send advances the channel's next slot. The CLI equivalent is `nujijushi push --channel <alias> --force`.
 
 The request queues a background job. Open **jobs** to see progress or retry a failed import. Imports default to two concurrent jobs, configurable with `[import] max_concurrent`. See the [web UI flow](https://github.com/ZZU1U/nujijushi/blob/main/codebase.md#flow-3--the-web-ui) for job lifecycle and API details.
 
 ## Flush a channel queue
 
-Open a channel's **queue**, choose **Flush queue**, and confirm the Telegram destination. The queue page shows the background job and its progress. From the CLI, run `nujijushi flush --channel <alias>` and wait for the result.
+Open a channel's **queue**, choose **Flush queue**, and confirm the Telegram channel. The queue page shows the background job and its progress. From the CLI, run `nujijushi flush --channel <alias>` and wait for the result.
 
 The flush takes the items already queued when it starts and publishes them one after another. Pinned items go first, then higher priority, then oldest first. The flush bypasses the interval, active hours, daily cap, and the channel's paused or disabled schedule. Channel content policy still applies. Held previews and unconfirmed deliveries require their usual review.
 

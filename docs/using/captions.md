@@ -37,6 +37,10 @@ Generated Telegram hashtags turn punctuation such as brackets into word boundari
 Text values are HTML-escaped. `{{ source_link }}` supplies the prebuilt attribution
 link, and `tag_links(base)` renders escaped HTML links for the supplied tags.
 
+Pixiv and FANBOX deliver descriptions as HTML. nujijushi flattens block tags and
+links to readable text before templating, so `post.description` contains no markup
+and reads the same in a caption, the posts grid and the post editor.
+
 Per-channel options include `--tag-style hashtags|plain|none`, `--max-tags N`,
 `--attribution footer|link|none`, `--include-source-tag true`, `--silent true`, and
 `--protect true`. Enable the source tag to append tags such as `#twitter` or `#pixiv`.

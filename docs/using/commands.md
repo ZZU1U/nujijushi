@@ -4,7 +4,7 @@
 |---|---|
 | `nujijushi init` | create home dir, `config.toml`, database |
 | `nujijushi doctor [--offline] [--strict]` | check tooling, cookies, token, channel admin rights, disk |
-| `nujijushi import <url\|dir>… [--channel C] [--priority N]` | import, with optional queue destination and priority |
+| `nujijushi import <url\|dir>… [--channel C] [--priority N]` | import, with an optional queue channel and priority |
 | `nujijushi ls [--state/--source/--tag/--nsfw/--search] [--limit N]` | browse the archive |
 | `nujijushi show <id> [--channel C] [--raw]` | details + rendered caption; `--raw` dumps the stored source metadata, post-level and per item |
 | `nujijushi tag <id> <tag>… [--remove]` · `rate <id> <sfw\|questionable\|explicit>` · `nsfw <id> <auto\|yes\|no>` | curation |
