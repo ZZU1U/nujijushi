@@ -88,6 +88,13 @@ export interface ChannelDeletePage {
 }
 export interface SettingsPage {
   channels: ChannelChoice[]; default_channel: number | null; cleanup_job: Job | null
+  system: SystemInfo
+}
+export interface SystemInfo {
+  version: string; revision: string | null; dirty: boolean | null; scheduler: Scheduler
+  bot_enabled: boolean; bot_mode: string; bot_token: boolean
+  guest_reputation: boolean; queue_alerts: boolean; storage_sinks: string[]
+  proxy: boolean; base_path: string; secure_cookies: boolean; home: string
 }
 export interface CleanupPreview {
   confirmation: { cutoff: string; revision: string }

@@ -984,12 +984,32 @@ async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Settin
         .db
         .call(|conn| job_db::latest_kind(conn, crate::jobs::KIND_STORAGE_CLEANUP))
         .await?;
+    let now = chrono::Utc::now();
+    let scheduler = scheduler_view(&ws.app, now).await?;
+    let system = super::data::SystemView {
+        version: crate::VERSION,
+        revision: option_env!("NUJIJUSHI_REVISION"),
+        dirty: option_env!("NUJIJUSHI_DIRTY").map(|value| value == "true"),
+        scheduler,
+        bot_enabled: ws.app.cfg.bot_enabled,
+        bot_mode: ws.app.cfg.bot_mode.as_str(),
+        bot_token: ws.app.cfg.require_bot_token().is_ok(),
+        guest_reputation: ws.app.cfg.guest_reputation,
+        queue_alerts: ws.app.cfg.queue_alerts,
+        storage_sinks: crate::storage::sinks(&ws.app)
+            .iter()
+            .map(|sink| sink.name())
+            .collect(),
+        proxy: ws.app.cfg.proxy_url.is_some(),
+        base_path: ws.app.cfg.web_base_path.clone(),
+        secure_cookies: ws.app.cfg.secure_cookies,
+        home: ws.app.cfg.home.display().to_string(),
+    };
     Ok(Json(SettingsPage {
         channels: channels.iter().map(ChannelChoice::from).collect(),
         default_channel,
-        cleanup_job: cleanup_job
-            .as_ref()
-            .map(|job| job_view(job, chrono::Utc::now())),
+        cleanup_job: cleanup_job.as_ref().map(|job| job_view(job, now)),
+        system,
     }))
 }
 

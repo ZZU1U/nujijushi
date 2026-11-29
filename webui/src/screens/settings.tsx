@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import { ActionForm, JobProgress, useActions } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
+import { Badge } from '../components/Badge'
 import { api, expired, friendly, type CleanupPreview, type SettingsPage } from '../api'
 import { useThumbnailsOnly } from '../preferences'
 import { plural } from '../utils'
+import { formatDateTime } from '../time'
 import SquishSwitch from '../admin-ui/react-bits/SquishSwitch'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 
@@ -11,7 +13,7 @@ const archiveBytes = new Intl.NumberFormat(undefined, { notation: 'compact', sty
 const thumbnailPreference = 'Use thumbnails for media previews'
 
 export function Settings({ data }: { data: SettingsPage }) {
-  const { channels, default_channel } = data
+  const { channels, default_channel, system } = data
   const [thumbnailsOnly, setThumbnailsOnly] = useThumbnailsOnly()
   const desktopMotion = useDesktopMotion()
   return <>
@@ -34,6 +36,7 @@ export function Settings({ data }: { data: SettingsPage }) {
       <p className="hint">Keep full-resolution media unloaded in the post gallery. Click a preview to open the original when needed. This preference is stored in this browser.</p>
     </section>
     <StorageCleanup job={data.cleanup_job} />
+    <SystemPanel system={system} />
   </>
 }
 
@@ -80,5 +83,42 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
       </ActionForm>
     </div>}
     {currentJob && <JobProgress initial={currentJob} />}
+  </section>
+}
+
+function SystemPanel({ system }: { system: SettingsPage['system'] }) {
+  const scheduler = system.scheduler
+  return <section className="panel">
+    <h2>System</h2>
+    <dl className="facts">
+      <dt>version</dt>
+      <dd>
+        {system.version}
+        {system.revision && <> · <code>{system.revision}</code></>}
+        {system.dirty === true && <Badge tone="amber">dirty build</Badge>}
+      </dd>
+      <dt>scheduler</dt>
+      <dd>
+        {scheduler.stale ? <Badge tone="red">not running</Badge> : <Badge tone="green">running</Badge>}
+        {scheduler.last_tick
+          ? <> last tick {formatDateTime(scheduler.last_tick)} · {scheduler.age} ago</>
+          : <> never ticked</>}
+      </dd>
+      <dt>bot</dt>
+      <dd>
+        {system.bot_enabled ? `enabled · ${system.bot_mode}` : 'disabled'}
+        {!system.bot_token && <> <Badge tone="red">token missing</Badge></>}
+      </dd>
+      <dt>access</dt>
+      <dd>{system.guest_reputation ? 'guest reputation on' : 'guest reputation off'} · {system.queue_alerts ? 'queue alerts on' : 'queue alerts off'}</dd>
+      <dt>storage</dt>
+      <dd>{system.storage_sinks.length > 0 ? system.storage_sinks.join(', ') : 'no sinks configured'}</dd>
+      <dt>proxy</dt>
+      <dd>{system.proxy ? 'configured' : 'direct connection'}</dd>
+      <dt>web</dt>
+      <dd><code>{system.base_path || '/'}</code>{system.secure_cookies ? ' · secure cookies' : ''}</dd>
+      <dt>data</dt>
+      <dd><code>{system.home}</code></dd>
+    </dl>
   </section>
 }

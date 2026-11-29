@@ -119,6 +119,25 @@ pub(super) struct SettingsPage {
     pub channels: Vec<ChannelChoice>,
     pub default_channel: Option<i64>,
     pub cleanup_job: Option<JobView>,
+    pub system: SystemView,
+}
+
+#[derive(Serialize)]
+pub(super) struct SystemView {
+    pub version: &'static str,
+    pub revision: Option<&'static str>,
+    pub dirty: Option<bool>,
+    pub scheduler: SchedulerView,
+    pub bot_enabled: bool,
+    pub bot_mode: &'static str,
+    pub bot_token: bool,
+    pub guest_reputation: bool,
+    pub queue_alerts: bool,
+    pub storage_sinks: Vec<&'static str>,
+    pub proxy: bool,
+    pub base_path: String,
+    pub secure_cookies: bool,
+    pub home: String,
 }
 
 #[derive(Serialize)]

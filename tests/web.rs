@@ -5571,3 +5571,14 @@ async fn users_page_shows_guest_quota_usage() {
     assert_eq!(user["import_limit"], 20);
     assert_eq!(user["quota_exempt"], false);
 }
+
+#[tokio::test]
+async fn settings_page_reports_system_status() {
+    let h = harness();
+    let page = h.page("/settings").await;
+    assert_eq!(page["system"]["version"], nujijushi::VERSION);
+    assert_eq!(page["system"]["bot_mode"], "polling");
+    assert!(page["system"]["bot_token"].as_bool().unwrap());
+    assert!(page["system"]["scheduler"]["stale"].as_bool().unwrap());
+    assert!(!page["system"]["home"].as_str().unwrap().is_empty());
+}
