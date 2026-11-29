@@ -43,6 +43,13 @@ publishes it to GitHub Pages). After changing a page, list it in `docs/SUMMARY.m
 missing from the summary, a relative link to a missing file, or a `#heading` that does not
 exist.
 
+**Keep the guides up to date.** Docs are part of the product, not a follow-up: when a
+change alters user-visible text, a screen, a workflow, a default or a CLI/API surface,
+update the matching page under `docs/` in the same commit (or a clearly named follow-up
+commit). Search the guides for the old wording before calling the change done — a label
+rename is not finished while `docs/` still describes the old label, and a test-only check
+will not catch it.
+
 ## Invariants — breaking one of these is a bug
 
 1. **Publishing is idempotent.** Every publish takes a queue lease through
@@ -125,8 +132,9 @@ exist.
 * **Consistency**: match the surrounding style in code and UI copy — same label casing
   (sentence case for headings and actions), whitespace and spacing conventions, icon or
   badge usage, and naming. If a commit changes user-visible text, update the tests that
-  assert it (`tests/web.rs`, `tests/bot.rs`, `webui/tests/admin.spec.ts`) in the same
-  commit. Commit messages use the same type/scope vocabulary throughout the series.
+  assert it (`tests/web.rs`, `tests/bot.rs`, `webui/tests/admin.spec.ts`) **and** the
+  matching page under `docs/` in the same commit. Commit messages use the same type/scope
+  vocabulary throughout the series.
 * **Review your split before pushing**: `git log --oneline` should read as a sequence of
   small, coherent steps; `git show --stat <commit>` should match its subject. Do not
   rewrite shared history just to be tidy — squash or fix up only unpushed commits.
@@ -148,6 +156,7 @@ exist.
 | caption feature | `src/render/caption.rs` context/filters + an `insta` snapshot in `tests/captions.rs` |
 | source/importer | `src/source/`, return `NormalizedPost`, route it in `source::fetch_target`, test the metadata mapping with a JSON fixture (author fields are source-specific — the twitter/pixiv disagreement is spelled out in `codebase.md`, flow 1) |
 | docs page | an entry in `docs/SUMMARY.md`, links relative to the page, then `mdbook build` and `cargo test --test docs` |
+| user-visible UI text, flow or default | the matching page under `docs/` (labels, screens, defaults), then `mdbook build` and `cargo test --test docs` |
 
 ## Testing conventions
 
@@ -189,4 +198,5 @@ bot as a channel admin — that is the one part tests cannot cover; use `--dry-r
 * add a dependency for something 50 lines of std/`reqwest` can do (current graph is
   deliberate: rustls instead of openssl, `rusqlite` bundled, no async DB layer);
 * leave `unwrap()`/`expect()` in request paths — only in tests and on checked invariants;
-* commit `target/`, `.pi/`, a real `config.toml`, tokens, cookies, or a data directory.
+* commit `target/`, `.pi/`, a real `config.toml`, tokens, cookies, or a data directory;
+* leave the user guides describing a label, screen, or default that no longer exists.
