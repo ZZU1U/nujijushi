@@ -2685,7 +2685,7 @@ async fn import_page(
     let before = query.before.filter(|id| *id > 0);
     let jobs = app
         .db
-        .call(move |conn| job_db::list_before(conn, limit, before))
+        .call(move |conn| job_db::list_before_kind(conn, crate::jobs::KIND_IMPORT, limit, before))
         .await?;
     let next_cursor = next_job_cursor(&jobs, limit);
     let waiting = app

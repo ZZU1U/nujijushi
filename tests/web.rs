@@ -1349,10 +1349,17 @@ async fn initial_views_and_status_share_job_data() {
     assert_eq!(job["kind_label"], "watch check");
     let polled = h.page(&format!("/jobs/{watch}/status")).await;
     for field in ["id", "kind", "state", "progress", "total", "retryable"] {
-        assert_eq!(job[field], row(&import["jobs"], watch)[field]);
         assert_eq!(job[field], polled[field]);
     }
     assert_eq!(row(&dashboard["channels"], channel.id)["queued"], 0);
+    // The import page is an import history, not a second copy of /jobs.
+    assert!(
+        import["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|job| job["kind"] == "import")
+    );
     assert!(
         import["jobs"]
             .as_array()

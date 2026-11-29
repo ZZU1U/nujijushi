@@ -173,6 +173,38 @@ pub fn list_before(conn: &Connection, limit: i64, before: Option<i64>) -> Result
     Ok(out)
 }
 
+/// Newest jobs of one kind with an exclusive id cursor.
+pub fn list_before_kind(
+    conn: &Connection,
+    kind: &str,
+    limit: i64,
+    before: Option<i64>,
+) -> Result<Vec<Job>> {
+    let limit = limit.clamp(1, 100);
+    let mut out = Vec::new();
+    match before {
+        Some(before) => {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM jobs WHERE kind = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3"
+            ))?;
+            let rows = stmt.query_map(params![kind, before, limit], from_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        None => {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM jobs WHERE kind = ?1 ORDER BY id DESC LIMIT ?2"
+            ))?;
+            let rows = stmt.query_map(params![kind, limit], from_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Id of a `pending`/`running` job with this kind and payload, if one exists.
 ///
 /// Used to refuse a duplicate request (two "publish this channel" clicks) while
