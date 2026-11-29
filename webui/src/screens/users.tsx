@@ -2,6 +2,7 @@ import type { UsersPage } from '../api'
 import { Badge } from '../components/Badge'
 import { DataTable, type Column } from '../components/DataTable'
 import { ActionForm } from '../ui'
+import { formatDateTime } from '../time'
 
 const columns: Column<UsersPage['users'][number]>[] = [
   { label: 'user', cell: (user) => <>{user.label}{user.config_admin && <> <Badge>config</Badge></>}</> },
@@ -16,7 +17,7 @@ const columns: Column<UsersPage['users'][number]>[] = [
   { label: 'archived', title: 'posts this user imported', cell: (user) => user.archived },
   { label: 'pushed', title: 'channel pushes of those posts', cell: (user) => user.pushed },
   { label: 'sent', title: 'pushes that already reached Telegram', cell: (user) => user.sent },
-  { label: 'last seen', className: 'hint', cell: (user) => user.last_seen },
+  { label: 'last seen', className: 'hint', cell: (user) => formatDateTime(user.last_seen_at) },
   {
     label: 'actions', hideLabel: true, className: 'actions',
     cell: (user) => !user.config_admin && <ActionForm action="/users" className="inline" fields={{ tg_id: user.tg_id }}>

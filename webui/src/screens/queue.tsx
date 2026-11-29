@@ -5,9 +5,11 @@ import { DeliveryActions } from '../components/DeliveryActions'
 import { ActionForm, PageLink } from '../ui'
 import { Thumbnail } from '../components/Thumbnail'
 import { channelPath, postPath } from '../routes'
+import { formatChannelSlot, formatCountdown, formatDateTime, useNow } from '../time'
 
 export function Queue({ data }: { data: QueuePage }) {
   const { channel, activity, items, eta_hint } = data
+  const now = useNow(10_000)
   const attempt = activity.latest_attempt
   const channelRoot = channelPath(channel.id)
   const flushing = activity.jobs.some((job) => job.kind === 'flush_channel'
@@ -42,16 +44,16 @@ export function Queue({ data }: { data: QueuePage }) {
         {job.message && <span className="hint">{job.message}</span>}
       </li>)}
     </ul>}
-    <QueueTable channel={channel} activity={activity} items={items} />
+    <QueueTable channel={channel} activity={activity} items={items} now={now} />
     {items.length > 0 && <p className="hint">
       <b>est.</b> is when that post would go out if nobody interferes: the order is the
       scheduler's own selection, the times come from the interval, the active hours and the
-      daily cap{eta_hint && <> — {eta_hint}</>}.
+      daily cap{eta_hint && <> — {eta_hint}</>}. Times are shown in {channel.tz}.
     </p>}
   </section>
 }
 
-function QueueTable({ channel, activity, items }: Pick<QueuePage, 'channel' | 'activity' | 'items'>) {
+function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel' | 'activity' | 'items'> & { now: Date }) {
   const publishing = new Set(activity.jobs
     .filter((job) => job.state === 'pending' || job.state === 'running')
     .map((job) => job.queue_id))
@@ -84,10 +86,11 @@ function QueueTable({ channel, activity, items }: Pick<QueuePage, 'channel' | 'a
     },
     { label: 'prio', cell: (item) => item.priority },
     { label: 'attempts', cell: (item) => item.attempts },
-    { label: 'added', className: 'hint', cell: (item) => item.added },
+    { label: 'added', className: 'hint', cell: (item) => formatDateTime(item.added_at) },
     {
       label: 'est.', title: 'when it would go out if nobody interferes', className: 'hint',
-      cell: (item) => item.eta && <>{item.eta}<br /><span className="hint">in {item.eta_in}</span></>,
+      cell: (item) => item.eta_at && <>{formatChannelSlot(item.eta_at, channel.tz, now)}<br />
+        <span className="hint">{formatCountdown(item.eta_at, now)}</span></>,
     },
     {
       label: 'actions', hideLabel: true, className: 'actions',

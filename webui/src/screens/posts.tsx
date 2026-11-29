@@ -5,6 +5,7 @@ import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { TagAutocomplete } from '../components/TagAutocomplete'
 import { Thumbnail } from '../components/Thumbnail'
+import { formatShortDateTime } from '../time'
 
 export interface GridSnapshot {
   page: PostsPage
@@ -49,7 +50,7 @@ function PostCard({ card, setup, selected, select }: {
       <div className="hint">{card.artist}</div>
       <div className="snippet">{card.snippet}</div>
       {card.tags.length > 0 && <div className="post-card-tags">{card.tags.map((tag) => <PageLink key={tag.name} href={tag.url}>#{tag.name}</PageLink>)}</div>}
-      <div className="hint">{card.source} · {card.imported}</div>
+      <div className="hint">{card.source} · {formatShortDateTime(card.imported_at)}</div>
     </div>
   </article>
 }

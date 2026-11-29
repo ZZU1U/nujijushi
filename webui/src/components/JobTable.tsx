@@ -3,6 +3,7 @@ import { api, expired, type Job, type JobsPage } from '../api'
 import { ActionForm, JobBar, JobState, useActions, PageLink } from '../ui'
 import { Badge } from './Badge'
 import { DataTable, type Column } from './DataTable'
+import { formatDateTime } from '../time'
 
 function RetryImport({ job, fromImport = false }: { job: Job; fromImport?: boolean }) {
   if (!job.retryable) return null
@@ -46,7 +47,7 @@ const imports: Column<Job>[] = [
       <RetryImport job={job} fromImport />
     </>,
   },
-  { label: 'started', className: 'hint', cell: (job) => job.created },
+  { label: 'started', className: 'hint', cell: (job) => formatDateTime(job.created_at) },
 ]
 const recent: Column<Job>[] = [
   { ...id, cell: (job) => '#' + job.id }, kind, state, progress, { ...result, className: 'hint job-message' },

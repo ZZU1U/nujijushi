@@ -15,6 +15,7 @@ export interface Job {
   percent: number
   age: string
   created: string
+  created_at: string
   post_id: number | null
   active: boolean
   retryable: boolean
@@ -29,7 +30,7 @@ export interface Card {
   thumb: string | null; nsfw: boolean; snippet: string | null; pushed: number
   delivered: number
   queue_badges: { class: string; label: string; channel: string }[]
-  tags: CardTag[]; imported: string
+  tags: CardTag[]; imported: string; imported_at: string
 }
 export interface CardsPage { cards: Card[]; next_cursor: string | null }
 export interface PostFilters {
@@ -49,7 +50,7 @@ export interface Post {
   description: string | null; artist: string | null; artist_url: string | null
   rating: string; state: string; nsfw_override: string; nsfw: boolean
   tags: (Tag & { source: boolean; manual: boolean })[]; manual_tags: string; tag_removals: Tag[]
-  notes: string | null; imported: string
+  notes: string | null; imported: string; imported_at: string
 }
 export interface Media {
   id: number; hash: string; thumb: string; ext: string; is_video: boolean; width: number | null
@@ -62,12 +63,12 @@ export interface TagSuggestion {
 }
 export interface TagSuggestions { job: Job; stale: boolean; suggestions: TagSuggestion[] }
 export interface PostCaption {
-  channel: string; tg_id: string; allowed: boolean; spoiler: boolean; eta?: string; eta_in?: string
-  caption: string; length: number; messages: number; verdict: string
+  channel: string; tg_id: string; allowed: boolean; spoiler: boolean; eta?: string; eta_at?: string | null; eta_in?: string; tz: string
+  caption: string; length: number; truncated: boolean; messages: number; verdict: string
 }
 export interface PostDelivery {
   queue_id: number | null; channel_id: number; channel: string; alias: string
-  state: string; state_label: string; eta: string | null; eta_in: string | null
+  state: string; state_label: string; eta: string | null; eta_at: string | null; eta_in: string | null; tz: string
   url: string | null
 }
 export interface PostDetailPage {
@@ -93,14 +94,15 @@ export interface UnknownDelivery {
   messages: string[]; public_channel: string | null
 }
 export interface ChannelSummary extends ChannelChoice {
-  tg_id: string; queued: number; interval: number; nsfw_policy: string; paused: boolean; enabled: boolean; next: string
+  tg_id: string; queued: number; interval: number; nsfw_policy: string; paused: boolean; enabled: boolean
+  next: string; next_at: string | null; tz: string
 }
-export interface DashboardChannel extends ChannelSummary { publishing: boolean; failures: number; next_at: string | null; reason: string | null }
+export interface DashboardChannel extends ChannelSummary { publishing: boolean; failures: number; reason: string | null }
 export interface Scheduler { last_tick: string | null; age_secs: number | null; age: string; stale: boolean }
 export interface SetupStep { title: string; detail: string; done: boolean; href: string | null; action: string }
 export interface DashboardPage {
   stats: { posts: number; approved: number; queued: number; sent: number; unknown: number }
-  channels: DashboardChannel[]; sends: { channel_id: number; post_id: number; ok: boolean; at: string; ids: string | null; error: string | null }[]
+  channels: DashboardChannel[]; sends: { channel_id: number; post_id: number; ok: boolean; at: string; at_iso: string; ids: string | null; error: string | null }[]
   jobs: Job[]; recent_unknown: UnknownDelivery[]
   storage: { name: string; where: string; done: number; pending: number; failed: number; blocked: number }[]
   scheduler: Scheduler; setup: { connected: boolean; next: SetupStep | null; steps: SetupStep[] } | null
@@ -109,7 +111,7 @@ export interface ChannelSummaryRow extends ChannelSummary {
   alias: string; discovered: boolean; tag_style: string; attribution: string; active: string
 }
 export interface ChannelsPage { channels: ChannelSummaryRow[]; timezones: string[]; templates: string[] }
-export interface ChannelTarget extends ChannelChoice { tg_id: string }
+export interface ChannelTarget extends ChannelChoice { tg_id: string; tz: string }
 export interface ChannelConfig extends ChannelTarget {
   alias: string; discovered: boolean; enabled: boolean; interval_minutes: number; active_from: string
   active_to: string; tz: string; daily_cap: number; jitter_secs: number | null; artist_cooldown: number | null
@@ -135,8 +137,8 @@ export interface QueueRow {
   id: number; post_id: number; state: string; state_label: string; delivery: UnknownDelivery | null
   stale_sending: boolean
   priority: number; pinned: boolean; attempts: number; error: string | null; artist: string | null
-  snippet: string | null; thumb: string | null; media_count: number; nsfw: boolean; added: string
-  eta: string | null; eta_in: string | null
+  snippet: string | null; thumb: string | null; media_count: number; nsfw: boolean; added: string; added_at: string
+  eta: string | null; eta_at: string | null; eta_in: string | null
 }
 export interface QueuePage {
   channel: ChannelTarget & { enabled: boolean; paused: boolean }
@@ -144,7 +146,7 @@ export interface QueuePage {
 }
 export interface PreviewItem {
   slot: number; queue_id: number; post_id: number; title: string | null; caption: string
-  media: number; messages: number; spoiler: boolean; nsfw: boolean; eta: string; eta_in: string; reason?: string
+  media: number; messages: number; spoiler: boolean; nsfw: boolean; eta: string; eta_at: string; eta_in: string; reason?: string
 }
 export interface PreviewPage {
   channel: ChannelTarget
@@ -166,5 +168,5 @@ export interface DuplicatesPage {
   previous: number | null; next: number | null; indexing: boolean; pending: number; failed: number
 }
 export interface UsersPage {
-  users: { tg_id: number; label: string; role: string; db_role: string; archived: number; pushed: number; sent: number; config_admin: boolean; last_seen: string }[]
+  users: { tg_id: number; label: string; role: string; db_role: string; archived: number; pushed: number; sent: number; config_admin: boolean; last_seen: string; last_seen_at: string | null }[]
 }

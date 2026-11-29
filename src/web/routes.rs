@@ -567,7 +567,7 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
         let next_at = crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
             .into_iter()
             .next()
-            .map(|slot| crate::tg::publish::slot_label(slot, now));
+            .map(|slot| slot.to_rfc3339());
         channel_views.push(DashboardChannel {
             publishing: count(QueueState::Sending) > 0,
             id: channel.id,
@@ -581,6 +581,7 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
             failures: channel.consecutive_failures,
             next: crate::tg::publish::next_slot_hint(channel, now),
             next_at,
+            tz: channel.tz.clone(),
             reason: crate::queue::scheduler::slot_reason(channel, now, sent_today),
         });
     }
@@ -597,6 +598,7 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
                 .with_timezone(&chrono::Local)
                 .format("%Y-%m-%d %H:%M")
                 .to_string(),
+            at_iso: send.sent_at.to_rfc3339(),
             ids: send.tg_message_ids.clone(),
             error: send.error.clone(),
         })
@@ -917,6 +919,7 @@ fn grid_card_views(
                     .with_timezone(&chrono::Local)
                     .format("%m-%d %H:%M")
                     .to_string(),
+                imported_at: card.imported_at.to_rfc3339(),
             }
         })
         .collect()
@@ -1245,7 +1248,9 @@ async fn post_page(
                     allowed: decision.is_allowed(),
                     spoiler: decision.spoiler(),
                     eta: None,
+                    eta_at: None,
                     eta_in: None,
+                    tz: channel.tz.clone(),
                 },
                 Err(err) => CaptionView {
                     channel: channel.title.clone(),
@@ -1258,13 +1263,16 @@ async fn post_page(
                     allowed: false,
                     spoiler: false,
                     eta: None,
+                    eta_at: None,
                     eta_in: None,
+                    tz: channel.tz.clone(),
                 },
             };
         // when this post would go out, if it is queued in this channel
         if let Some(slot) = post_eta(app, &post_queues, channel).await? {
             eta_by_channel.insert(channel.id, slot);
             preview.eta = Some(crate::tg::publish::slot_label(slot, now));
+            preview.eta_at = Some(slot.to_rfc3339());
             preview.eta_in = Some(crate::tg::publish::format_duration(slot - now));
         }
         captions.push(preview);
@@ -1288,7 +1296,9 @@ async fn post_page(
             state: state.as_str(),
             state_label: queue_state_label(*state),
             eta: slot.map(|slot| crate::tg::publish::slot_label(slot, now)),
+            eta_at: slot.map(|slot| slot.to_rfc3339()),
             eta_in: slot.map(|slot| crate::tg::publish::format_duration(slot - now)),
+            tz: channel.tz.clone(),
             url,
         });
     }
@@ -1308,7 +1318,13 @@ async fn post_page(
             state: "sent",
             state_label: "Sent",
             eta: None,
+            eta_at: None,
             eta_in: None,
+            tz: channels
+                .iter()
+                .find(|channel| channel.id == delivery.channel_id)
+                .map(|channel| channel.tz.clone())
+                .unwrap_or_default(),
             url: Some(delivery.url.clone()),
         });
     }
@@ -1399,6 +1415,7 @@ async fn post_page(
                 .with_timezone(&chrono::Local)
                 .format("%Y-%m-%d %H:%M")
                 .to_string(),
+            imported_at: post.imported_at.to_rfc3339(),
         },
         submitter: submitter.map(|(tg_id, label, admin)| SubmitterView {
             tg_id,
@@ -1660,10 +1677,20 @@ async fn channels_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Channe
     let mut views = Vec::new();
     for channel in &channels {
         let channel_id = channel.id;
-        let queued = app
+        let since = crate::queue::scheduler::local_day_start(channel, now);
+        let (queued, sent_today) = app
             .db
-            .call(move |conn| queue_db::count_state(conn, channel_id, QueueState::Queued))
+            .call(move |conn| {
+                Ok((
+                    queue_db::count_state(conn, channel_id, QueueState::Queued)?,
+                    queue_db::sends_since(conn, channel_id, since)?,
+                ))
+            })
             .await?;
+        let next_at = crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
+            .into_iter()
+            .next()
+            .map(|slot| slot.to_rfc3339());
         views.push(ChannelSummary {
             id: channel.id,
             alias: channel.alias.clone(),
@@ -1682,6 +1709,8 @@ async fn channels_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Channe
             paused: channel.paused,
             enabled: channel.enabled,
             next: crate::tg::publish::next_slot_hint(channel, now),
+            next_at,
+            tz: channel.tz.clone(),
         });
     }
     Ok(Json(ChannelsPage {
@@ -2036,7 +2065,9 @@ async fn queue_page(
                     .with_timezone(&chrono::Local)
                     .format("%Y-%m-%d %H:%M")
                     .to_string(),
+                added_at: entry.item.added_at.to_rfc3339(),
                 eta: slot.map(|slot| crate::tg::publish::slot_label(slot, now)),
+                eta_at: slot.map(|slot| slot.to_rfc3339()),
                 eta_in: slot.map(|slot| crate::tg::publish::format_duration(slot - now)),
             }
         })
@@ -2051,6 +2082,7 @@ async fn queue_page(
             id: channel.id,
             title: channel.title.clone(),
             tg_id: channel.tg_id.clone(),
+            tz: channel.tz.clone(),
             enabled: channel.enabled,
             paused: channel.paused,
         },
@@ -2218,6 +2250,7 @@ async fn preview_page(
             id: channel.id,
             title: channel.title.clone(),
             tg_id: channel.tg_id,
+            tz: channel.tz.clone(),
         },
         held,
         stopped,
@@ -2237,6 +2270,7 @@ async fn preview_page(
                 nsfw: item.nsfw,
                 reason: item.reason.clone(),
                 eta: crate::tg::publish::slot_label(item.eta, now),
+                eta_at: item.eta.to_rfc3339(),
                 eta_in: crate::tg::publish::format_duration(item.eta - now),
             })
             .collect::<Vec<_>>(),
@@ -2419,6 +2453,7 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
             .with_timezone(&chrono::Local)
             .format("%Y-%m-%d %H:%M:%S")
             .to_string(),
+        created_at: job.created_at.to_rfc3339(),
     }
 }
 
@@ -2723,6 +2758,11 @@ async fn users_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<UsersPage
                         .to_string()
                 })
                 .unwrap_or_default(),
+            last_seen_at: user
+                .last_seen_at
+                .as_deref()
+                .and_then(crate::db::parse_ts)
+                .map(|ts| ts.to_rfc3339()),
         });
     }
     Ok(Json(UsersPage { users: views }))

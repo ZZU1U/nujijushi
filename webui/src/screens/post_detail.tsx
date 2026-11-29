@@ -3,12 +3,14 @@ import { ActionForm, CaptionPreview, capitalize, PageLink } from '../ui'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import type { PostDelivery, PostDetailPage } from '../api'
+import { formatChannelSlot, formatCountdown, useNow } from '../time'
 import { PostGallery } from './post_gallery'
 import { PostTags } from './post_tags'
 import { usePostAutosave, type PostAutosave } from './post_autosave'
 
 export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
   const { post, outgoing_count, captions, default_channel, channels } = data
+  const now = useNow(10_000)
   const editor = usePostAutosave(data, reload)
   const endpoint = '/posts/' + post.id
   return <>
@@ -35,7 +37,7 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
     <div className="detail">
       <div><PostGallery data={data} editor={editor} /></div>
       <aside>
-        <DeliveryPanel queues={data.queues} />
+        <DeliveryPanel queues={data.queues} now={now} />
         {channels.length > 0 && <section className="panel">
           <h2>Add to queue</h2>
           <ActionForm action={endpoint + '/queue'} className="post-buttons" beforeSubmit={editor.flush}>
@@ -56,7 +58,7 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
               {caption.channel}
               <Badge tone={caption.allowed ? 'green' : 'red'}>{caption.allowed ? 'sendable' : 'vetoed'}</Badge>
               {caption.spoiler && <Badge>spoiler</Badge>}
-              {caption.eta && <span className="badge accent">est. {caption.eta} · in {caption.eta_in}</span>}
+              {caption.eta_at && <span className="badge accent" title={caption.tz}>est. {formatChannelSlot(caption.eta_at, caption.tz, now)} · {formatCountdown(caption.eta_at, now)}</span>}
             </summary>
             <CaptionPreview caption={caption.caption} />
             <p className="hint">{caption.length} chars · {caption.messages} message(s) · {caption.verdict}</p>
@@ -89,7 +91,7 @@ function DeliverySummary({ queues }: { queues: PostDelivery[] }) {
   </div>
 }
 
-function DeliveryPanel({ queues }: { queues: PostDelivery[] }) {
+function DeliveryPanel({ queues, now }: { queues: PostDelivery[]; now: Date }) {
   return <section className="panel post-delivery">
     <h2>Delivery</h2>
     {queues.length === 0
@@ -98,7 +100,7 @@ function DeliveryPanel({ queues }: { queues: PostDelivery[] }) {
         {queues.map((queue) => <li key={queue.channel_id}>
           <span className={'badge ' + deliveryTone(queue.state)}>{queue.state_label}</span>
           <span className="delivery-channel">{queue.alias || queue.channel}</span>
-          {queue.eta && <span className="hint">est. {queue.eta} · in {queue.eta_in}</span>}
+          {queue.eta_at && <span className="hint" title={queue.tz}>est. {formatChannelSlot(queue.eta_at, queue.tz, now)} · {formatCountdown(queue.eta_at, now)}</span>}
           {(queue.state === 'queued' || queue.state === 'unknown' || queue.state === 'sending') &&
             <PageLink className="hint" href={'/channels/' + queue.channel_id + '/queue'}>
               {queue.state === 'unknown' ? 'resolve' : 'queue'}

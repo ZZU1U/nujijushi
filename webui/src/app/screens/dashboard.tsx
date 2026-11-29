@@ -5,9 +5,11 @@ import { DeliveryActions } from '../../components/DeliveryActions'
 import { useLiveJobs } from '../../components/JobTable'
 import { AppLink, JobLine } from '../components'
 import { serverToAppPath } from '../router'
+import { formatCountdown, useNow } from '../../time'
 
 export function Dashboard({ data }: { data: DashboardPage }) {
   const { setup, scheduler, stats, channels, recent_unknown, storage } = data
+  const now = useNow(30_000)
   const jobs = useLiveJobs(data.jobs)
   return <div className="app-stack">
     {setup && <section className="app-panel app-setup">
@@ -60,7 +62,7 @@ export function Dashboard({ data }: { data: DashboardPage }) {
         {channels.map((channel) => <AppLink key={channel.id} className="app-channel" to={'/queue/' + channel.id}>
           <span className="app-channel-main">
             <strong>{channel.title}</strong>
-            <span className="hint">{channel.queued} queued · {channel.next}</span>
+            <span className="hint">{channel.queued} queued · {channel.next_at ? formatCountdown(channel.next_at, now) : channel.next}</span>
           </span>
           <span className="app-row">
             {channel.paused && <Badge tone="red">paused</Badge>}

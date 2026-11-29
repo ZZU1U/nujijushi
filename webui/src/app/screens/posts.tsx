@@ -12,6 +12,7 @@ import { Actions, useActions } from '../../context'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
 import { AppLink, AppThumb, Empty, FilterChip } from '../components'
+import { formatShortDateTime } from '../../time'
 
 interface Filters {
   search: string
@@ -248,7 +249,7 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
       </div>
       <div className="hint">{card.artist || card.source}</div>
       <div className="app-snippet">{card.snippet}</div>
-      <div className="hint">{card.imported}</div>
+      <div className="hint">{formatShortDateTime(card.imported_at)}</div>
     </div>
   </article>
 }

@@ -6,6 +6,7 @@ import { ChannelLinks } from '../components/ChannelLinks'
 import { DataTable, type Column } from '../components/DataTable'
 import { DeliveryActions } from '../components/DeliveryActions'
 import { JobTable, useLiveJobs } from '../components/JobTable'
+import { formatChannelSlot, formatCountdown, formatDateTime, useNow } from '../time'
 
 export function Dashboard({ data }: { data: DashboardPage }) {
   const { setup, scheduler, stats, channels, recent_unknown, sends, storage } = data
@@ -134,6 +135,7 @@ const unconfirmedColumns: Column<UnknownDelivery>[] = [
 ]
 
 function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; jobs: Job[] }) {
+  const now = useNow(30_000)
   const publishing = new Set(jobs
     .filter((job) => job.active && (job.kind === 'publish_channel' || job.kind === 'flush_channel'))
     .map((job) => job.payload))
@@ -154,7 +156,18 @@ function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; j
     { label: 'nsfw', cell: (channel) => <Badge>{channel.nsfw_policy}</Badge> },
     {
       label: 'next', className: 'hint',
-      cell: (channel) => <>{channel.reason}{channel.next_at && <> · {channel.next_at}</>}</>,
+      cell: (channel) => {
+        const reason = channel.reason ?? ''
+        const at = formatChannelSlot(channel.next_at, channel.tz, now)
+        const heading = reason.startsWith('next slot at ')
+          ? formatCountdown(channel.next_at, now)
+          : reason || channel.next
+        return <>
+          {heading}
+          {at !== '—' && <> · {at}</>}
+          {at !== '—' && <> <span className="hint">{channel.tz}</span></>}
+        </>
+      },
     },
     {
       label: 'actions', hideLabel: true, className: 'actions',
@@ -182,7 +195,7 @@ const storageColumns: Column<DashboardPage['storage'][number]>[] = [
 ]
 
 const sendColumns: Column<DashboardPage['sends'][number]>[] = [
-  { label: 'time', cell: (send) => send.at },
+  { label: 'time', cell: (send) => formatDateTime(send.at_iso) },
   { label: 'channel', cell: (send) => 'ch #' + send.channel_id },
   { label: 'post', cell: (send) => send.post_id && <PageLink href={'/posts/' + send.post_id}>#{send.post_id}</PageLink> },
   { label: 'result', cell: (send) => send.ok ? <Badge tone="green">ok</Badge> : <Badge tone="red">fail</Badge> },

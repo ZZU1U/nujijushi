@@ -88,7 +88,9 @@ pub(super) struct PostDeliveryView {
     pub state: &'static str,
     pub state_label: &'static str,
     pub eta: Option<String>,
+    pub eta_at: Option<String>,
     pub eta_in: Option<String>,
+    pub tz: String,
     /// Confirmed Telegram message link, when one exists.
     pub url: Option<String>,
 }
@@ -230,6 +232,7 @@ pub(super) struct PostCardView {
     pub queue_badges: Vec<CardBadge>,
     pub tags: Vec<CardTag>,
     pub imported: String,
+    pub imported_at: String,
 }
 
 #[derive(Serialize)]
@@ -251,6 +254,7 @@ pub struct JobView {
     pub age_secs: i64,
     pub age: String,
     pub created: String,
+    pub created_at: String,
 }
 
 #[derive(Serialize)]
@@ -276,6 +280,7 @@ pub(super) struct DashboardChannel {
     pub failures: i64,
     pub next: String,
     pub next_at: Option<String>,
+    pub tz: String,
     pub reason: String,
 }
 
@@ -285,6 +290,7 @@ pub(super) struct SendView {
     pub post_id: Option<i64>,
     pub ok: bool,
     pub at: String,
+    pub at_iso: String,
     pub ids: Option<String>,
     pub error: Option<String>,
 }
@@ -330,7 +336,9 @@ pub(super) struct CaptionView {
     pub allowed: bool,
     pub spoiler: bool,
     pub eta: Option<String>,
+    pub eta_at: Option<String>,
     pub eta_in: Option<String>,
+    pub tz: String,
 }
 
 #[derive(Serialize)]
@@ -370,6 +378,7 @@ pub(super) struct PostView {
     pub tag_removals: Vec<crate::db::tags::TagRemoval>,
     pub notes: Option<String>,
     pub imported: String,
+    pub imported_at: String,
 }
 
 #[derive(Serialize)]
@@ -395,6 +404,8 @@ pub(super) struct ChannelSummary {
     pub paused: bool,
     pub enabled: bool,
     pub next: String,
+    pub next_at: Option<String>,
+    pub tz: String,
 }
 
 #[derive(Serialize)]
@@ -458,7 +469,9 @@ pub(super) struct QueueRow {
     pub media_count: i64,
     pub nsfw: bool,
     pub added: String,
+    pub added_at: String,
     pub eta: Option<String>,
+    pub eta_at: Option<String>,
     pub eta_in: Option<String>,
 }
 
@@ -467,6 +480,7 @@ pub(super) struct QueueChannel {
     pub id: i64,
     pub title: String,
     pub tg_id: String,
+    pub tz: String,
     pub enabled: bool,
     pub paused: bool,
 }
@@ -476,6 +490,7 @@ pub(super) struct ChannelTarget {
     pub id: i64,
     pub title: String,
     pub tg_id: String,
+    pub tz: String,
 }
 
 #[derive(Serialize)]
@@ -496,6 +511,7 @@ pub(super) struct PreviewRow {
     pub spoiler: bool,
     pub nsfw: bool,
     pub eta: String,
+    pub eta_at: String,
     pub eta_in: String,
     pub reason: String,
 }
@@ -538,6 +554,7 @@ pub(super) struct UserView {
     pub sent: i64,
     pub config_admin: bool,
     pub last_seen: String,
+    pub last_seen_at: Option<String>,
 }
 
 #[derive(Serialize)]

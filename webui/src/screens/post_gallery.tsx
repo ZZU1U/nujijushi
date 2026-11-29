@@ -4,6 +4,7 @@ import { Thumbnail, thumbnailUrl } from '../components/Thumbnail'
 import { Badge } from '../components/Badge'
 import { useThumbnailsOnly } from '../preferences'
 import { appUrl } from '../paths'
+import { formatDateTime } from '../time'
 import { ActionForm, CompressionOptions, JobProgress, externalUrl } from '../ui'
 import type { PostAutosave } from './post_autosave'
 
@@ -159,7 +160,7 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
       {post.url && <><dt>Source</dt><dd><a href={externalUrl(post.url)} target="_blank">Open original post</a></dd></>}
       <dt>Rating</dt><dd>{post.rating}{' '}<Badge tone={post.nsfw ? 'red' : 'green'}>{post.nsfw ? 'nsfw' : 'sfw'}</Badge>
         {' '}<span className="hint">override: {post.nsfw_override}</span></dd>
-      <dt>Imported</dt><dd className="hint">{post.imported}{submitter && <> · via telegram {submitter.label}
+      <dt>Imported</dt><dd className="hint">{formatDateTime(post.imported_at)}{submitter && <> · via telegram {submitter.label}
         {!submitter.admin && <> <Badge tone="amber">guest</Badge></>}</>}</dd>
     </dl>
   </section>

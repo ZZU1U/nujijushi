@@ -1,13 +1,15 @@
 import { Fragment } from 'react'
 import { ActionForm, TextField, CaptionPreview, text, listKey, PageLink } from '../ui'
 import type { PreviewPage } from '../api'
+import { formatChannelSlot, formatCountdown, useNow } from '../time'
 
 export function Preview({ data }: { data: PreviewPage }) {
   const { channel, held, stopped, enable_item, items } = data
+  const now = useNow(10_000)
   return <>
     <section className="panel">
       <h2>Next slots · {channel.title}{" "}<span className="hint">{channel.tg_id}</span></h2>
-      <p className="hint"><PageLink href={text("/channels/", channel.id, "/edit")}>settings</PageLink> · <PageLink href={text("/channels/", channel.id, "/queue")}>queue</PageLink></p>
+      <p className="hint"><PageLink href={text("/channels/", channel.id, "/edit")}>settings</PageLink> · <PageLink href={text("/channels/", channel.id, "/queue")}>queue</PageLink> · times in {channel.tz}</p>
       {stopped ? <>
         <p className="hint">Scheduling is off for this channel. These times show when posts could go out after scheduling is enabled.</p>
       </> : null}
@@ -26,7 +28,7 @@ export function Preview({ data }: { data: PreviewPage }) {
           <article className="slot">
             <header>
               <span className="badge">slot {item.slot}</span>
-              <span className="hint">{item.eta} · in {item.eta_in}</span>
+              <span className="hint">{formatChannelSlot(item.eta_at, channel.tz, now)} · {formatCountdown(item.eta_at, now)}</span>
               <PageLink href={text("/posts/", item.post_id)}>#{item.post_id}</PageLink>
               <span className="hint">{item.media} media · {item.messages} message(s) · {item.reason}</span>
               {item.spoiler ? <><span className="badge">spoiler</span></> : null}

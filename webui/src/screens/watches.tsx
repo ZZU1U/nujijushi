@@ -1,8 +1,7 @@
 import { Fragment, useEffect } from 'react'
 import { ActionForm, TextField, JobProgress, externalUrl, text, listKey } from '../ui'
 import type { WatchesPage } from '../api'
-
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+import { formatDateTime } from '../time'
 
 export function Watches({ data, reload }: { data: WatchesPage; reload: (quiet?: boolean) => Promise<WatchesPage | undefined> }) {
   const { watches } = data
@@ -40,7 +39,7 @@ export function Watches({ data, reload }: { data: WatchesPage; reload: (quiet?: 
           <h2>{watch.name}{" "}{!(watch.enabled) ? <><span className="badge amber">paused</span></> : null}</h2>
           <p><a href={externalUrl(watch.url)} target="_blank" rel="noopener noreferrer">{watch.url}</a></p>
           <p className="hint">Last run {watch.last_run_at
-            ? <time dateTime={watch.last_run_at}>{dateTime.format(new Date(watch.last_run_at))}</time>
+            ? <time dateTime={watch.last_run_at}>{formatDateTime(watch.last_run_at)}</time>
             : 'Never'}</p>
           {watch.job ? <>
             <p><JobProgress initial={watch.job} /></p>

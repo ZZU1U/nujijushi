@@ -5,10 +5,12 @@ import { CaptionPreview } from '../../components/CaptionPreview'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
+import { formatCountdown, useNow } from '../../time'
 import { AppLink, AppMedia, ConfirmSubmit, Empty } from '../components'
 
 export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
   const { post, media, channels, captions, queues } = data
+  const now = useNow(10_000)
   const visible = media.filter((item) => !item.hidden)
   return <div className="app-stack">
     <AppLink to="/posts" className="hint">← Posts</AppLink>
@@ -54,7 +56,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
               {queue.state_label}
             </Badge>
             <span>{queue.alias || queue.channel}</span>
-            {queue.eta && <span className="hint">in {queue.eta_in}</span>}
+            {queue.eta_at && <span className="hint">{formatCountdown(queue.eta_at, now)}</span>}
           </div>
           {queue.url && <a href={queue.url} target="_blank" rel="noopener noreferrer" className="hint">Open message ↗</a>}
           <AppLink className="hint" to={'/queue/' + queue.channel_id}>Open queue</AppLink>

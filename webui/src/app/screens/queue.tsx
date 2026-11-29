@@ -6,8 +6,10 @@ import { DeliveryActions } from '../../components/DeliveryActions'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
 import { AppLink, AppThumb, ConfirmSubmit, Empty } from '../components'
+import { formatChannelSlot, formatCountdown, useNow } from '../../time'
 
 export function Queues({ data }: { data: ChannelsPage }) {
+  const now = useNow(30_000)
   return <div className="app-stack">
     <h1 className="app-page-title">Queues</h1>
     {data.channels.length === 0
@@ -15,7 +17,7 @@ export function Queues({ data }: { data: ChannelsPage }) {
       : <div className="app-list">{data.channels.map((channel) => <AppLink key={channel.id} className="app-channel" to={'/queue/' + channel.id}>
         <span className="app-channel-main">
           <strong>{channel.title}</strong>
-          <span className="hint">{channel.tg_id} · next {channel.next}</span>
+          <span className="hint">{channel.tg_id} · next {channel.next_at ? formatCountdown(channel.next_at, now) : channel.next}</span>
         </span>
         <span className="app-row">
           {channel.paused && <Badge tone="red">paused</Badge>}
@@ -38,6 +40,7 @@ function LiveQueue({ data, reload }: {
 }) {
   const page = useActions()
   const { channel, activity, items, eta_hint } = data
+  const now = useNow(10_000)
   useEffect(() => {
     let timer = 0
     let inFlight = false
@@ -112,13 +115,13 @@ function LiveQueue({ data, reload }: {
     </section>}
 
     {items.length === 0 ? <Empty>Empty. Queue posts from the posts screen.</Empty> : <div className="app-list">
-      {items.map((item) => <QueueItem key={item.id} item={item} channel={channel} />)}
+      {items.map((item) => <QueueItem key={item.id} item={item} channel={channel} now={now} />)}
     </div>}
     {eta_hint && <p className="hint">{eta_hint}</p>}
   </div>
 }
 
-function QueueItem({ item, channel }: { item: QueueRow; channel: QueuePage['channel'] }) {
+function QueueItem({ item, channel, now }: { item: QueueRow; channel: QueuePage['channel']; now: Date }) {
   const busy = item.state === 'sending' && !item.stale_sending
   const review = item.state === 'unknown' || item.stale_sending
   return <article className="app-queue-item">
@@ -134,7 +137,7 @@ function QueueItem({ item, channel }: { item: QueueRow; channel: QueuePage['chan
       </div>
       <div className="hint">{item.artist}</div>
       <div className="app-snippet">{item.snippet}</div>
-      <div className="hint">{item.eta ? 'est. ' + item.eta + ' · in ' + item.eta_in : 'not scheduled'}</div>
+      <div className="hint">{item.eta_at ? 'est. ' + formatChannelSlot(item.eta_at, channel.tz, now) + ' · ' + formatCountdown(item.eta_at, now) : 'not scheduled'}</div>
       {item.error && <p className="hint err">{item.error}</p>}
       {busy
         ? <p className="hint">Send in progress…</p>
