@@ -95,6 +95,9 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
           </div>
           <div className="form-actions"><button type="submit">Save channel</button></div>
         </ActionForm>
+        <p className="hint danger-zone">
+          <PageLink href={text('/channels/', channel.id, '/delete')}>Remove channel…</PageLink>
+        </p>
       </section>
 
       <aside className="panel">

@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEve
 import { createRoot } from 'react-dom/client'
 import {
   action, api, expired, friendly, type DashboardPage, type DuplicatesPage, type ImportPage, type Job,
-  type JobsPage, type ChannelEditPage, type ChannelsPage, type PostDeletePage, type PostDetailPage,
+  type JobsPage, type ChannelDeletePage, type ChannelEditPage, type ChannelsPage, type PostDeletePage, type PostDetailPage,
   type PreviewPage, type QueuePage, type QueueStatus, type Session, type SettingsPage, type UsersPage, type WatchesPage
 } from './api'
 import { Actions, ActionForm, useActions, PageLink } from './ui'
 import { Resource } from './resource'
 import { apiUrl, appPath, appUrl } from './paths'
 import { Channels } from './screens/channels'
+import { ChannelDelete } from './screens/channel_delete'
 import { ChannelEdit } from './screens/channel_edit'
 import { Dashboard } from './screens/dashboard'
 import { Duplicates } from './screens/duplicates'
@@ -29,7 +30,7 @@ const nav = [
   ['/', 'dashboard'], ['/posts', 'posts'], ['/channels', 'channels'], ['/import', 'import'],
   ['/watches', 'watched sources'], ['/users', 'users'], ['/settings', 'settings'], ['/jobs', 'jobs'],
 ]
-const localRoute = /^(?:\/|\/(?:login|posts(?:\/\d+(?:\/delete)?)?|channels(?:\/\d+\/(?:edit|queue|preview))?|jobs|import|users|watches|duplicates|settings))$/
+const localRoute = /^(?:\/|\/(?:login|posts(?:\/\d+(?:\/delete)?)?|channels(?:\/\d+\/(?:edit|queue|preview|delete))?|jobs|import|users|watches|duplicates|settings))$/
 const current = () => (appPath(location.pathname) ?? '/') + location.search + location.hash
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const loginUrl = (path: string) => '/login?next=' + encodeURIComponent(path)
@@ -126,6 +127,7 @@ function Screen({ path, grids }: { path: string; grids: Map<string, GridSnapshot
   if (/^\/posts\/\d+\/delete$/.test(route)) return <Resource<PostDeletePage> path={endpoint}>{(data) => <PostDelete data={data} />}</Resource>
   if (/^\/posts\/\d+$/.test(route)) return <Resource<PostDetailPage> path={endpoint} initialJobs={(data) => [data.merge_job, data.tag_review?.job ?? null]}>{(data, reload) => <PostDetail data={data} reload={reload} />}</Resource>
   if (route === '/channels') return <Resource<ChannelsPage> path={endpoint}>{(data) => <Channels data={data} />}</Resource>
+  if (/^\/channels\/\d+\/delete$/.test(route)) return <Resource<ChannelDeletePage> path={endpoint}>{(data) => <ChannelDelete data={data} />}</Resource>
   if (/^\/channels\/\d+\/edit$/.test(route)) return <Resource<ChannelEditPage> path={endpoint}>{(data) => <ChannelEdit data={data} />}</Resource>
   if (/^\/channels\/\d+\/queue$/.test(route)) return <Resource<QueuePage> path={endpoint}>{(data) => <LiveQueue data={data} />}</Resource>
   if (/^\/channels\/\d+\/preview$/.test(route)) return <Resource<PreviewPage> path={endpoint}>{(data) => <Preview data={data} />}</Resource>

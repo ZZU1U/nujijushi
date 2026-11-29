@@ -4750,6 +4750,74 @@ async fn a_stale_sending_row_is_resolvable_from_the_queue_page() {
 }
 
 #[tokio::test]
+async fn removing_a_channel_cascades_its_queue_and_keeps_the_posts() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    let (post_id, queue_id) = h.queue_a_post("channel-removal", &channel).await;
+
+    let page = h.page(&format!("/channels/{}/delete", channel.id)).await;
+    assert_eq!(page["queued"], 1);
+    assert_eq!(page["sends"], 0);
+    assert_eq!(page["sending"], false);
+
+    let form = format!("csrf={}", h.ws.csrf);
+    let response = h
+        .send(h.post(&format!("/channels/{}/delete", channel.id), &form))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(Harness::json(&response)["location"], "/channels");
+
+    assert!(
+        h.state
+            .db
+            .with(|conn| nujijushi::db::channels::list(conn))
+            .unwrap()
+            .is_empty()
+    );
+    let queue_gone = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::queue::get(conn, queue_id))
+        .is_err();
+    assert!(queue_gone);
+    assert!(
+        h.state
+            .db
+            .with(|conn| nujijushi::db::posts::get(conn, post_id))
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_channel_with_a_send_in_flight_cannot_be_removed() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    let (_post_id, queue_id) = h.queue_a_post("channel-sending", &channel).await;
+    h.state
+        .db
+        .with(|conn| {
+            conn.execute(
+                "UPDATE queue SET state = 'sending' WHERE id = ?1",
+                [queue_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let form = format!("csrf={}", h.ws.csrf);
+    let response = h
+        .send(h.post(&format!("/channels/{}/delete", channel.id), &form))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        h.state
+            .db
+            .with(|conn| nujijushi::db::channels::get(conn, channel.id))
+            .is_ok()
+    );
+}
+
+#[tokio::test]
 async fn queue_status_tracks_worker_and_scheduled_deliveries_for_its_channel() {
     use nujijushi::db::{jobs, queue};
     use nujijushi::jobs::worker::JobWorker;

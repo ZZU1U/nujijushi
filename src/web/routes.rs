@@ -89,6 +89,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
             get(channel_edit_page).post(channel_update),
         )
         .route("/channels/{id}/queue", get(queue_page))
+        .route(
+            "/channels/{id}/delete",
+            get(super::channel_delete::page).post(super::channel_delete::delete),
+        )
         .route("/channels/{id}/flush", post(flush_action))
         .route("/channels/{id}/schedule", post(channel_schedule))
         .route(

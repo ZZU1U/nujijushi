@@ -138,6 +138,23 @@ async function browserPost(name: string, heights: number[]) {
   }
 }
 
+test('a channel can be removed from its confirmation page', async ({ page }) => {
+  cli('channel', 'add', 'delete-me', '@delete_me_channel', '--no-verify')
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  let id = 0
+  try {
+    id = Number(db.prepare("SELECT id FROM channels WHERE alias = 'delete-me'").get()?.id)
+  } finally {
+    db.close()
+  }
+  await signIn(page, '/channels/' + id + '/delete')
+  await expect(page.getByRole('heading', { name: /Remove channel delete-me/ })).toBeVisible()
+  await expect(page.getByText(/cancel/i)).toBeVisible()
+  await page.getByRole('button', { name: 'Remove channel' }).click()
+  await expect(page).toHaveURL(base + '/channels')
+  await expect(page.getByRole('link', { name: 'delete-me' })).toHaveCount(0)
+})
+
 test('the admin works at a nested URL prefix', async ({ page }) => {
   const prefix = '/tools/archive'
   const { child, url } = await startServer(prefix)

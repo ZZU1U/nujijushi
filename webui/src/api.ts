@@ -83,6 +83,9 @@ export interface PostDetailPage {
   default_channel: number | null; ratings: string[]; states: string[]; channels: ChannelChoice[]
 }
 export interface PostDeletePage { id: number; title: string | null; imported_at: string; sending: boolean }
+export interface ChannelDeletePage {
+  id: number; title: string; alias: string; tg_id: string; queued: number; sends: number; sending: boolean
+}
 export interface SettingsPage {
   channels: ChannelChoice[]; default_channel: number | null; cleanup_job: Job | null
 }

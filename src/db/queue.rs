@@ -550,6 +550,14 @@ pub fn recent_authors(conn: &Connection, channel_id: i64, limit: i64) -> Result<
     Ok(out)
 }
 
+pub fn count_sends(conn: &Connection, channel_id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sends WHERE channel_id = ?1",
+        [channel_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn sends_since(conn: &Connection, channel_id: i64, since: DateTime<Utc>) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COUNT(*) FROM sends WHERE channel_id = ?1 AND ok = 1 AND sent_at >= ?2",

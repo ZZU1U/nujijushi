@@ -104,6 +104,17 @@ pub(super) struct PostDeletePage {
 }
 
 #[derive(Serialize)]
+pub(super) struct ChannelDeletePage {
+    pub id: i64,
+    pub title: String,
+    pub alias: String,
+    pub tg_id: String,
+    pub queued: i64,
+    pub sends: i64,
+    pub sending: bool,
+}
+
+#[derive(Serialize)]
 pub(super) struct SettingsPage {
     pub channels: Vec<ChannelChoice>,
     pub default_channel: Option<i64>,

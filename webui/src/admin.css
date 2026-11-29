@@ -413,6 +413,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .facts dt { font-size: .7rem; }
 .post-heading h1 { font-family: var(--font-serif); font-size: 1.35rem; }
 .confirm-post-delete h1 { font-size: 1.2rem; }
+.danger-zone { margin-top: .9rem; color: var(--err); }
+.danger-zone a { color: var(--err); }
 
 .progress {
   height: 5px;
