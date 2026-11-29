@@ -57,7 +57,7 @@ export function Watches({ data, reload }: { data: WatchesPage; reload: (quiet?: 
             </>}
           </ActionForm>
           <ActionForm className="inline" action={text("/watches/", watch.id, "/remove")}>
-            <button className="ghost" type="submit" data-watch-action="" {...((watch.job && watch.job.active) ? { "disabled": true } : {})}>Remove watch</button>
+            <button className="danger" type="submit" data-watch-action="" data-confirm="Remove this watched source and its checkpoints? The posts already imported stay in the archive." {...((watch.job && watch.job.active) ? { "disabled": true } : {})}>Remove watch</button>
           </ActionForm>
         </article>
       </Fragment>)}

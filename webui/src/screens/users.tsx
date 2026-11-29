@@ -21,9 +21,9 @@ const columns: Column<UsersPage['users'][number]>[] = [
   {
     label: 'actions', hideLabel: true, className: 'actions',
     cell: (user) => !user.config_admin && <ActionForm action="/users" className="inline" fields={{ tg_id: user.tg_id }}>
-      <button name="role" value="admin" className="small ghost">Make admin</button>
-      <button name="role" value="guest" className="small ghost">Guest</button>
-      <button name="role" value="banned" className="small danger">Ban</button>
+      <button name="role" value="admin" className="small ghost" disabled={user.role === 'admin'}>Make admin</button>
+      <button name="role" value="guest" className="small ghost" disabled={user.role === 'guest'}>Guest</button>
+      <button name="role" value="banned" className="small danger" disabled={user.role === 'banned'} data-confirm="Ban this user? They lose bot access until you set them back to Guest.">Ban</button>
     </ActionForm>,
   },
 ]
