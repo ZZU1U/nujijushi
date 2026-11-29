@@ -1,4 +1,4 @@
-import type { Key, ReactNode } from 'react'
+import { useEffect, useRef, useState, type Key, type ReactNode } from 'react'
 
 export interface Column<Row> {
   label: string
@@ -37,7 +37,35 @@ export function DataTable<Row>({
 
   const classes = [compact && 'compact', className].filter(Boolean).join(' ')
   const scroller = 'table-scroll' + (scroll === 'page' ? ' table-scroll--page' : '')
-  return <div className={scroller} role="region" aria-label={label} tabIndex={0}>
+  return <TableScroller label={label} scroller={scroller} id={id} classes={classes} columns={columns}
+    rows={rows} rowKey={rowKey} rowAttributes={rowAttributes} hideHeader={hideHeader} />
+}
+
+function TableScroller<Row>({ label, scroller, id, classes, columns, rows, rowKey, rowAttributes, hideHeader }: {
+  label: string
+  scroller: string
+  id?: string
+  classes: string
+  columns: readonly Column<Row>[]
+  rows: readonly Row[]
+  rowKey: (row: Row, index: number) => Key
+  rowAttributes?: (row: Row) => RowAttributes
+  hideHeader?: boolean
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [overflowing, setOverflowing] = useState(false)
+  useEffect(() => {
+    const element = ref.current
+    if (!element) return undefined
+    const check = () => setOverflowing(element.scrollWidth > element.clientWidth + 1)
+    check()
+    const observer = new ResizeObserver(check)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [rows.length])
+  return <>
+    {overflowing && <p className="table-scroll-hint hint" aria-hidden="true">Scroll sideways to see every column →</p>}
+    <div ref={ref} className={scroller} role="region" aria-label={label} tabIndex={0}>
     <table id={id} className={classes} aria-label={label}>
       <colgroup>
         {columns.map((column) => <col key={column.label} style={column.width ? { width: column.width } : undefined} />)}
@@ -59,4 +87,5 @@ export function DataTable<Row>({
       </tbody>
     </table>
   </div>
+  </>
 }

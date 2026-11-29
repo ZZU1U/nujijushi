@@ -296,6 +296,10 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
           <button className="link" type="submit">{ACTION.signOut}</button>
         </ActionForm>
       </header>
+      <aside className="narrow-hint" role="note">
+        <span>This admin is built for a desktop screen.</span>
+        <a href={appUrl('/app')}>Open the mobile app →</a>
+      </aside>
       {notice && <div className="admin-notice" role="status">{notice}<button className="small ghost" onClick={() => setNotice('')}>Dismiss</button></div>}
       <main key={pathname}><Screen path={path} grids={grids.current} /></main>
       <footer className="foot">nujijushi · local archive · publishes to Telegram via the Bot API</footer>

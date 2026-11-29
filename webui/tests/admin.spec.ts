@@ -486,6 +486,7 @@ test('wide dashboard job columns scroll inside the table on mobile', async ({ pa
   const recentJobs = page.getByRole('region', { name: 'Recent jobs' })
   await expect(recentJobs.getByRole('columnheader', { name: 'result' })).toBeAttached()
   await expect.poll(() => recentJobs.evaluate((table) => table.scrollWidth - table.clientWidth)).toBeGreaterThan(0)
+  await expect(page.getByText('Scroll sideways to see every column →').first()).toBeVisible()
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })
 

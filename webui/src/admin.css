@@ -1,6 +1,9 @@
 .admin-shell { min-width: 0; width: 100%; }
 body.login-body .admin-shell { display: grid; justify-items: center; }
 .mobile-nav { display: none; }
+.narrow-hint { display: none; }
+.table-scroll { scrollbar-width: thin; }
+.table-scroll-hint { margin: .1rem 0 .35rem; font-size: .78rem; }
 .navigation-progress { height: 2px; background: var(--accent); position: fixed; inset: 0 0 auto; z-index: 20; }
 .admin-notice {
   position: fixed; bottom: 1rem; right: 1rem; max-width: min(32rem, calc(100vw - 2rem));
@@ -48,6 +51,21 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   white-space: nowrap;
 }
 .cols > * { min-inline-size: 0; }
+@media (max-width: 640px) {
+  .narrow-hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .55rem 1rem;
+    background: var(--panel-2);
+    border-bottom: 1px solid var(--line);
+    font-size: .85rem;
+  }
+  .narrow-hint a { font-weight: 600; }
+}
+
 @media (max-width: 720px) {
   .top nav { min-width: 0; }
   .top { align-items: center; }
