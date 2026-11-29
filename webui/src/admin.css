@@ -132,7 +132,7 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   --radius: 3px;
   --font-serif: "Geist Serif", "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 /* The same paper at night: the browser's colour scheme decides. */

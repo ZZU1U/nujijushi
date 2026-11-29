@@ -1,3 +1,16 @@
+/* Geist Mono (variable, weights 100–900), SIL OFL 1.1 — the license sits
+   beside the file in src/fonts/. Served by the bundle; installed copies are
+   preferred so nothing is downloaded when the font is already local. */
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  src:
+    local("Geist Mono"),
+    url("./fonts/geist-mono.woff2") format("woff2");
+  font-display: swap;
+}
+
 :root {
   --bg: #0b0d10;
   --panel: #14181d;
@@ -10,6 +23,7 @@
   --ok: #4ade80;
   --err: #f87171;
   --radius: 10px;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -79,7 +93,7 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
 
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; color: var(--muted); font-weight: 500; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; padding: .4rem .5rem; border-bottom: 1px solid var(--line); }
-td { padding: .5rem; border-bottom: 1px solid #1c2229; vertical-align: top; }
+td { padding: .5rem; border-bottom: 1px solid #1c2229; vertical-align: top; font-family: var(--font-mono); }
 tr:last-child td { border-bottom: 0; }
 table.compact td { padding: .3rem .5rem; font-size: .9rem; }
 .job-table { min-width: 40rem; }
@@ -126,7 +140,7 @@ input, select, textarea {
   background: #0f1318; color: var(--text); border: 1px solid var(--line);
   border-radius: 8px; padding: .45rem .6rem; font: inherit; width: 100%;
 }
-textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; resize: vertical; }
+textarea { font-family: var(--font-mono); font-size: .85rem; resize: vertical; }
 label { display: block; margin-bottom: .6rem; color: var(--muted); font-size: .85rem; }
 label input, label select, label textarea { margin-top: .25rem; color: var(--text); }
 label.check { display: flex; align-items: center; gap: .45rem; }
