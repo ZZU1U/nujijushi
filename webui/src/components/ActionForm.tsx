@@ -105,8 +105,13 @@ export function ActionForm({
       }
       setDirty(false)
       onSaved?.(result)
-      if (result.location && result.location !== page.path) {
-        page.navigate(result.location)
+      const target = result.location ? new URL(result.location, location.origin) : undefined
+      const current = new URL(page.path, location.origin)
+      // Same-page gallery actions also carry ?section=media; refreshing keeps the
+      // submitted path (and the job handler's form) alive. Only the tags section
+      // is a real navigation target for the editor.
+      if (target && (target.pathname !== current.pathname || target.searchParams.get('section') === 'tags')) {
+        page.navigate(result.location!)
       } else {
         await page.refresh()
       }
