@@ -1,0 +1,11 @@
+.refine-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.refine-frame[data-painting] { visibility: visible; }

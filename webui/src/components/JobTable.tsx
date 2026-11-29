@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, expired, type Job, type JobsPage } from '../api'
 import { ActionForm, JobBar, JobState, useActions, PageLink } from '../ui'
 import { Badge } from './Badge'
 import { DataTable, type Column } from './DataTable'
+import { useLiveJobs } from './JobProgress'
+import StatusMark from '../admin-ui/react-bits/StatusMark'
+import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatDateTime } from '../time'
 
 function RetryImport({ job, fromImport = false }: { job: Job; fromImport?: boolean }) {
@@ -18,7 +21,31 @@ function RetryImport({ job, fromImport = false }: { job: Job; fromImport?: boole
 const id: Column<Job> = { label: '#', cell: (job) => job.id }
 const kind: Column<Job> = { label: 'kind', cell: (job) => <Badge>{job.kind_label}</Badge> }
 const target: Column<Job> = { label: 'target', className: 'hint job-target', cell: (job) => job.watch_id ? 'watch #' + job.watch_id : job.payload }
-const state: Column<Job> = { label: 'state', cell: (job) => <JobState state={job.state} /> }
+function TableJobState({ job, celebrate = false }: { job: Job; celebrate?: boolean }) {
+  const desktopMotion = useDesktopMotion()
+  const previousActive = useRef(job.active)
+  const [observed, setObserved] = useState(job.active)
+  const [burst, setBurst] = useState(false)
+  useEffect(() => {
+    if (job.active) setObserved(true)
+    if (!desktopMotion) setBurst(false)
+    else if (celebrate && previousActive.current && job.state === 'done') setBurst(true)
+    previousActive.current = job.active
+  }, [job.active, job.state, desktopMotion, celebrate])
+
+  const { state } = job
+  const marked = state === 'pending' || state === 'running' || state === 'done' || state === 'failed'
+  return <span className="table-job-state" data-completing={desktopMotion && burst || undefined}
+    onAnimationEnd={(event) => { if (event.animationName === 'import-complete') setBurst(false) }}>
+    {desktopMotion && marked && (job.active || observed) && <span aria-hidden="true">
+      <StatusMark status={state} progress={job.track ? job.percent / 100 : undefined}
+        color="var(--accent)" doneColor="var(--ok)" errorColor="var(--err)" size={15} />
+    </span>}
+    <JobState state={state} />
+  </span>
+}
+
+const state: Column<Job> = { label: 'state', cell: (job) => <TableJobState job={job} /> }
 const progress: Column<Job> = {
   label: 'progress', className: 'progress-cell', cell: (job) => <JobBar job={job} />,
 }
@@ -38,7 +65,7 @@ const history: Column<Job>[] = [
   },
 ]
 const imports: Column<Job>[] = [
-  id, state, target, progress,
+  id, { ...state, cell: (job) => <TableJobState job={job} celebrate={job.kind === 'import'} /> }, target, progress,
   {
     ...result,
     cell: (job) => <>
@@ -56,11 +83,6 @@ const layouts = {
   history: { label: 'Job history', columns: history, className: 'job-table' },
   imports: { label: 'Import jobs', columns: imports },
   recent: { label: 'Recent jobs', columns: recent, className: 'dashboard-jobs' },
-}
-
-export function useLiveJobs(jobs: Job[]) {
-  const { jobs: updates } = useActions()
-  return jobs.map((job) => updates.get(job.id) ?? job)
 }
 
 export function JobTable({ jobs, layout, empty }: {

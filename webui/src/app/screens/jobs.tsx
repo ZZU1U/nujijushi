@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, expired, type Job, type JobsPage } from '../../api'
-import { useLiveJobs } from '../../components/JobTable'
+import { useLiveJobs } from '../../components/JobProgress'
 import { useActions } from '../../context'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'

@@ -3,7 +3,10 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   base: './',
   build: {
-    rollupOptions: {
+    license: { fileName: 'assets/dependencies-LICENSE.md' },
+    rolldownOptions: {
+      // Both entries run in the browser. Motion's React Server Components directives add no behavior here.
+      checks: { moduleLevelDirective: false },
       input: {
         admin: 'index.html',
         app: 'app.html',

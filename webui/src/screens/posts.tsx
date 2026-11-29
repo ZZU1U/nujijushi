@@ -5,6 +5,9 @@ import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { TagAutocomplete } from '../components/TagAutocomplete'
 import { Thumbnail } from '../components/Thumbnail'
+import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
+import RubberSegment from '../admin-ui/react-bits/RubberSegment'
+import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatShortDateTime } from '../time'
 import { plural } from '../utils'
 
@@ -18,6 +21,9 @@ export interface GridSnapshot {
 
 const filterNames = ['search', 'state', 'source', 'nsfw', 'sent', 'tag'] as const
 type FilterName = typeof filterNames[number]
+const sensitivityOptions = [
+  { value: '', label: 'All' }, { value: 'no', label: 'SFW' }, { value: 'yes', label: 'NSFW' },
+]
 
 function filtersAt(path: string) {
   const search = new URL(path, location.origin).searchParams
@@ -34,7 +40,11 @@ function PostCard({ card, setup, selected, select }: {
       data-post-pick="" checked={selected} onChange={select} />
     <label className="post-pick-area" htmlFor={inputId} aria-hidden="true" />
     <div className="thumb">
-      {card.thumb ? <Thumbnail hash={card.thumb} alt="" /> : <span className="noimg">no media</span>}
+      {card.thumb
+        ? card.nsfw
+          ? <SensitiveThumbnail key={card.thumb} hash={card.thumb} postId={card.id} />
+          : <Thumbnail hash={card.thumb} alt="" />
+        : <span className="noimg">no media</span>}
       {card.media_count > 1 && <span className="count">{card.media_count}</span>}
       {card.nsfw && <Badge tone="red" className="corner">nsfw</Badge>}
     </div>
@@ -58,6 +68,7 @@ function PostCard({ card, setup, selected, select }: {
 
 export function Posts({ path, snapshots }: { path: string; snapshots: Map<string, GridSnapshot> }) {
   const page = useActions()
+  const desktopMotion = useDesktopMotion()
   const [filter, setFilter] = useState(() => filtersAt(path))
   const [grid, setGrid] = useState(() => snapshots.get(path))
   const [loadedPath, setLoadedPath] = useState(() => snapshots.has(path) ? path : '')
@@ -305,9 +316,15 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         <option value="">any source</option>
         {data?.sources.map((source) => <option key={source} value={source}>{source}</option>)}
       </select>
-      <select name="nsfw" aria-label="Sensitivity" value={filter.nsfw} onChange={(event) => edit('nsfw', event.target.value, true)}>
-        <option value="">sfw + nsfw</option><option value="yes">nsfw only</option><option value="no">sfw only</option>
-      </select>
+      {desktopMotion
+        ? <RubberSegment items={sensitivityOptions} value={filter.nsfw} aria-label="Sensitivity" size="sm"
+          draggable={false} trackColor="var(--field)" thumbColor="var(--accent)"
+          textColor="var(--text)" activeTextColor="var(--on-accent)"
+          onChange={(value) => edit('nsfw', value, true)} />
+        : <select name="nsfw" aria-label="Sensitivity" value={filter.nsfw}
+          onChange={(event) => edit('nsfw', event.target.value, true)}>
+          {sensitivityOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </select>}
       <select name="sent" aria-label="Delivery" value={filter.sent} onChange={(event) => edit('sent', event.target.value, true)}>
         <option value="">hide sent</option><option value="not_queued">Not queued</option>
         <option value="all">with sent</option><option value="yes">sent only</option>

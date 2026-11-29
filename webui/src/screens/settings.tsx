@@ -4,12 +4,16 @@ import { ChannelSelect } from '../components/ChannelSelect'
 import { api, expired, friendly, type CleanupPreview, type SettingsPage } from '../api'
 import { useThumbnailsOnly } from '../preferences'
 import { plural } from '../utils'
+import SquishSwitch from '../admin-ui/react-bits/SquishSwitch'
+import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 
 const archiveBytes = new Intl.NumberFormat(undefined, { notation: 'compact', style: 'unit', unit: 'byte' })
+const thumbnailPreference = 'Use thumbnails for media previews'
 
 export function Settings({ data }: { data: SettingsPage }) {
   const { channels, default_channel } = data
   const [thumbnailsOnly, setThumbnailsOnly] = useThumbnailsOnly()
+  const desktopMotion = useDesktopMotion()
   return <>
     <section className="panel">
       <h2>Settings</h2>
@@ -19,10 +23,14 @@ export function Settings({ data }: { data: SettingsPage }) {
         </label>
         <button type="submit">Save settings</button>
       </ActionForm>
-      <label className="check">
-        <input type="checkbox" checked={thumbnailsOnly} onChange={(event) => setThumbnailsOnly(event.target.checked)} />
-        Use thumbnails for media previews
-      </label>
+      {desktopMotion
+        ? <SquishSwitch checked={thumbnailsOnly} onChange={setThumbnailsOnly} label={thumbnailPreference}
+          width={44} height={24} trackColor="var(--field)" trackOnColor="var(--accent)"
+          thumbColor="var(--muted)" thumbOnColor="var(--on-accent)" />
+        : <label className="check">
+          <input type="checkbox" checked={thumbnailsOnly} onChange={(event) => setThumbnailsOnly(event.target.checked)} />
+          {thumbnailPreference}
+        </label>}
       <p className="hint">Keep full-resolution media unloaded in the post gallery. Click a preview to open the original when needed. This preference is stored in this browser.</p>
     </section>
     <StorageCleanup job={data.cleanup_job} />

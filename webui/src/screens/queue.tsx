@@ -5,6 +5,7 @@ import { DeliveryActions } from '../components/DeliveryActions'
 import { ActionForm, PageLink } from '../ui'
 import { Thumbnail } from '../components/Thumbnail'
 import { channelPath, postPath } from '../routes'
+import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
 import { formatChannelSlot, formatCountdown, formatDateTime, useNow } from '../time'
 
 export function Queue({ data }: { data: QueuePage }) {
@@ -63,7 +64,9 @@ function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel'
     {
       label: 'artwork', hideLabel: true, className: 'mini',
       cell: (item) => <>
-        {item.thumb && <Thumbnail hash={item.thumb} alt="" />}
+        {item.thumb && (item.nsfw
+          ? <SensitiveThumbnail key={item.thumb} hash={item.thumb} postId={item.post_id} />
+          : <Thumbnail hash={item.thumb} alt="" />)}
         {item.nsfw && <Badge tone="red">nsfw</Badge>}
       </>,
     },

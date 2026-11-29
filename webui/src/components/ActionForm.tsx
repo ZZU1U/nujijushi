@@ -2,28 +2,6 @@ import { useEffect, useRef, useState, type FormEvent, type FormHTMLAttributes, t
 import { action, expired, friendly, type ActionFields, type ActionResult } from '../api'
 import { useActions } from '../context'
 import { apiUrl } from '../paths'
-import { SelectField, TextField } from './FormFields'
-
-export { SelectField, TextField }
-export { TextArea } from './FormFields'
-
-export function CompressionOptions({ merge = false }: { merge?: boolean }) {
-  const [mode, setMode] = useState(merge ? 'lossless' : 'fit')
-  return <div>
-    <label>{merge ? 'Output' : 'Mode'}
-      <SelectField name="output" value={mode} onChange={(event) => setMode(event.target.value)}>
-        {merge && <option value="lossless">Lossless PNG</option>}
-        <option value="fit">Fit to Telegram</option>
-        <option value="quality">Use exact JPEG quality</option>
-      </SelectField>
-    </label>
-    <label data-jpeg-quality="" hidden={mode !== 'quality'}>
-      JPEG quality <TextField name="quality" type="number" defaultValue="85" min="1" max="100"
-        disabled={mode !== 'quality'} required={mode === 'quality'} />
-    </label>
-    <p className="hint">Fit to Telegram adjusts quality or size automatically and may add borders. JPEG fills transparency with white.</p>
-  </div>
-}
 
 type FormProps = Omit<FormHTMLAttributes<HTMLFormElement>, 'action' | 'onSubmit'> & {
   action: string

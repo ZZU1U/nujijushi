@@ -6,6 +6,11 @@ export function useJob(initial: Job): Job {
   return useActions().jobs.get(initial.id) ?? initial
 }
 
+export function useLiveJobs(jobs: Job[]) {
+  const { jobs: updates } = useActions()
+  return jobs.map((job) => updates.get(job.id) ?? job)
+}
+
 export function JobState({ state }: Pick<Job, 'state'>) {
   const tone = state === 'failed' ? 'red' : state === 'done' ? 'green' : undefined
   return <Badge tone={tone} data-role="state">{state}</Badge>

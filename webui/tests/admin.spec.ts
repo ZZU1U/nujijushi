@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import type { Job } from '../src/api'
 
 const token = 'local-browser-test-token'
 const binary = resolve(process.env.NUJIJUSHI_TEST_BIN || '../target/debug/nujijushi')
@@ -248,11 +249,14 @@ test('queue on page 3 and return from a post in the same browser document', asyn
 
 test('thumbnail preference keeps full-resolution media unloaded in the gallery', async ({ page }) => {
   await signIn(page, '/settings')
-  const preference = page.getByLabel('Use thumbnails for media previews')
+  const name = 'Use thumbnails for media previews'
+  const preference = page.getByRole('switch', { name })
   await expect(preference).not.toBeChecked()
-  await preference.check()
+  await preference.press('Space')
   await page.reload()
   await expect(preference).toBeChecked()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(page.getByRole('checkbox', { name })).toBeChecked()
 
   await page.goto(base + '/posts/2')
   await expect(page.locator('.media-grid img').first()).toHaveAttribute('src', /\/thumb\//)
@@ -754,12 +758,14 @@ test('compress all updates the post and Settings cleans a confirmed sent gallery
   const id = String(item.id)
   try {
     await signIn(page, '/posts/' + id)
+    await trackArtworkReveals(page)
     await (await imageOptions(page, 2)).getByRole('button', { name: 'Move earlier' }).click()
     await expect(page.getByText('All changes saved')).toBeVisible()
     await page.getByText('Compress all images', { exact: true }).click()
     await page.getByRole('button', { name: 'Compress all', exact: true }).click()
     await expect(page.getByText('2 compressed · 0 skipped', { exact: true })).toBeVisible()
     await expect(page.locator('button[value="undo_compression"]')).toHaveCount(2)
+    expect(await artworkReveals(page)).toEqual([])
     const sources = await page.locator('.media-grid img').evaluateAll((images) => images.map((image) => image.getAttribute('src')))
 
     cli('queue', 'add', id, '--channel', 'art')
@@ -1161,4 +1167,249 @@ test('the admin follows the browser colour scheme', async ({ page }) => {
     .toBe('rgb(27, 23, 18)')
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).color))
     .toBe('rgb(236, 227, 211)')
+})
+
+test('the sensitivity filter and thumbnail reveal work from the keyboard on Posts and Queue', async ({ page }) => {
+  const postId = await browserPost('Sensitivity preview test', [19, 23])
+  cli('nsfw', String(postId), 'yes')
+  cli('channel', 'add', 'sensitivity-test', '@sensitivity_test_channel', '--no-verify')
+  cli('queue', 'add', String(postId), '--channel', 'sensitivity-test')
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    const channel = db.prepare("SELECT id FROM channels WHERE alias = 'sensitivity-test'").get()!
+    await signIn(page, '/posts?search=Sensitivity+preview+test')
+    const filter = page.getByRole('radiogroup', { name: 'Sensitivity' })
+    const all = filter.getByRole('radio', { name: 'All', exact: true })
+    const sfw = filter.getByRole('radio', { name: 'SFW', exact: true })
+    const nsfw = filter.getByRole('radio', { name: 'NSFW', exact: true })
+    await expect(all).toBeChecked()
+    await all.press('ArrowRight')
+    await expect(sfw).toBeFocused()
+    await expect(page).toHaveURL(/nsfw=no/)
+    await expect(page.locator('[data-post-card]')).toHaveCount(0)
+    await sfw.press('ArrowRight')
+    await expect(nsfw).toBeChecked()
+    await expect(page).toHaveURL(/nsfw=yes/)
+    await page.goBack()
+    await expect(sfw).toBeChecked()
+    await page.goForward()
+    await expect(nsfw).toBeChecked()
+
+    const card = page.locator(`[data-post-card="${postId}"]`)
+    const show = page.getByRole('button', { name: 'Show NSFW thumbnail for post #' + postId })
+    const hide = page.getByRole('button', { name: 'Hide NSFW thumbnail for post #' + postId })
+    const art = page.locator('.sensitive-thumbnail-image')
+    const select = card.getByRole('checkbox', { name: 'Select post #' + postId })
+    await expect(art).toHaveCSS('filter', 'blur(22px)')
+    await show.press('Enter')
+    await expect(art).toHaveCSS('filter', 'none')
+    await expect(select).not.toBeChecked()
+    await expect(hide).toBeFocused()
+    await hide.press('Space')
+    await expect(art).toHaveCSS('filter', 'blur(22px)')
+    await select.check()
+    await expect(select).toBeChecked()
+    await card.getByRole('link', { name: 'Open post #' + postId }).click()
+    await expect(page.locator('.media-grid img').first()).toBeVisible()
+    await expect(page.locator('.media-grid .sensitive-thumbnail')).toHaveCount(0)
+
+    await page.goto(base + '/channels/' + channel.id + '/queue')
+    const row = page.locator('[data-queue]').filter({ has: page.getByRole('link', { name: '#' + postId, exact: true }) })
+    await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'blur(22px)')
+    await show.press('Enter')
+    await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'none')
+    await hide.press('Space')
+    await row.getByRole('button', { name: 'pin', exact: true }).click()
+    await expect(row.getByText('pinned', { exact: true })).toBeVisible()
+    await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'blur(22px)')
+
+    db.prepare("UPDATE queue SET state = 'sent', sent_at = ? WHERE post_id = ? AND channel_id = ?")
+      .run(new Date().toISOString(), postId, Number(channel.id))
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(base + '/posts?search=Sensitivity+preview+test&sent=all')
+    await expect(page.getByRole('combobox', { name: 'Sensitivity' })).toHaveValue('')
+    await expect(card).toHaveClass(/pushed/)
+    await card.hover()
+    await expect(art).toHaveCSS('filter', 'blur(22px)')
+    await show.click()
+    await expect(art).toHaveCSS('filter', 'none')
+  } finally {
+    db.close()
+  }
+})
+
+function browserJob(id: number, changes: Partial<Job> = {}): Job {
+  return {
+    id, kind: 'import', kind_label: 'import', state: 'running', payload: '/art/import',
+    message: null, progress: 1, total: 4, percent: 25, age: 'now', created: '2026-01-01',
+    post_id: null, active: true, retryable: false, track: true, ...changes,
+  }
+}
+
+test('import feedback follows job state and celebrates observed success once', async ({ page }) => {
+  const jobs = new Map([
+    [100001, browserJob(100001)],
+    [100002, browserJob(100002)],
+    [100003, browserJob(100003, { state: 'done', active: false, progress: 4, percent: 100 })],
+    [100004, browserJob(100004)],
+  ])
+  await page.addInitScript(() => {
+    document.addEventListener('animationstart', (event) => {
+      if (event.animationName !== 'import-complete' || !(event.target instanceof Element)) return
+      const id = event.target.closest('tr')?.dataset.job
+      document.documentElement.dataset.importEffects = (document.documentElement.dataset.importEffects ?? '') + id + ' '
+    })
+  })
+  await page.route(/\/api\/v1\/import\?/, (route) => route.fulfill({
+    json: { jobs: [...jobs.values()], parallel: 2, waiting: 0, cookies: '/archive/cookies', next_cursor: null },
+  }))
+  await page.route(/\/api\/v1\/jobs\/10000[1-4]\/status$/, (route) => {
+    const id = Number(new URL(route.request().url()).pathname.split('/').at(-2))
+    return route.fulfill({ json: jobs.get(id) })
+  })
+  await signIn(page, '/import')
+  const row = (id: number) => page.locator(`[data-job="${id}"]`)
+  const effects = () => page.locator('html').getAttribute('data-import-effects')
+  await expect(row(100001).locator('.status-mark')).toHaveAttribute('data-status', 'running')
+  await expect(row(100001).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1')
+  jobs.set(100001, browserJob(100001, { progress: 4, percent: 100 }))
+  await expect(row(100001).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '4')
+  expect(await effects()).toBeNull()
+  jobs.set(100001, browserJob(100001, { state: 'done', active: false, progress: 4, percent: 100 }))
+  jobs.set(100002, browserJob(100002, { state: 'failed', active: false }))
+  await expect(row(100001).locator('.status-mark')).toHaveAttribute('data-status', 'done')
+  await expect(row(100002).locator('.status-mark')).toHaveAttribute('data-status', 'failed')
+  await expect.poll(effects).toBe('100001 ')
+  await expect(row(100001).locator('[data-completing]')).toHaveCount(0)
+  await expect(row(100003).locator('.status-mark')).toHaveCount(0)
+
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(row(100004).locator('.status-mark')).toHaveCount(0)
+  jobs.set(100004, browserJob(100004, { state: 'done', active: false, progress: 4, percent: 100 }))
+  await expect(row(100004)).toHaveAttribute('data-state', 'done')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  expect(await effects()).toBe('100001 ')
+})
+
+test('dashboard counters show exact totals on load and after a live refresh', async ({ page }) => {
+  let job = browserJob(100099)
+  let posts = 98
+  await page.route('**/api/v1/dashboard', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    await route.fulfill({ response, json: { ...data, stats: { ...data.stats, posts, unknown: 1 }, jobs: [job] } })
+  })
+  await page.route('**/api/v1/jobs/100099/status', (route) => route.fulfill({ json: job }))
+  await signIn(page, '/')
+  const stat = page.locator('.stat').filter({ has: page.getByText('posts', { exact: true }) })
+  const value = stat.locator('.counter__sr')
+  await expect(value).toHaveText('98')
+  await expect(page.locator('.stat.warn')).toContainText('unconfirmed')
+  await value.evaluate((element) => element.setAttribute('data-observed', 'true'))
+  posts = 101
+  job = { ...job, state: 'done', active: false }
+  await expect(value).toHaveText('101')
+  await expect(value).toHaveAttribute('data-observed', 'true')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(stat.locator('.num')).toHaveText('101')
+  await expect(stat.locator('.counter')).toHaveCount(0)
+  const notice = await page.request.get(base + '/admin-assets/assets/react-bits-LICENSE.txt')
+  expect(notice.ok()).toBeTruthy()
+  expect(await notice.text()).toContain('David Haz')
+})
+
+async function trackArtworkReveals(page: Page) {
+  await page.evaluate(() => {
+    document.documentElement.dataset.revealedArtwork = '[]'
+    new MutationObserver((mutations) => {
+      const values: string[] = JSON.parse(document.documentElement.dataset.revealedArtwork ?? '[]')
+      for (const { target } of mutations) {
+        if (target instanceof HTMLCanvasElement && target.matches('.refine-frame[data-painting]')) {
+          const tile = target.closest('figure')
+          if (tile?.id) values.push(tile.id)
+        }
+      }
+      document.documentElement.dataset.revealedArtwork = JSON.stringify(values)
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-painting'] })
+  })
+}
+
+async function artworkReveals(page: Page): Promise<string[]> {
+  return JSON.parse(await page.locator('html').getAttribute('data-revealed-artwork') ?? '[]')
+}
+
+test('single image compression submits native JPEG quality and reveals only the changed preview', async ({ page }) => {
+  const postId = await browserPost('Compression reveal test', [19, 23])
+  const path = '/posts/' + postId
+  await page.addInitScript(() => localStorage.setItem('nujijushi.thumbnails-only', 'true'))
+  const requests = new Set<string>()
+  page.on('request', (request) => {
+    if (request.resourceType() === 'image') requests.add(new URL(request.url()).pathname)
+  })
+  await signIn(page, path)
+  await trackArtworkReveals(page)
+  const openCompression = async () => {
+    const options = await imageOptions(page, 2)
+    const details = options.locator('details').filter({ hasText: 'Compress image' })
+    if (await details.getAttribute('open') === null) await details.locator('summary').click()
+    await options.getByLabel('Mode').selectOption('quality')
+    return options
+  }
+  const options = await openCompression()
+  const quality = options.getByRole('spinbutton', { name: 'JPEG quality' })
+  await expect(quality).toHaveValue('85')
+  const compress = options.getByRole('button', { name: 'Compress', exact: true })
+  await quality.fill('101')
+  expect(await quality.evaluate((input: HTMLInputElement) => input.validity.rangeOverflow)).toBeTruthy()
+  await quality.fill('67')
+  const scrubHandle = options.locator('.scrub-field__handle')
+  await scrubHandle.scrollIntoViewIfNeeded()
+  const handle = await scrubHandle.boundingBox()
+  expect(handle).not.toBeNull()
+  const x = handle!.x + handle!.width / 2
+  const y = handle!.y + handle!.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 16, y, { steps: 4 })
+  await page.mouse.up()
+  await expect(quality).toHaveValue('75')
+  const submitted = page.waitForRequest((request) => request.url().endsWith(`/api/v1/posts/${postId}/media`)
+    && request.method() === 'POST')
+  await compress.click()
+  expect(new URLSearchParams((await submitted).postData() ?? '').get('quality')).toBe('75')
+
+  const tile = page.locator('#media-2')
+  await expect(tile.locator('figcaption')).toContainText('jpg')
+  await expect.poll(() => artworkReveals(page)).toEqual(['media-2'])
+  await expect(tile.locator('.refine-frame')).toHaveCount(0)
+  await expect(tile.getByRole('link', { name: 'Open image 2 at full size' })).toBeVisible()
+  await expect(tile.locator('img')).toHaveAttribute('src', /^\/thumb\//)
+  expect([...requests].filter((url) => url.startsWith('/media/'))).toEqual([])
+
+  const duplicate = await openCompression()
+  await duplicate.getByRole('spinbutton', { name: 'JPEG quality' }).fill('75')
+  await duplicate.getByRole('button', { name: 'Compress', exact: true }).click()
+  await expect(page.locator('#media-tools .post-job-status')).toContainText('The gallery already has this compressed image')
+  await expect(tile.locator('.refine-frame')).toHaveCount(0)
+  expect(await artworkReveals(page)).toEqual(['media-2'])
+
+  const jobId = 100005
+  const failure = browserJob(jobId, { kind: 'compress_media', state: 'failed', active: false,
+    message: 'Compression fixture failed', post_id: postId, progress: 0, total: 1, percent: 0, track: false })
+  let accepted = false
+  await page.route(`**/api/v1/posts/${postId}`, async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    await route.fulfill({ response, json: accepted ? { ...data, merge_job: failure } : data })
+  })
+  await page.route(`**/api/v1/posts/${postId}/media`, (route) => {
+    accepted = true
+    return route.fulfill({ status: 202, json: { location: path, message: 'Image compression queued', job_ids: [jobId] } })
+  })
+  await page.route(`**/api/v1/jobs/${jobId}/status`, (route) => route.fulfill({ json: failure }))
+  await duplicate.getByRole('button', { name: 'Compress', exact: true }).click()
+  await expect(tile.getByRole('alert')).toHaveText('Compression fixture failed')
+  await expect(page.locator('#media-tools .post-job-status')).toContainText('Compression fixture failed')
+  expect(await artworkReveals(page)).toEqual(['media-2'])
 })

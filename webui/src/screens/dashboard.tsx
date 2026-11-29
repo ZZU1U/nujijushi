@@ -5,8 +5,26 @@ import { Badge } from '../components/Badge'
 import { ChannelLinks } from '../components/ChannelLinks'
 import { DataTable, type Column } from '../components/DataTable'
 import { DeliveryActions } from '../components/DeliveryActions'
-import { JobTable, useLiveJobs } from '../components/JobTable'
+import { JobTable } from '../components/JobTable'
+import { useLiveJobs } from '../components/JobProgress'
+import Counter from '../admin-ui/react-bits/Counter'
+import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatChannelSlot, formatCountdown, formatDateTime, useNow } from '../time'
+
+const countFormat = { useGrouping: false }
+
+function Stat({ value, label, warn }: { value: number; label: string; warn?: boolean }) {
+  const desktopMotion = useDesktopMotion()
+  return <div className={warn ? 'stat warn' : 'stat'}>
+    <span className="num">
+      {desktopMotion
+        ? <Counter value={value} format={countFormat} intro={false} motionBlur={false}
+          fontSize="inherit" duration={0.35} bounce={0} stagger={0.02} />
+        : value}
+    </span>
+    <span className="lbl">{label}</span>
+  </div>
+}
 
 export function Dashboard({ data }: { data: DashboardPage }) {
   const { setup, scheduler, stats, channels, recent_unknown, sends, storage } = data
@@ -62,11 +80,11 @@ export function Dashboard({ data }: { data: DashboardPage }) {
     </> : null}
 
     <section className="stats">
-      <div className="stat"><span className="num">{stats.posts}</span><span className="lbl">posts</span></div>
-      <div className="stat"><span className="num">{stats.approved}</span><span className="lbl">approved</span></div>
-      <div className="stat"><span className="num">{stats.queued}</span><span className="lbl">queued</span></div>
-      <div className="stat"><span className="num">{stats.sent}</span><span className="lbl">sent</span></div>
-      <div className={text("stat ", ((stats.unknown > 0) ? "warn" : ""))}><span className="num">{stats.unknown}</span><span className="lbl">unconfirmed</span></div>
+      <Stat value={stats.posts} label="posts" />
+      <Stat value={stats.approved} label="approved" />
+      <Stat value={stats.queued} label="queued" />
+      <Stat value={stats.sent} label="sent" />
+      <Stat value={stats.unknown} label="unconfirmed" warn={stats.unknown > 0} />
     </section>
 
     {recent_unknown.length > 0 ? <>

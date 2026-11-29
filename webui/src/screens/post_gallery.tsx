@@ -1,17 +1,30 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import type { ActionFields, Media, PostDetailPage } from '../api'
+import { lazy, Suspense, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import type { ActionFields, ActionResult, Media, PostDetailPage } from '../api'
 import { Thumbnail, thumbnailUrl } from '../components/Thumbnail'
 import { Badge } from '../components/Badge'
 import { useThumbnailsOnly } from '../preferences'
 import { appUrl } from '../paths'
+import { ActionForm, JobProgress, externalUrl } from '../ui'
+import { CompressionOptions } from '../admin-ui/CompressionOptions'
+import SpringCheck from '../admin-ui/react-bits/SpringCheck'
+import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatDateTime } from '../time'
-import { ActionForm, CompressionOptions, JobProgress, externalUrl } from '../ui'
 import type { PostAutosave } from './post_autosave'
+
+const RefineFrame = lazy(() => import('../admin-ui/react-bits/RefineFrame').catch(() => ({ default: () => null })))
+
+interface Compression {
+  jobId: number
+  slot: number
+  hashes: string[]
+}
 
 export function PostGallery({ data, editor }: { data: PostDetailPage; editor: PostAutosave }) {
   const { post, media, media_total, outgoing_count, merge_job, submitter, gallery_version, deliveries } = data
   const [selected, setSelected] = useState(new Set<number>())
   const [thumbnailsOnly] = useThumbnailsOnly()
+  const desktopMotion = useDesktopMotion()
+  const [compression, setCompression] = useState<Compression>()
   const [open, setOpen] = useState<number>()
   const [busy, setBusy] = useState(false)
   const [dragTarget, setDragTarget] = useState<number>()
@@ -23,6 +36,19 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
   const selectedItems = ordered.filter((item) => item.can_select && selected.has(item.id))
   const editing = busy || Boolean(merge_job?.active)
   const commandsDisabled = editing || Boolean(editor.order)
+  const compressionDone = compression && merge_job?.id === compression.jobId && merge_job.state === 'done'
+  // Rebuilding the gallery can replace every media ID. Match the changed slot by its hashes.
+  const reveal = compressionDone && media.length === compression.hashes.length
+    && media.every((item, index) => index === compression.slot
+      ? item.compressed && item.hash !== compression.hashes[index]
+      : item.hash === compression.hashes[index])
+    ? media[compression.slot] : undefined
+
+  useEffect(() => {
+    if (!compression) return
+    if (!desktopMotion || (merge_job && merge_job.id > compression.jobId)
+      || (merge_job?.id === compression.jobId && !merge_job.active && !reveal)) setCompression(undefined)
+  }, [compression, desktopMotion, merge_job, reveal])
 
   function move(source: number, target: number) {
     const ids = ordered.map((item) => item.id)
@@ -57,8 +83,9 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
     })
   }
 
-  function command(name: string, label: string, fields: ActionFields, options?: ReactNode) {
-    return <ActionForm action={endpoint} fields={{ ...fields, gallery_version }} onBusyChange={setBusy} feedback="inline">
+  function command(name: string, label: string, fields: ActionFields, options?: ReactNode,
+    onSaved?: (result: ActionResult) => void) {
+    return <ActionForm action={endpoint} fields={{ ...fields, gallery_version }} onBusyChange={setBusy} feedback="inline" onSaved={onSaved}>
       {options}
       <button type="submit" name="action" value={name} className="small ghost" disabled={commandsDisabled}>{label}</button>
     </ActionForm>
@@ -116,31 +143,33 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
           }}
           onDragEnd={endDrag}>
           <div className="artwork-tile">
-            {thumbnailsOnly
-              ? <a href={appUrl('/media/' + item.hash)} target="_blank" rel="noopener noreferrer" draggable={false}
-                aria-label={`Open ${item.is_video ? 'video' : 'image'} ${index + 1} at full size`}>
-                <Thumbnail hash={item.thumb} alt="" draggable={false} width={item.width ?? undefined} height={item.height ?? undefined} />
-              </a>
-              : item.is_video
-              ? <video controls preload="none" poster={thumbnailUrl(item.thumb)} src={appUrl('/media/' + item.hash)} />
-              : <a href={appUrl('/media/' + item.hash)} target="_blank" rel="noopener noreferrer" draggable={false} aria-label={`Open image ${index + 1} at full size`}>
-                <img loading="lazy" decoding="async" src={appUrl('/media/' + item.hash)} alt="" draggable={false}
-                  width={item.width ?? undefined} height={item.height ?? undefined} />
-              </a>}
+            <GalleryPreview item={item} position={index + 1} thumbnailsOnly={thumbnailsOnly}
+              onRevealed={desktopMotion && reveal?.id === item.id ? () => {
+                setCompression((current) => current === compression ? undefined : current)
+              } : undefined} />
             <MediaOptions item={item} position={index + 1} open={open === item.id}
               setOpen={(show) => setOpen((current) => show ? item.id : current === item.id ? undefined : current)}>
               {ordered.length > 1 && <>
                 <button type="button" className="small ghost" disabled={editing || index === 0} onClick={() => move(item.id, index - 1)}>Move earlier</button>
                 <button type="button" className="small ghost" disabled={editing || index === ordered.length - 1} onClick={() => move(item.id, index + 1)}>Move later</button>
               </>}
-              {item.can_select && <label className="check">
-                <input type="checkbox" checked={selected.has(item.id)} onChange={() => toggleSelection(item.id)} disabled={editing}
-                  aria-label={`Include image ${index + 1} in merge`} />
-                Include in merge
-              </label>}
+              {item.can_select && (desktopMotion
+                ? <SpringCheck label="Include in merge" ariaLabel={`Include image ${index + 1} in merge`}
+                  checked={selected.has(item.id)} onChange={() => toggleSelection(item.id)} disabled={editing}
+                  strike="none" doneOpacity={1} fontSize={12} boxSize={16} boxRadius={3}
+                  color="var(--text)" fillColor="var(--accent)" checkColor="var(--on-accent)" />
+                : <label className="check">
+                  <input type="checkbox" checked={selected.has(item.id)} onChange={() => toggleSelection(item.id)} disabled={editing}
+                    aria-label={`Include image ${index + 1} in merge`} />
+                  Include in merge
+                </label>)}
               {item.can_compress && <details className="post-inline-options">
                 <summary>Compress image</summary>
-                {command('compress', 'Compress', { media_id: item.id }, <CompressionOptions />)}
+                {command('compress', 'Compress', { media_id: item.id }, <CompressionOptions />, ({ job_ids }) => {
+                  const jobId = job_ids[0]
+                  const slot = media.findIndex(({ id }) => id === item.id)
+                  if (desktopMotion && jobId && slot >= 0) setCompression({ jobId, slot, hashes: media.map(({ hash }) => hash) })
+                })}
               </details>}
               {command(item.hidden ? 'restore' : 'hide', item.hidden ? 'Restore' : 'Hide from outgoing copies', { media_id: item.id })}
               {item.compressed
@@ -164,6 +193,28 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
         {!submitter.admin && <> <Badge tone="amber">guest</Badge></>}</>}</dd>
     </dl>
   </section>
+}
+
+function GalleryPreview({ item, position, thumbnailsOnly, onRevealed }: {
+  item: Media; position: number; thumbnailsOnly: boolean; onRevealed?: () => void
+}) {
+  const image = useRef<HTMLImageElement>(null)
+  const mediaUrl = appUrl('/media/' + item.hash)
+  if (item.is_video && !thumbnailsOnly) {
+    return <video controls preload="none" poster={thumbnailUrl(item.thumb)} src={mediaUrl} />
+  }
+  const dimensions = { width: item.width ?? undefined, height: item.height ?? undefined }
+  return <>
+    <a href={mediaUrl} target="_blank" rel="noopener noreferrer" draggable={false}
+      aria-label={`Open ${item.is_video ? 'video' : 'image'} ${position} at full size`}>
+      {thumbnailsOnly
+        ? <Thumbnail ref={image} hash={item.thumb} {...dimensions} alt="" draggable={false} />
+        : <img ref={image} loading="lazy" decoding="async" src={mediaUrl} {...dimensions} alt="" draggable={false} />}
+    </a>
+    {onRevealed && <Suspense fallback={null}>
+      <RefineFrame key={thumbnailsOnly ? item.thumb : mediaUrl} image={image} onSettled={onRevealed} />
+    </Suspense>}
+  </>
 }
 
 function MediaOptions({ item, position, open, setOpen, children }: {
