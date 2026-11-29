@@ -2,9 +2,9 @@
 
 mod admin;
 mod app_auth;
-mod channel_delete;
 mod app_me;
 pub mod auth;
+mod channel_delete;
 mod curation;
 mod data;
 pub mod forms;
