@@ -20,12 +20,17 @@ export function AppLink({ to, children, ...props }: Omit<AnchorHTMLAttributes<HT
   }}>{children}</a>
 }
 
-export function AppMedia({ hash, thumb, alt = '', video = false }: {
+export function AppMedia({ hash, thumb, alt = '', video = false, thumbnailsOnly = false }: {
   hash: string
   thumb?: string | null
   alt?: string
   video?: boolean
+  thumbnailsOnly?: boolean
 }) {
+  if (thumbnailsOnly && thumb) {
+    return <img className="app-media" src={mediaUrl('thumb', thumb)} alt={alt}
+      loading="lazy" decoding="async" draggable={false} />
+  }
   if (video) {
     return <video className="app-media" controls playsInline preload="metadata"
       poster={thumb ? mediaUrl('thumb', thumb) : undefined}>

@@ -7,11 +7,13 @@ import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
 import { formatCountdown, useNow } from '../../time'
 import { plural } from '../../utils'
-import { AppLink, AppMedia, ConfirmSubmit, Empty } from '../components'
+import { useThumbnailsOnly } from '../../preferences'
+import { AppLink, AppMedia, ConfirmSubmit, Empty, FilterChip } from '../components'
 
 export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
   const { post, media, channels, captions, queues } = data
   const now = useNow(10_000)
+  const [thumbnailsOnly, setThumbnailsOnly] = useThumbnailsOnly()
   const visible = media.filter((item) => !item.hidden)
   return <div className="app-stack">
     <AppLink to="/posts" className="hint">← Posts</AppLink>
@@ -28,11 +30,16 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
     </header>
 
     <section className="app-panel">
-      <h2>Artwork <span className="hint">{data.media_total}</span></h2>
+      <div className="app-panel-heading">
+        <h2>Artwork <span className="hint">{data.media_total}</span></h2>
+        <FilterChip active={thumbnailsOnly} onClick={() => setThumbnailsOnly(!thumbnailsOnly)}>
+          thumbnails only
+        </FilterChip>
+      </div>
       {visible.length === 0 ? <Empty>No visible media.</Empty> : <div className="app-media-strip">
         {visible.map((item) => <div key={item.id} className="app-media-item">
-          <AppMedia hash={item.hash} thumb={item.thumb} video={item.is_video} alt="" />
-          {item.is_video && <Badge>video</Badge>}
+          <AppMedia hash={item.hash} thumb={item.thumb} video={item.is_video} thumbnailsOnly={thumbnailsOnly} alt="" />
+          {item.is_video && !thumbnailsOnly && <Badge>video</Badge>}
         </div>)}
       </div>}
       {media.length !== visible.length && <p className="hint">{media.length - visible.length} hidden item{media.length - visible.length === 1 ? ' is' : 's are'} not published.</p>}

@@ -211,6 +211,20 @@ test('signs in from Telegram initData and sends the bearer token', async ({ page
   await expect.poll(() => headers.Authorization).toMatch(/^Bearer /)
 })
 
+test('post detail can swap full media for thumbnails', async ({ page }) => {
+  await page.goto(base + '/app')
+  await page.getByLabel(/ui token/i).fill(token)
+  await page.getByRole('button', { name: /unlock/i }).click()
+  await page.getByRole('link', { name: 'Posts', exact: true }).click()
+  await page.locator('.app-post-card').first().getByRole('link').first().click()
+  const media = page.locator('.app-media').first()
+  await expect(media).toHaveAttribute('src', /\/media\//)
+  const toggle = page.getByRole('button', { name: 'thumbnails only' })
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.app-media').first()).toHaveAttribute('src', /\/thumb\//)
+})
+
 test('a guest sees their submissions, rating, and rank', async ({ page }) => {
   await stubTelegram(page, telegramInitData(9))
   await page.goto(base + '/app')
