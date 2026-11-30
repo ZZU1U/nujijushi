@@ -50,12 +50,22 @@ pub(super) async fn download(
     content_prefix: &str,
 ) -> Result<()> {
     let failure = || Error::other(format!("{label} download failed"));
-    let mut response = http
+    let response = http
         .get(url)
         .header(REFERER, referer)
         .send()
         .await
         .map_err(|_| failure())?;
+    download_response(response, path, label, content_prefix).await
+}
+
+pub(super) async fn download_response(
+    mut response: reqwest::Response,
+    path: &Path,
+    label: &str,
+    content_prefix: &str,
+) -> Result<()> {
+    let failure = || Error::other(format!("{label} download failed"));
     if response.status() != reqwest::StatusCode::OK {
         return Err(Error::other(format!(
             "{label} download failed (HTTP {})",

@@ -7,7 +7,7 @@ use nujijushi_sources::pawchive as pawchive_api;
 use serde_json::Value;
 use url::Url;
 
-use super::{fanbox, gallerydl, normalize};
+use super::{fanbox, gallerydl, normalize, pawchive};
 use crate::config::{Config, PawchiveBackend, PixivBackend};
 use crate::error::{Error, Result};
 
@@ -309,6 +309,9 @@ impl Feed {
             None,
         ));
         args.extend(crate::http::proxy_args(cfg, "--proxy"));
+        if matches!(self.site, Site::Pawchive { .. }) {
+            args.extend(pawchive::gallery_dl_args(false));
+        }
         args.push(self.url.clone());
         args
     }
@@ -586,6 +589,33 @@ mod tests {
                 .unwrap_err();
             assert!(err.to_string().contains("no valid post link"));
         }
+    }
+
+    #[test]
+    fn pawchive_scan_arguments_identify_and_pace_api_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        let feed = Feed::parse("https://pawchive.pw/patreon/user/1").unwrap();
+        let args = feed.args(&cfg, 10, None);
+        let user_agent = nujijushi_sources::pawchive::DOWNLOAD_USER_AGENT;
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--user-agent", user_agent])
+        );
+        assert!(args.windows(2).any(|pair| pair == ["--sleep-request", "1"]));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--sleep" || arg == "--sleep-retries")
+        );
+
+        let feed = Feed::parse("https://pixiv.net/users/1").unwrap();
+        let args = feed.args(&cfg, 10, None);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--user-agent" || arg.starts_with("--sleep"))
+        );
     }
 
     #[test]

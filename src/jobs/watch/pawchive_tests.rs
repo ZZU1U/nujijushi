@@ -2,7 +2,7 @@ use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -17,7 +17,10 @@ struct Fixture {
     profile: Value,
     posts: Vec<Value>,
     fail_media: bool,
+    redirect_media: Option<&'static str>,
     requests: Vec<Uri>,
+    user_agents: Vec<String>,
+    file_requests: Vec<tokio::time::Instant>,
 }
 
 impl Fixture {
@@ -69,9 +72,23 @@ impl Drop for TestServer {
     }
 }
 
-async fn respond(State(fixture): State<Arc<Mutex<Fixture>>>, uri: Uri) -> Response {
+async fn respond(
+    State(fixture): State<Arc<Mutex<Fixture>>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     let mut fixture = fixture.lock().unwrap();
     fixture.requests.push(uri.clone());
+    fixture.user_agents.push(
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string(),
+    );
+    if !uri.path().starts_with("/api/") {
+        fixture.file_requests.push(tokio::time::Instant::now());
+    }
     let path: Vec<_> = uri.path().trim_start_matches('/').split('/').collect();
     match path.as_slice() {
         ["api", "v1", _service, "user", _creator] => {
@@ -91,6 +108,11 @@ async fn respond(State(fixture): State<Arc<Mutex<Fixture>>>, uri: Uri) -> Respon
             .map(|post| Json(post.clone()).into_response())
             .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response()),
         ["data", "missing", ..] => StatusCode::NOT_FOUND.into_response(),
+        ["data", ..] if fixture.redirect_media.is_some() => (
+            StatusCode::FOUND,
+            [(header::LOCATION, fixture.redirect_media.unwrap())],
+        )
+            .into_response(),
         ["data", ..] | ["f", ..] | ["thumbnail", "data", ..] => {
             if fixture.fail_media {
                 StatusCode::BAD_GATEWAY.into_response()
@@ -193,6 +215,11 @@ async fn native_pawchive_imports_media_creator_and_canonical_url() {
     .unwrap();
     assert_eq!(outcome.created, 1);
     assert_eq!(outcome.files, 2);
+    assert!(server.fixture.lock().unwrap().user_agents.iter().all(|ua| {
+        ua == nujijushi_sources::pawchive::DOWNLOAD_USER_AGENT
+            && ua.contains("https://github.com/ZZU1U/nujijushi")
+            && !ua.contains("Mozilla")
+    }));
     let post = stored_post(&state, "patreon_176707628");
     assert_eq!(post.source, "pawchive");
     assert_eq!(
@@ -234,6 +261,49 @@ async fn native_pawchive_imports_media_creator_and_canonical_url() {
             .iter()
             .any(|uri| uri.path() == "/api/v1/patreon/user/2339026/post/176707628")
     );
+}
+
+#[tokio::test]
+async fn native_pawchive_paces_files_across_concurrent_imports_and_redirects() {
+    let mut fixture = Fixture::from_api();
+    fixture.redirect_media = Some("https://n1.pawchive.pw/f/redirected.png");
+    let server = TestServer::start(fixture).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    let target = "https://pawchive.pw/patreon/user/2339026/post/176707628";
+    let (first, second) = tokio::join!(
+        source::fetch_with(&state.cfg, target),
+        source::fetch_with(&state.cfg, target)
+    );
+    let first = first.unwrap();
+    let second = second.unwrap();
+    source::cleanup_staging(&state.cfg, &first);
+    source::cleanup_staging(&state.cfg, &second);
+    let fixture = server.fixture.lock().unwrap();
+    assert_eq!(fixture.file_requests.len(), 6);
+    for pair in fixture.file_requests.windows(2) {
+        assert!(
+            pair[1].duration_since(pair[0]) >= std::time::Duration::from_secs(1),
+            "file requests must be paced even across jobs and redirects"
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_pawchive_refuses_redirects_outside_its_file_servers() {
+    let mut fixture = Fixture::from_api();
+    fixture.redirect_media = Some("https://example.com/file.png");
+    let server = TestServer::start(fixture).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    let error = source::fetch_with(
+        &state.cfg,
+        "https://pawchive.pw/patreon/user/2339026/post/176707628",
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("redirect refused"), "{error}");
+    assert_eq!(server.fixture.lock().unwrap().file_requests.len(), 1);
 }
 
 #[tokio::test]

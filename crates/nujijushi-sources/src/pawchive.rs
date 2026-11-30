@@ -5,7 +5,7 @@
 //! `{service}_{post_id}` and `{service}_{creator_id}`.
 
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
-use reqwest::header::{ACCEPT, REFERER};
+use reqwest::header::{ACCEPT, REFERER, USER_AGENT};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
@@ -14,6 +14,13 @@ use url::Url;
 const ORIGIN: &str = "https://pawchive.pw";
 const API_PREFIX: &str = "/api/v1";
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+
+/// Identify the downloader and provide a public project contact, never a browser identity.
+pub const DOWNLOAD_USER_AGENT: &str = concat!(
+    "nujijushi-sources/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/ZZU1U/nujijushi)"
+);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -203,6 +210,7 @@ impl Pawchive {
             .query(query)
             .header(ACCEPT, "application/json")
             .header(REFERER, ORIGIN)
+            .header(USER_AGENT, DOWNLOAD_USER_AGENT)
             .send()
             .await
             .map_err(transport)?;

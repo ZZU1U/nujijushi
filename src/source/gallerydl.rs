@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::source::pair::{self, Group};
-use crate::source::{NormalizedPost, PostFile, Source, fanbox, normalize};
+use crate::source::{NormalizedPost, PostFile, Source, fanbox, normalize, pawchive};
 
 pub(super) const STAGING_PREFIX: &str = "gdl-";
 
@@ -103,6 +103,9 @@ pub fn download_args(
         "--no-mtime".into(),
     ];
     args.extend(network_args(cookies, proxy));
+    if pawchive::is_target(target) {
+        args.extend(pawchive::gallery_dl_args(true));
+    }
     args.push(target.to_string());
     args
 }
@@ -239,8 +242,16 @@ impl GalleryDlSource {
         }
 
         tracing::info!(program = %self.cfg.gallery_dl, "running import");
-        let output =
-            run_with_timeout(&self.cfg.gallery_dl, &args, self.cfg.import_timeout_secs).await;
+        let output = {
+            // A separate limiter per subprocess would multiply Pawchive's limit
+            // by the number of concurrent imports, including native imports.
+            let _pawchive_slot = if pawchive::is_target(target) {
+                Some(pawchive::file_request().await)
+            } else {
+                None
+            };
+            run_with_timeout(&self.cfg.gallery_dl, &args, self.cfg.import_timeout_secs).await
+        };
 
         if require_complete {
             let failure = match &output {
@@ -367,6 +378,39 @@ mod tests {
         let plain = download_args(staging, "https://x.com/a/status/1", None, None);
         assert!(!plain.iter().any(|a| a == "--cookies"));
         assert!(!plain.iter().any(|a| a == "--proxy"));
+    }
+
+    #[test]
+    fn pawchive_download_arguments_identify_and_pace_only_pawchive() {
+        let staging = Path::new("/tmp/stage");
+        let user_agent = nujijushi_sources::pawchive::DOWNLOAD_USER_AGENT;
+        for target in [
+            "https://pawchive.pw/patreon/user/1/post/2",
+            "https://www.pawchive.st/patreon/user/1",
+        ] {
+            let args = download_args(staging, target, None, None);
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--user-agent", user_agent])
+            );
+            assert!(args.contains(&format!("downloader.http.headers.User-Agent={user_agent}")));
+            for flag in ["--sleep", "--sleep-request", "--sleep-retries"] {
+                assert!(args.windows(2).any(|pair| pair == [flag, "1"]));
+            }
+            assert_eq!(args.last().unwrap(), target);
+        }
+        for target in [
+            "https://www.pixiv.net/artworks/1",
+            "https://x.com/artist/status/1",
+            "https://pawchive.pw.example.com/posts",
+        ] {
+            let args = download_args(staging, target, None, None);
+            assert!(!args.iter().any(|arg| {
+                arg.starts_with("--sleep")
+                    || arg == "--user-agent"
+                    || arg.starts_with("downloader.http.headers.")
+            }));
+        }
     }
 
     #[test]

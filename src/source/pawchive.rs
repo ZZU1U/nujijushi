@@ -5,12 +5,17 @@
 //! attachments (PSD, PDF, audio) are skipped because the publisher cannot send
 //! them.
 
+mod requests;
+
+pub(super) use requests::{file_request, gallery_dl_args, is_target};
+
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use nujijushi_sources::pawchive::{self, Media, Pawchive, Post, PostRef, Profile};
+use reqwest::header::{LOCATION, REFERER, USER_AGENT};
 use url::Url;
 
 use super::watch::Candidate;
@@ -158,7 +163,8 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
         let media_url = request_url(cfg, &item.url);
         if item.is_archive {
             let archive_path = staging.path().join(format!("archive-{start}.zip"));
-            let downloaded = staging::download(
+            let downloaded = download(
+                cfg,
                 &http,
                 media_url,
                 &url,
@@ -215,7 +221,8 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
         let path = staging
             .path()
             .join(format!("{:04}.{}", start, item.extension));
-        staging::download(
+        download(
+            cfg,
             &http,
             media_url,
             &url,
@@ -259,6 +266,45 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
     }
     staging.finish();
     Ok(post)
+}
+
+async fn download(
+    cfg: &Config,
+    http: &reqwest::Client,
+    mut url: Url,
+    referer: &str,
+    path: &Path,
+    label: &str,
+    content_prefix: &str,
+) -> Result<()> {
+    // Follow redirects explicitly: reqwest's automatic redirects would issue
+    // unpaced file requests inside send(). Keep the slot through body streaming.
+    for redirects in 0..=5 {
+        let _slot = file_request().await;
+        let response = http
+            .get(url.clone())
+            .header(REFERER, referer)
+            .header(USER_AGENT, pawchive::DOWNLOAD_USER_AGENT)
+            .send()
+            .await
+            .map_err(|_| Error::other(format!("{label} download failed")))?;
+        if response.status().is_redirection() {
+            if redirects == 5 {
+                return Err(Error::other(format!("{label} download redirect refused")));
+            }
+            let next = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| url.join(location).ok())
+                .and_then(|url| validate_media_url(&url))
+                .ok_or_else(|| Error::other(format!("{label} download redirect refused")))?;
+            url = request_url(cfg, &next);
+            continue;
+        }
+        return staging::download_response(response, path, label, content_prefix).await;
+    }
+    Err(Error::other(format!("{label} download redirect refused")))
 }
 
 fn request_url(cfg: &Config, url: &Url) -> Url {
@@ -385,7 +431,7 @@ fn extract_archive(
 }
 
 fn client(cfg: &Config) -> Result<(Pawchive, reqwest::Client)> {
-    let http = crate::http::client(cfg)?;
+    let http = crate::http::client_with_redirects(cfg, reqwest::redirect::Policy::none())?;
     let client = Pawchive::new(http.clone());
     #[cfg(test)]
     let client = match &cfg.pawchive_test_origin {

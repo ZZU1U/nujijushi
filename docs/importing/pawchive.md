@@ -25,6 +25,16 @@ Public posts and their files need no account. The native client uses `[proxy]` a
 
 ZIP archives are unpacked in archive order; nested ZIPs are not unpacked again. Encrypted or corrupt archives are skipped with a post note, and oversized or unsupported entries inside an archive are ignored. The gallery-dl fallback does not unpack ZIP attachments; use native for archive posts. Some paid media is served through temporary links (`preview_only` files). The native import fetches fresh links from post detail and downloads them immediately. If the site has not imported a full file yet (the API reports `has_full: false`), image media falls back to Pawchive's preview thumbnail and the post note says **thumbnail only (full media missing)**. Re-import the post later to replace the preview if the full file appears; a watch may have already archived the preview version. If no image, video, thumbnail, or extractable archive entry remains, the import reports that the post has no downloadable media.
 
+## Server etiquette
+
+Pawchive's owner asks downloader tools to identify themselves rather than pretend to be a browser, start no more than one file request per second, and keep at most five downloads active. Native requests and gallery-dl's API and HTTP file requests identify nujijushi with its version and the [project contact URL](https://github.com/ZZU1U/nujijushi).
+
+Native file downloads are deliberately more conservative: one active download, followed by at least a one-second pause. This covers originals, temporary links, preview thumbnails, ZIP files, and each redirect. Concurrent imports share the same limit; gallery-dl download processes also take that shared slot rather than each getting their own allowance.
+
+For Pawchive only, gallery-dl is passed one-second file, request, and retry delays plus explicit session and HTTP downloader User-Agent overrides. These settings do not affect other sources. Gallery-dl follows redirects internally without pausing between hops, and videos it delegates to yt-dlp use that tool's own download/header behavior. Use native imports for the built-in per-file and redirect guarantees.
+
+The shared limit applies within one running nujijushi process, not across separate CLI commands, containers, or other download tools. Avoid running parallel Pawchive downloaders against the same server. Pacing and time spent waiting for other downloads count toward a native import's timeout.
+
 ## Watch
 
 Use a creator page, or paste a post link; a post link watches its creator:
