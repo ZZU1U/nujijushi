@@ -440,6 +440,35 @@ async fn pawchive_post_links_create_a_watch_for_the_creator() {
     assert_eq!(watches[0].initial_batch, 10);
 }
 
+#[tokio::test]
+async fn watches_page_reports_the_feed_provider_with_an_other_fallback() {
+    let h = harness();
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", &h.ws.csrf)
+        .append_pair("name", "Example")
+        .append_pair("url", "https://x.com/example")
+        .finish();
+    let created = h.send(h.post("/watches", &form)).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    // A row inserted before a parser change still renders; it cannot be created
+    // through the API because Feed::parse validates the URL.
+    h.state
+        .db
+        .with(|conn| {
+            nujijushi::db::watches::create(conn, "Legacy feed", "https://example.com/feed.xml", 10)
+        })
+        .unwrap();
+    let page = h.page("/watches").await;
+    let watches = page["watches"].as_array().unwrap();
+    let source = |name: &str| {
+        watches.iter().find(|watch| watch["name"] == name).unwrap()["source"]
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(source("Example"), "twitter");
+    assert_eq!(source("Legacy feed"), "other");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn gallery_dl_pawchive_backend_imports_through_the_watch_check() {
@@ -1875,6 +1904,7 @@ fi
         page["watches"][0]["url"],
         "https://paper-bird.fanbox.cc/posts"
     );
+    assert_eq!(page["watches"][0]["source"], "fanbox");
     let watch_id = page["watches"][0]["id"].as_i64().unwrap();
     let check_path = format!("/watches/{watch_id}/check");
     let csrf = format!("csrf={}", h.ws.csrf);

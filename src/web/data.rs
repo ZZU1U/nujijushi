@@ -278,6 +278,9 @@ pub(super) struct WatchView {
     pub id: i64,
     pub name: String,
     pub url: String,
+    /// Feed provider key (`pixiv`, `fanbox`, ...); `other` when a stored URL no
+    /// longer parses, so an old row still renders instead of failing the page.
+    pub source: &'static str,
     pub initial_batch: u16,
     pub enabled: bool,
     pub last_run_at: Option<chrono::DateTime<chrono::Utc>>,

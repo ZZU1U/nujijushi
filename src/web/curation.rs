@@ -39,10 +39,16 @@ pub async fn watches_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Wat
                         .map(|id| db::jobs::get(conn, id))
                         .transpose()?
                         .flatten();
+                    // Legacy rows may predate a parser change; a bad URL must not
+                    // fail the whole list, it just renders without a provider.
+                    let source = Feed::parse(&watch.url)
+                        .map(|feed| feed.source())
+                        .unwrap_or("other");
                     Ok(WatchView {
                         id: watch.id,
                         name: watch.name,
                         url: watch.url,
+                        source,
                         initial_batch: watch.initial_batch,
                         enabled: watch.enabled,
                         last_run_at: watch.last_run_at,
