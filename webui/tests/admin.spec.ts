@@ -1163,20 +1163,25 @@ test('tags use one chip per canonical tag with source undo and inline suggestion
       expect(added.ok()).toBeTruthy()
       reviewed = true
     }
-    await route.fulfill({ json: { message: 'Suggestion updated', job_ids: [] } })
+    await route.fulfill({ json: { location: path + '?section=suggestions', message: 'Suggestion updated', job_ids: [] } })
   })
   await signIn(page, path)
   const tags = page.locator('#post-tags')
   const input = tags.getByRole('combobox', { name: 'Add a tag' })
+  const caption = page.locator('.post-captions .caption').first()
+  await expect(caption).toContainText('#browser_source')
   await tags.getByRole('button', { name: 'Remove tag browser_source' }).click()
   await expect(tags.getByRole('link', { name: '#browser_source' })).toHaveCount(0)
+  await expect(caption).not.toContainText('#browser_source')
   await tags.getByText(/Removed source tags/).click()
   await tags.getByRole('button', { name: 'Restore source tag browser_source' }).click()
   await expect(tags.getByRole('link', { name: '#browser_source' })).toHaveCount(1)
+  await expect(caption).toContainText('#browser_source')
 
   await input.fill('#Browser Alias')
   await input.press('Enter')
   await expect(tags.getByRole('link', { name: '#browser_canonical' })).toBeVisible()
+  await expect(caption).toContainText('#browser_canonical')
   await input.fill('Comma tag,')
   await expect(tags.getByRole('link', { name: '#comma_tag' })).toBeVisible()
   await input.evaluate((element) => {
@@ -1193,6 +1198,7 @@ test('tags use one chip per canonical tag with source undo and inline suggestion
   await suggestion.getByRole('textbox').fill('edited_suggestion')
   await suggestion.getByRole('button', { name: 'Accept tag' }).click()
   await expect(tags.getByRole('link', { name: '#edited_suggestion' })).toBeVisible()
+  await expect(caption).toContainText('#edited_suggestion')
   const removeAll = tags.getByRole('button', { name: 'Remove all tags' })
   page.once('dialog', (dialog) => dialog.dismiss())
   await removeAll.click()
@@ -1200,6 +1206,7 @@ test('tags use one chip per canonical tag with source undo and inline suggestion
   page.once('dialog', (dialog) => dialog.accept())
   await removeAll.click()
   await expect(tags.getByRole('list', { name: 'Post tags' })).toHaveCount(0)
+  await expect(caption).not.toContainText('#edited_suggestion')
   await expect(tags.getByRole('textbox', { name: 'Edit suggested character tag another_name' })).toBeVisible()
 
   const restore = tags.getByRole('button', { name: 'Restore source tag browser_source' })

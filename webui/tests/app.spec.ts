@@ -387,3 +387,33 @@ test('the mobile layout has no horizontal overflow', async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(overflow).toBeLessThanOrEqual(1)
 })
+
+test('saving post details and tags refreshes the open caption in place', async ({ page }) => {
+  const template = join(directory, 'post-caption.j2')
+  await writeFile(template, '{{ post.title }}\n{{ post.description }}\n{{ hashtags }}')
+  cli('channel', 'edit', 'art', '--template-file', template)
+  await stubTelegram(page, telegramInitData(1))
+  const url = base + '/app/posts/4'
+  await page.goto(url)
+  await page.locator('.app-caption summary').first().click()
+
+  const caption = page.locator('.app-caption .caption').first()
+  const description = page.getByRole('textbox', { name: 'Description' })
+  const tags = page.getByRole('textbox', { name: 'Tags' })
+  const save = page.getByRole('button', { name: 'Save changes' })
+  await page.getByRole('textbox', { name: 'Title' }).fill('Updated artwork title')
+  await description.fill('Updated from the Mini App')
+  await tags.fill('mobile_caption_tag')
+  await save.click()
+  await expect(caption).toBeVisible()
+  await expect(caption).toContainText('Updated artwork title')
+  await expect(caption).toContainText('Updated from the Mini App')
+  await expect(caption).toContainText('#mobile_caption_tag')
+  await expect(page).toHaveURL(url)
+
+  await description.clear()
+  await tags.clear()
+  await save.click()
+  await expect(caption).not.toContainText('Updated from the Mini App')
+  await expect(caption).not.toContainText('#mobile_caption_tag')
+})

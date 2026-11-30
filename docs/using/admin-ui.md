@@ -64,6 +64,8 @@ Sources that expose an artist and post URL show them under the post heading; a T
 
 Use **Add a tag** to pick a matching archive tag or enter a new one. Remove tags with the × on each chip or use **Remove all tags** to clear the list. Hover over a chip to see whether it came from the source, a manual edit, or both. Removing a source tag keeps it hidden after re-import. Restore it under **Removed source tags** if the most recent import still supplied it. **Discard all suggestions** clears the remaining suggestions from the current review.
 
+**Caption previews** refresh after post details or tag changes are saved. Each preview uses the channel's template and tag settings.
+
 Compressing an image and fitting it to Telegram is covered under [Telegram limits](telegram-limits.md#compressing-after-import).
 
 ## Artwork order and merges

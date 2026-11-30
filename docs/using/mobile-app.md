@@ -25,6 +25,10 @@ The mobile app uses a short-lived bearer session and media ticket instead of coo
 
 Admins from `[access] admins` or the database get the admin app. Listed guests and public-access users get a private page with their own submissions, rating and anonymous rank; other users see their Telegram ID so you can add it.
 
+## Editing a post
+
+Use **Save changes** in **Details** to update the post and its manual tags. **Captions** refreshes on the same page using the saved details and tags.
+
 ## Notes
 
 Reopening the app generates fresh `initData`; rotating the UI token invalidates outstanding app sessions and tickets. Sessions and tickets are stateless and last up to 12 hours, so removing an admin takes effect for new sign-ins immediately but an already-issued session can remain valid until it expires.
