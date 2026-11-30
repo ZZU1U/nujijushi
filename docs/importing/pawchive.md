@@ -6,11 +6,11 @@ Set `pawchive_backend = "gallery-dl"` under `[import]` to use the gallery-dl Paw
 
 ## Import
 
-Paste an individual post URL:
+Paste an individual post URL (the braces stand for the numbers in the real link, so no example here can lead anywhere):
 
 ```text
-https://pawchive.pw/patreon/user/2339026/post/176707628
-https://pawchive.pw/fanbox/user/1386751/post/5464553
+https://pawchive.pw/patreon/user/{user_id}/post/{post_id}
+https://pawchive.pw/fanbox/user/{user_id}/post/{post_id}
 ```
 
 `www.pawchive.pw` and `pawchive.st` links are normalized to `pawchive.pw`.
@@ -18,7 +18,7 @@ https://pawchive.pw/fanbox/user/1386751/post/5464553
 A creator page URL imports every post from that creator. Even in native mode this bulk path uses gallery-dl, so keep gallery-dl available for it, or use a watch instead:
 
 ```text
-https://pawchive.pw/patreon/user/2339026
+https://pawchive.pw/patreon/user/{user_id}
 ```
 
 Public posts and their files need no account. The native client uses `[proxy]` and the shared HTTP client. It stores images and videos. A ZIP attachment is downloaded and its image/video entries are extracted into the post; the ZIP itself is not archived, and any standalone images or videos in the same post are kept as well. Other attachments such as PSD, PDF and audio files are skipped. Metadata comes from the API: creator name and public id, title and description, tags, publication time, and the canonical post URL.
@@ -30,7 +30,7 @@ ZIP archives are unpacked in archive order; nested ZIPs are not unpacked again. 
 Use a creator page, or paste a post link; a post link watches its creator:
 
 ```text
-https://pawchive.pw/patreon/user/2339026
+https://pawchive.pw/patreon/user/{user_id}
 ```
 
 Watches run on the same daily schedule as other sources. The first check uses the configured first-check limit; later checks start at the saved publication-time checkpoint. Only posts with an image or video become pending items. A native watch needs no cookie; `pawchive_backend = "gallery-dl"` moves both imports and watch scans to the extractor.

@@ -185,6 +185,7 @@ with the same mental model just pays it again.
 | caption feature | `src/render/caption.rs` context/filters + an `insta` snapshot in `tests/captions.rs` |
 | source/importer | `src/source/`, return `NormalizedPost`, route it in `source::fetch_target`, test the metadata mapping with a JSON fixture (author fields are source-specific — the twitter/pixiv disagreement is spelled out in `codebase.md`, flow 1) |
 | docs page | an entry in `docs/SUMMARY.md`, links relative to the page, then `mdbook build` and `cargo test --test docs` |
+| example URL in docs/guides | `{placeholder}` ids or reserved domains (`example.com`), never numeric ids or handles that may resolve to real content a reader did not ask for |
 | user-visible UI text, flow or default | the matching page under `docs/` (labels, screens, defaults), then `mdbook build` and `cargo test --test docs` |
 
 ## Testing conventions

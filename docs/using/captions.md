@@ -9,7 +9,7 @@ A quiet street at dusk, hand painted.
 
 #original #landscape
 
-via <a href="https://www.pixiv.net/artworks/1">Pixiv</a>
+via <a href="https://www.pixiv.net/artworks/{post_id}">Pixiv</a>
 ```
 
 Per-channel template (UI → channel → *caption template*, or `--template-file`):
