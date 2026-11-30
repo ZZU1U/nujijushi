@@ -50,6 +50,35 @@ commit). Search the guides for the old wording before calling the change done �
 rename is not finished while `docs/` still describes the old label, and a test-only check
 will not catch it.
 
+## Editing files without wasting turns
+
+The most expensive failure mode in a long session is editing from memory.
+The file on disk is the only truth: `cargo fmt` rewraps lines between your
+steps, your own commits move code, and another agent may be editing the same
+tree. A missed `edit` echoes the full `old_string` back, so quoting a
+100-line block from memory doubles the cost of the attempt — and retrying
+with the same mental model just pays it again.
+
+* Read the exact region before every edit of a file you did not change in
+  the immediately preceding step, and always after `cargo fmt` or a commit
+  touched the file.
+* After **one** failed edit, stop guessing: `grep` for the symbol, `read` the
+  region, then retry with a small unique anchor. Escalating to scripted
+  surgery (`python`/`sed` patching) on an unverified anchor is the same guess
+  with a bigger blast radius.
+* Keep anchors small: a five-line fragment that can appear only once beats a
+  100-line block that must match byte-for-byte.
+* Write new modules in increments — one function, `cargo check`, then the
+  next. A 300-line single shot surfaces its errors in 300-line debug cycles.
+* Read the migration DDL before writing SQL against a table: `NOT NULL`
+  columns, foreign keys and explicit `?N` parameter numbering are all there
+  and none of them are guessable.
+* `Db::with` / `Db::call` is not reentrant — a second call inside a closure
+  that already holds the connection deadlocks (tests hang). Load what you
+  need first, then enter once.
+* Stage named files, never `git add -A`: the tree can carry another agent's
+  in-progress work, and a blind `-A` sweeps it into your commit.
+
 ## Invariants — breaking one of these is a bug
 
 1. **Publishing is idempotent.** Every publish takes a queue lease through
