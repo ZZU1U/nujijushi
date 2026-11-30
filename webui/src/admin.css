@@ -170,6 +170,15 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   --amber: #8a5a1f;
   --err-soft: #f7e9e2;
   --ok-soft: #eef1e4;
+  /* Watched-feed provider labels: dark enough to read on warm paper. */
+  --source-pixiv: #1d4ed8;
+  --source-fanbox: #a21caf;
+  --source-pawchive: #b45309;
+  --source-twitter: #334155;
+  --source-bluesky: #0e7490;
+  --source-danbooru: #15803d;
+  --source-gelbooru: #854d0e;
+  --source-other: #594a3d;
   --overlay: rgba(247, 241, 230, .9);
   --shadow: rgba(51, 41, 33, .14);
   --radius: 3px;
@@ -207,6 +216,15 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
     --amber: #d9a85f;
     --err-soft: #3a241f;
     --ok-soft: #242d1c;
+    /* The same provider hues, brightened for the dark paper surface. */
+    --source-pixiv: #8ab4f8;
+    --source-fanbox: #f0a6ce;
+    --source-pawchive: #e8a35e;
+    --source-twitter: #c3ccd8;
+    --source-bluesky: #67e8f9;
+    --source-danbooru: #82d9a5;
+    --source-gelbooru: #ddc25f;
+    --source-other: #c0b19c;
     --overlay: rgba(27, 23, 18, .88);
     --shadow: rgba(0, 0, 0, .5);
     --field-line: var(--line);
@@ -384,6 +402,46 @@ td { padding: .35rem .45rem; border-bottom: 1px solid var(--line-soft); }
 .badge.state-rejected { color: var(--err); background: var(--err-soft); border-color: color-mix(in srgb, var(--err) 35%, var(--line)); }
 .badge.accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .badge.corner { top: .35rem; right: .35rem; background: rgba(51, 41, 33, .72); color: #fff7ea; }
+
+/* Watched-feed providers: one hue per site, so a long source table can be
+   scanned by type. The light and dark paper themes re-point the tokens. */
+.badge.source {
+  --source-color: var(--source-other);
+  min-inline-size: 4.5rem;
+  text-align: center;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--source-color);
+  border-color: color-mix(in srgb, var(--source-color) 45%, var(--line));
+  background: color-mix(in srgb, var(--source-color) 9%, transparent);
+}
+.badge.source-pixiv { --source-color: var(--source-pixiv); }
+.badge.source-fanbox { --source-color: var(--source-fanbox); }
+.badge.source-pawchive { --source-color: var(--source-pawchive); }
+.badge.source-twitter { --source-color: var(--source-twitter); }
+.badge.source-bluesky { --source-color: var(--source-bluesky); }
+.badge.source-danbooru { --source-color: var(--source-danbooru); }
+.badge.source-gelbooru { --source-color: var(--source-gelbooru); }
+
+/* One row per feed. `fixed` keeps the URL column from stretching and lets it
+   truncate; the table scrolls sideways on narrow screens like other wide tables. */
+.watch-table { min-width: 70rem; table-layout: fixed; }
+.watch-name { font-weight: 600; overflow-wrap: anywhere; }
+.watch-feed { display: block; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Keep every row one line tall: the full job message is in the title. */
+.watch-result-text { display: block; overflow: hidden; }
+.watch-result-text .job-progress {
+  display: flex;
+  flex-wrap: nowrap;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.watch-result-text .job-progress > span:last-child {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 button, .button {
   background: var(--accent);

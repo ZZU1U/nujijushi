@@ -90,3 +90,23 @@ const NSFW_OVERRIDES: Record<string, string> = {
 export function nsfwOverrideLabel(value: string): string {
   return NSFW_OVERRIDES[value] ?? sentence(value)
 }
+
+/** Watched-feed providers. `twitter` is shown under its current name, X. */
+const SOURCES: Record<string, string> = {
+  pixiv: 'Pixiv',
+  fanbox: 'FANBOX',
+  pawchive: 'Pawchive',
+  twitter: 'X',
+  bluesky: 'Bluesky',
+  danbooru: 'Danbooru',
+  gelbooru: 'Gelbooru',
+}
+
+export function sourceLabel(value: string): string {
+  return SOURCES[value] ?? sentence(value)
+}
+
+/** Keeps an unfamiliar provider on the neutral source colour instead of an unstyled class. */
+export function sourceClass(value: string): string {
+  return 'source-' + (value in SOURCES ? value : 'other')
+}

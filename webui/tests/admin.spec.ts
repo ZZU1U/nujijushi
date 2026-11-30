@@ -309,7 +309,8 @@ test('FANBOX creator links share a watch that checks automatically and shows its
   await name.fill(watchName)
   await url.fill('https://www.fanbox.cc/@paper-bird/')
   await add.click()
-  const watch = page.locator('article').filter({ has: page.getByRole('heading', { name: watchName }) })
+  const watch = page.locator('tr[data-watch]').filter({ hasText: watchName })
+  await expect(watch.locator('.badge.source')).toHaveText('FANBOX')
   await expect(watch.getByRole('link')).toHaveAttribute('href', 'https://paper-bird.fanbox.cc/posts')
   await expect(watch.locator('time').first()).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/, { timeout: 20000 })
   await expect(watch.getByText('0 added · 0 skipped (already archived) · 0 failed · 0 pending')).toBeVisible()
@@ -331,13 +332,37 @@ test('Pawchive post links share a watch for the creator', async ({ page }) => {
   await name.fill(watchName)
   await url.fill('https://pawchive.pw/patreon/user/2339026/post/176707628')
   await add.click()
-  const watch = page.locator('article').filter({ has: page.getByRole('heading', { name: watchName }) })
+  const watch = page.locator('tr[data-watch]').filter({ hasText: watchName })
+  await expect(watch.locator('.badge.source')).toHaveText('Pawchive')
   await expect(watch.getByRole('link')).toHaveAttribute('href', 'https://pawchive.pw/patreon/user/2339026')
   await name.fill('Same Pawchive creator')
   await url.fill('https://pawchive.pw/patreon/user/2339026')
   await add.click()
   await expect(page.getByText('This feed is already watched')).toBeVisible()
   await expect(watch).toHaveCount(1)
+})
+
+test('watched sources label every provider with its own colour', async ({ page }) => {
+  await signIn(page, '/watches')
+  const name = page.getByRole('textbox', { name: 'Name', exact: true })
+  const url = page.getByRole('textbox', { name: 'Feed URL' })
+  const add = page.getByRole('button', { name: 'Add watch' })
+  const sources = [
+    ['Colour check X', 'https://x.com/colour_check'],
+    ['Colour check Bluesky', 'https://bsky.app/profile/colour-check.bsky.social/media'],
+  ]
+  for (const [watchName, feedUrl] of sources) {
+    await name.fill(watchName)
+    await url.fill(feedUrl)
+    await add.click()
+    await expect(page.getByText('Watch added')).toBeVisible()
+  }
+  const chip = (watchName: string) => page.locator('tr[data-watch]').filter({ hasText: watchName }).locator('.badge.source')
+  await expect(chip('Colour check X')).toHaveText('X')
+  await expect(chip('Colour check Bluesky')).toHaveText('Bluesky')
+  const colours = await Promise.all(['Colour check X', 'Colour check Bluesky'].map(async (watchName) =>
+    chip(watchName).evaluate((node) => getComputedStyle(node).color)))
+  expect(colours[0]).not.toBe(colours[1])
 })
 
 test('new imports are offered with a button instead of moving the grid', async ({ page }) => {
