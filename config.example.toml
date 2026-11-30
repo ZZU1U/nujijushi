@@ -27,6 +27,9 @@ twitter_backend = "gallery-dl"
 # Use "native" for individual FANBOX posts; needs curl on PATH and keeps watches on gallery-dl.
 # For supporter posts, export FANBOXSESSID in Netscape format to cookies/fanbox.txt.
 fanbox_backend = "gallery-dl"
+# Native Pawchive uses the public API for individual posts and creator watches; no cookie is needed.
+# Set "gallery-dl" to use the gallery-dl extractor instead (1.32.16 or newer).
+pawchive_backend = "native"
 # Optional User-Agent for native FANBOX requests (defaults to Firefox).
 # fanbox_user_agent = ""
 ffmpeg = "ffmpeg"

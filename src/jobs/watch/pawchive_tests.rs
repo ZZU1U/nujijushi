@@ -1,0 +1,333 @@
+use std::io::Cursor;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::State;
+use axum::http::{StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::*;
+use crate::config::{Config, PawchiveBackend};
+use crate::model::{PostState, Rating};
+
+#[derive(Default)]
+struct Fixture {
+    profile: Value,
+    posts: Vec<Value>,
+    fail_media: bool,
+    requests: Vec<Uri>,
+}
+
+impl Fixture {
+    fn from_api() -> Self {
+        let value: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/pawchive_api.json"))
+                .unwrap();
+        Self {
+            profile: value["profile"].clone(),
+            posts: value["posts"].as_array().unwrap().clone(),
+            ..Self::default()
+        }
+    }
+}
+
+struct TestServer {
+    fixture: Arc<Mutex<Fixture>>,
+    origin: url::Url,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl TestServer {
+    async fn start(fixture: Fixture) -> Self {
+        let fixture = Arc::new(Mutex::new(fixture));
+        let router = Router::new().fallback(respond).with_state(fixture.clone());
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        Self {
+            origin,
+            fixture,
+            task: tokio::spawn(async move { axum::serve(socket, router).await.unwrap() }),
+        }
+    }
+
+    fn app(&self, home: &TempDir) -> AppState {
+        let mut cfg = Config::load_from_home(home.path().to_path_buf()).unwrap();
+        cfg.pawchive_backend = PawchiveBackend::Native;
+        cfg.pawchive_test_origin = Some(self.origin.clone());
+        cfg.gallery_dl = home.path().join("fake-gallery-dl").display().to_string();
+        AppState::open(cfg, None).unwrap()
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn respond(State(fixture): State<Arc<Mutex<Fixture>>>, uri: Uri) -> Response {
+    let mut fixture = fixture.lock().unwrap();
+    fixture.requests.push(uri.clone());
+    let path: Vec<_> = uri.path().trim_start_matches('/').split('/').collect();
+    match path.as_slice() {
+        ["api", "v1", _service, "user", _creator] => {
+            if offset(&uri) == 0 {
+                Json(fixture.posts.clone()).into_response()
+            } else {
+                Json(Vec::<Value>::new()).into_response()
+            }
+        }
+        ["api", "v1", _service, "user", _creator, "profile"] => {
+            Json(fixture.profile.clone()).into_response()
+        }
+        ["api", "v1", _service, "user", _creator, "post", id] => fixture
+            .posts
+            .iter()
+            .find(|post| post["id"].as_str() == Some(*id))
+            .map(|post| Json(post.clone()).into_response())
+            .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response()),
+        ["data", ..] | ["f", ..] => {
+            if fixture.fail_media {
+                StatusCode::BAD_GATEWAY.into_response()
+            } else {
+                let seed = uri
+                    .path()
+                    .bytes()
+                    .fold(0u32, |total, byte| total.wrapping_add(u32::from(byte)));
+                ([(header::CONTENT_TYPE, "image/png")], png(seed % 20)).into_response()
+            }
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn offset(uri: &Uri) -> usize {
+    uri.query()
+        .and_then(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key.as_ref() == "o")
+                .and_then(|(_, value)| value.parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+fn png(extra_width: u32) -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(8 + extra_width, 8, image::Rgb([10, 20, 30]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+async fn run_watch(state: &AppState) -> Result<JobReport> {
+    let (id, created) = crate::jobs::create_watch_check_job(state, 1).await.unwrap();
+    assert!(created);
+    let job = state
+        .db
+        .with(|conn| {
+            jobs::set_state(conn, id, "running", None)?;
+            Ok(jobs::get(conn, id)?.unwrap())
+        })
+        .unwrap();
+    crate::jobs::run_job(state, &job).await
+}
+
+fn create_watch(state: &AppState, initial: u16) {
+    state
+        .db
+        .with(|conn| {
+            watches::create(
+                conn,
+                "Pulsar",
+                "https://pawchive.pw/patreon/user/2339026",
+                initial,
+            )
+        })
+        .unwrap();
+}
+
+fn stored_post(state: &AppState, id: &str) -> crate::model::Post {
+    state
+        .db
+        .with(|conn| {
+            let post_id = posts::find_by_source_id(conn, "pawchive", id)?.unwrap();
+            posts::get(conn, post_id)
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn native_pawchive_imports_media_creator_and_canonical_url() {
+    let server = TestServer::start(Fixture::from_api()).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+
+    let outcome = crate::jobs::import_target(
+        &state,
+        "https://pawchive.pw/patreon/user/2339026/post/176707628",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.created, 1);
+    assert_eq!(outcome.files, 2);
+    let post = stored_post(&state, "patreon_176707628");
+    assert_eq!(post.source, "pawchive");
+    assert_eq!(
+        post.url.as_deref(),
+        Some("https://pawchive.pw/patreon/user/2339026/post/176707628")
+    );
+    assert_eq!(post.title.as_deref(), Some("Pulsar in the Sheets"));
+    assert_eq!(post.description.as_deref(), Some("First & second"));
+    assert_eq!(post.rating, Rating::Explicit);
+    assert_eq!(
+        post.tags,
+        vec![
+            "cum".to_string(),
+            "pulsar".to_string(),
+            "sketch".to_string()
+        ]
+    );
+    assert_eq!(
+        post.posted_at.unwrap().to_rfc3339(),
+        "2025-09-02T12:00:00+00:00"
+    );
+    assert_eq!(post.media.len(), 2);
+    assert_eq!(post.media[0].ext, "png");
+    assert_eq!(post.media[1].ext, "jpg");
+    let author = post.author.unwrap();
+    assert_eq!(author.source_id, "patreon_2339026");
+    assert_eq!(author.name.as_deref(), Some("Pulsar"));
+    assert_eq!(author.handle.as_deref(), Some("pulsarbird"));
+    assert_eq!(
+        author.url.as_deref(),
+        Some("https://pawchive.pw/patreon/user/2339026")
+    );
+    assert!(
+        server
+            .fixture
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|uri| uri.path() == "/api/v1/patreon/user/2339026/post/176707628")
+    );
+}
+
+#[tokio::test]
+async fn native_pawchive_watch_imports_initial_batch_then_only_new_posts() {
+    let server = TestServer::start(Fixture::from_api()).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    create_watch(&state, 2);
+
+    let report = run_watch(&state).await.unwrap();
+    assert!(report.message().contains("2 added"), "{}", report.message());
+    assert_eq!(
+        state
+            .db
+            .with(|conn| watches::pending_count(conn, 1))
+            .unwrap(),
+        0
+    );
+    let checkpoint = state
+        .db
+        .with(|conn| Ok(watches::get(conn, 1)?.checkpoint))
+        .unwrap();
+    assert_eq!(
+        checkpoint.unwrap().to_rfc3339(),
+        "2025-09-02T12:00:00+00:00"
+    );
+    assert_eq!(
+        stored_post(&state, "patreon_176707628").state,
+        PostState::New
+    );
+    assert_eq!(
+        stored_post(&state, "patreon_176649415").state,
+        PostState::New
+    );
+
+    let new_post = json!({
+        "id": "176800000",
+        "service": "patreon",
+        "user": "2339026",
+        "title": "A new post",
+        "content": "",
+        "published": "2025-09-03T12:00:00",
+        "added": "2025-09-03T12:05:00",
+        "edited": null,
+        "tags": null,
+        "has_full": true,
+        "file": {
+            "name": "new.png",
+            "path": "/99/88/new.png",
+            "server": "https://n1.pawchive.pw"
+        },
+        "attachments": []
+    });
+    server.fixture.lock().unwrap().posts.insert(0, new_post);
+
+    let report = run_watch(&state).await.unwrap();
+    assert!(report.message().contains("1 added"), "{}", report.message());
+    assert_eq!(
+        state
+            .db
+            .with(|conn| watches::pending_count(conn, 1))
+            .unwrap(),
+        0
+    );
+    let checkpoint = state
+        .db
+        .with(|conn| Ok(watches::get(conn, 1)?.checkpoint))
+        .unwrap();
+    assert_eq!(
+        checkpoint.unwrap().to_rfc3339(),
+        "2025-09-03T12:00:00+00:00"
+    );
+    assert_eq!(
+        stored_post(&state, "patreon_176800000").title.as_deref(),
+        Some("A new post")
+    );
+    assert_eq!(
+        stored_post(&state, "patreon_176800000").rating,
+        Rating::Questionable
+    );
+}
+
+#[tokio::test]
+async fn native_pawchive_import_rejects_a_post_without_playable_media() {
+    let server = TestServer::start(Fixture::from_api()).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    let error = source::fetch_with(
+        &state.cfg,
+        "https://pawchive.pw/patreon/user/2339026/post/176000000",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("no downloadable image or video"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn native_pawchive_media_failure_surfaces_the_download_error() {
+    let mut fixture = Fixture::from_api();
+    fixture.fail_media = true;
+    let server = TestServer::start(fixture).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    let error = crate::jobs::import_target(
+        &state,
+        "https://pawchive.pw/patreon/user/2339026/post/176707628",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("download failed"), "{error}");
+}

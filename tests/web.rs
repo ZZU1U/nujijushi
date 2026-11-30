@@ -405,6 +405,150 @@ async fn extension_watch_resolution_and_creation_use_the_admin_watch_rules() {
 }
 
 #[tokio::test]
+async fn pawchive_post_links_create_a_watch_for_the_creator() {
+    let h = harness();
+    let save = |url: &str| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf", &h.ws.csrf)
+            .append_pair("name", "Pulsar")
+            .append_pair("url", url)
+            .finish()
+    };
+    let post = "https://pawchive.pw/patreon/user/2339026/post/176707628";
+    let response = h.send(h.post("/watches", &save(post))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&response), "Watch added");
+    let response = h
+        .send(h.post(
+            "/watches",
+            &save("https://pawchive.pw/patreon/user/2339026"),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&response), "This feed is already watched");
+    let watches = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::watches::list(conn))
+        .unwrap();
+    assert_eq!(watches.len(), 1);
+    assert_eq!(watches[0].url, "https://pawchive.pw/patreon/user/2339026");
+    assert_eq!(watches[0].initial_batch, 10);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gallery_dl_pawchive_backend_imports_through_the_watch_check() {
+    use nujijushi::config::PawchiveBackend;
+    use nujijushi::db::{posts, watches};
+    use nujijushi::jobs::worker::JobWorker;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut h = harness();
+    let base = h._dir.path();
+    let script = base.join("fake-pawchive-gallery-dl");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+scan=false
+staging=
+for arg in "$@"; do
+    if [ "$staging" = next ]; then staging="$arg"; fi
+    if [ "$arg" = "-d" ]; then staging=next; fi
+    if [ "$arg" = "--dump-json" ]; then scan=true; fi
+    target="$arg"
+done
+if "$scan"; then
+    cat "$dir/pawchive-list.json"
+else
+    case "$target" in
+        *"/post/176707628") ;;
+        *) exit 1 ;;
+    esac
+    cp "$dir/source.png" "$staging/image.png"
+    cp "$dir/pawchive-sidecar.json" "$staging/image.png.json"
+fi
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    image::RgbImage::from_pixel(16, 16, image::Rgb([80, 30, 10]))
+        .save(base.join("source.png"))
+        .unwrap();
+    std::fs::write(
+        base.join("pawchive-sidecar.json"),
+        include_str!("fixtures/pawchive_sidecar.json"),
+    )
+    .unwrap();
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/watched_gallery_listings.json")).unwrap();
+    std::fs::write(
+        base.join("pawchive-list.json"),
+        serde_json::to_vec(&fixture["pawchive"]).unwrap(),
+    )
+    .unwrap();
+    let cfg = Arc::make_mut(&mut h.state.cfg);
+    cfg.gallery_dl = script.to_str().unwrap().into();
+    cfg.pawchive_backend = PawchiveBackend::GalleryDl;
+    h.ws = WebState::new(h.state.clone()).unwrap();
+
+    let save = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", &h.ws.csrf)
+        .append_pair("name", "Pawchive fallback")
+        .append_pair("url", "https://pawchive.pw/patreon/user/2339026")
+        .finish();
+    assert_eq!(
+        h.send(h.post("/watches", &save)).await.status(),
+        StatusCode::OK
+    );
+    let watch_id = h
+        .state
+        .db
+        .with(|conn| Ok(watches::list(conn)?[0].id))
+        .unwrap();
+    let check = format!("csrf={}", h.ws.csrf);
+    assert_eq!(
+        h.send(h.post(&format!("/watches/{watch_id}/check"), &check))
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let worker = JobWorker::new(h.state.clone());
+    assert_eq!(worker.drain().await.unwrap(), 1);
+    let post = h
+        .state
+        .db
+        .with(|conn| {
+            let id = posts::find_by_source_id(conn, "pawchive", "patreon_176707628")?.unwrap();
+            posts::get(conn, id)
+        })
+        .unwrap();
+    assert_eq!(
+        post.url.as_deref(),
+        Some("https://pawchive.pw/patreon/user/2339026/post/176707628")
+    );
+    assert_eq!(post.rating, Rating::Explicit);
+    assert_eq!(post.media.len(), 1);
+    let author = post.author.unwrap();
+    assert_eq!(author.source_id, "patreon_2339026");
+    assert_eq!(author.name.as_deref(), Some("Pulsar"));
+    assert_eq!(author.handle.as_deref(), Some("pulsarbird"));
+    assert_eq!(
+        author.url.as_deref(),
+        Some("https://pawchive.pw/patreon/user/2339026")
+    );
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| watches::pending_count(conn, watch_id))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn importing_pasted_encoded_newlines_queues_each_link() {
     let h = harness();
     let first = "https://www.pixiv.net/artworks/123";

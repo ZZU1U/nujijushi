@@ -1,6 +1,7 @@
 //! Map messy per-site metadata (gallery-dl output) onto [`NormalizedPost`].
 
 use chrono::{DateTime, TimeZone, Utc};
+use nujijushi_sources::pawchive as pawchive_api;
 use serde_json::Value;
 
 use crate::db::tags;
@@ -135,6 +136,28 @@ fn first_string_path_matching(
         .iter()
         .filter_map(|path| first_string_path(value, &[*path]))
         .find(|candidate| accept(candidate))
+}
+
+/// Pawchive's gallery-dl metadata carries the service and creator alongside the
+/// post id. Both are part of the archive identity because a Patreon and a FANBOX
+/// post can share a numeric id.
+fn pawchive_identity(meta: &Value) -> Option<(String, String, String)> {
+    let service = first_string(meta, &["service"])?;
+    let user = first_string(meta, &["user"])?;
+    let id = first_string(meta, &["id"])?;
+    if !safe_segment(&service) || !safe_segment(&user) || !safe_segment(&id) {
+        return None;
+    }
+    Some((service.to_ascii_lowercase(), user, id))
+}
+
+fn safe_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !matches!(value, "." | "..")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 /// Twitter screen names are `[A-Za-z0-9_]` (1–50 chars, optional leading `@`).
@@ -372,6 +395,12 @@ pub fn from_gallery_metadata(
     let category = first_string(meta, &["category"]).unwrap_or_else(|| fallback_source.to_string());
     let source = normalize_source_name(&category);
     let is_fanbox = source == "fanbox";
+    let is_pawchive = source == "pawchive";
+    let pawchive = if is_pawchive {
+        pawchive_identity(meta)
+    } else {
+        None
+    };
 
     let source_id = first_string(
         meta,
@@ -391,9 +420,15 @@ pub fn from_gallery_metadata(
     )?;
 
     let mut post = NormalizedPost::new(source.clone(), source_id);
+    if let Some((service, _, id)) = &pawchive {
+        post.source_id = pawchive_api::post_source_id(service, id);
+    }
 
     post.url = first_string(meta, &["post_url", "url", "webpage_url", "tweet_url"])
         .or_else(|| fallback_url.map(|u| u.to_string()));
+    if let Some((service, user, id)) = &pawchive {
+        post.url = Some(pawchive_api::post_url(service, user, id));
+    }
 
     if source == "pixiv"
         && !category.contains("novel")
@@ -457,6 +492,9 @@ pub fn from_gallery_metadata(
         rating = Some(pixiv_rating(x));
     }
     post.rating = rating.unwrap_or_else(|| rating_from_tags(&post.tags));
+    if is_pawchive && post.rating == Rating::Sfw {
+        post.rating = Rating::Questionable;
+    }
 
     // FANBOX retains the original ISO timestamp, including its timezone.
     let fanbox_date = if is_fanbox {
@@ -602,6 +640,20 @@ pub fn from_gallery_metadata(
             url: author_url,
         });
     }
+    if let Some((service, user, _)) = &pawchive {
+        let profile_id =
+            first_string_path(meta, &["user_profile.id"]).unwrap_or_else(|| user.clone());
+        let handle = first_string_path(meta, &["user_profile.public_id"])
+            .filter(|handle| !handle.trim().is_empty() && !handle.contains(char::is_whitespace));
+        let name = first_string_path(meta, &["user_profile.name", "username"])
+            .filter(|name| !same_handle(name, handle.as_deref()));
+        post.author = Some(PostAuthor {
+            source_id: pawchive_api::author_source_id(service, &profile_id),
+            name,
+            handle,
+            url: Some(pawchive_api::creator_url(service, user)),
+        });
+    }
 
     post.files = files;
     post.raw_json = serde_json::to_string(meta).ok();
@@ -623,6 +675,11 @@ pub fn normalize_source_name(category: &str) -> String {
         "rednote" | "xiaohongshu" | "rednote.com" | "xiaohongshu.com"
     ) {
         "rednote"
+    } else if matches!(
+        name,
+        "pawchive" | "pawchive.pw" | "www.pawchive.pw" | "pawchive.st" | "www.pawchive.st"
+    ) {
+        "pawchive"
     } else if name.ends_with("danbooru.donmai.us") || name.contains("danbooru") {
         "danbooru"
     } else if name.contains("gelbooru") {
@@ -959,6 +1016,48 @@ mod tests {
             capped.chars().count()
         );
         assert!(capped.ends_with('…'), "a cut body ends with an ellipsis");
+    }
+
+    #[test]
+    fn pawchive_metadata_maps_composite_ids_creator_and_url() {
+        let meta: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/pawchive_sidecar.json"))
+                .unwrap();
+        let post = from_gallery_metadata(&meta, vec![], "pawchive", None).unwrap();
+        assert_eq!(post.source, "pawchive");
+        assert_eq!(post.source_id, "patreon_176707628");
+        assert_eq!(
+            post.url.as_deref(),
+            Some("https://pawchive.pw/patreon/user/2339026/post/176707628")
+        );
+        assert_eq!(post.rating, Rating::Explicit);
+        assert_eq!(post.title.as_deref(), Some("Pulsar in the Sheets"));
+        assert_eq!(post.description.as_deref(), Some("First & second"));
+        assert_eq!(
+            post.tags,
+            vec![
+                "cum".to_string(),
+                "pulsar".to_string(),
+                "sketch".to_string()
+            ]
+        );
+        assert_eq!(
+            post.posted_at.unwrap().to_rfc3339(),
+            "2025-09-02T12:00:00+00:00"
+        );
+        let author = post.author.unwrap();
+        assert_eq!(author.source_id, "patreon_2339026");
+        assert_eq!(author.name.as_deref(), Some("Pulsar"));
+        assert_eq!(author.handle.as_deref(), Some("pulsarbird"));
+        assert_eq!(
+            author.url.as_deref(),
+            Some("https://pawchive.pw/patreon/user/2339026")
+        );
+
+        let mut untagged = meta;
+        untagged["tags"] = json!([]);
+        let post = from_gallery_metadata(&untagged, vec![], "pawchive", None).unwrap();
+        assert_eq!(post.rating, Rating::Questionable);
     }
 
     #[test]

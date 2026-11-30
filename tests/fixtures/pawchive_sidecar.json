@@ -1,0 +1,27 @@
+{
+  "category": "pawchive",
+  "id": "176707628",
+  "service": "patreon",
+  "user": "2339026",
+  "user_profile": {
+    "id": "2339026",
+    "name": "Pulsar",
+    "public_id": "pulsarbird",
+    "service": "patreon"
+  },
+  "title": "Pulsar in the Sheets",
+  "content": "<p>First &amp; second</p>",
+  "published": "2025-09-02T12:00:00",
+  "date": "2025-09-02 12:00:00",
+  "tags": ["Cum", "Pulsar", "Sketch"],
+  "file": {
+    "name": "base.png",
+    "path": "/aa/bb/hash.png",
+    "server": "https://n3.pawchive.pw"
+  },
+  "attachments": [],
+  "url": "https://t1.pawchive.pw/f/hash/extra.jpg?e=1&s=2",
+  "extension": "png",
+  "preview_state": "scraped",
+  "has_full": true
+}

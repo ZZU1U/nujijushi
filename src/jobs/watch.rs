@@ -15,6 +15,10 @@ use super::{JobReport, enqueue_import_mirrors, store_post};
 #[path = "watch/pixiv_tests.rs"]
 mod pixiv_tests;
 
+#[cfg(test)]
+#[path = "watch/pawchive_tests.rs"]
+mod pawchive_tests;
+
 pub async fn lock(state: &AppState, watch_id: i64) -> Result<Option<File>> {
     state
         .try_staging_lock(&format!("watch-{watch_id}.lock"))
@@ -29,6 +33,7 @@ pub async fn check(state: &AppState, watch_id: i64, job_id: i64) -> Result<JobRe
         .await?;
     let feed = Feed::parse(&watch.url)?;
     let native_creator = feed.native_pixiv_creator(&state.cfg);
+    let native_pawchive = feed.native_pawchive(&state.cfg);
     let native_pixiv = native_creator.is_some();
     let initial = usize::from(watch.initial_batch);
     let limit = if watch.checkpoint.is_none() {
@@ -37,7 +42,25 @@ pub async fn check(state: &AppState, watch_id: i64, job_id: i64) -> Result<JobRe
         25
     };
     let mut errors = Vec::new();
-    if let Some(creator) = native_creator {
+    if let Some((service, creator)) = native_pawchive {
+        match source::pawchive::discover_watch(
+            &state.cfg,
+            &service,
+            &creator,
+            initial,
+            watch.checkpoint,
+        )
+        .await
+        {
+            Ok(items) => {
+                state
+                    .db
+                    .call(move |conn| watches::record_scan(conn, &watch, &items, started))
+                    .await?
+            }
+            Err(err) => errors.push(err.to_string()),
+        }
+    } else if let Some(creator) = native_creator {
         let seen = if watch.pixiv_baselined {
             Some(
                 state

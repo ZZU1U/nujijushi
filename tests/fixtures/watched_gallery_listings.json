@@ -23,5 +23,9 @@
   ],
   "gelbooru": [
     [3, "https://img3.gelbooru.com/images/a.jpg", {"category":"gelbooru","id":"654","created_at":"Sat Sep 13 14:22:17 +0000 2025","tags":"watercolor"}]
+  ],
+  "pawchive": [
+    [3, "https://file.pawchive.pw/data/aa/bb/hash.png", {"category":"pawchive","id":"176707628","service":"patreon","user":"2339026","extension":"png","date":"2025-09-02 12:00:00","title":"Pulsar in the Sheets","tags":["Sketch"],"user_profile":{"id":"2339026","name":"Pulsar","public_id":"pulsarbird","service":"patreon"},"file":{"name":"base.png","path":"/aa/bb/hash.png","server":"https://n3.pawchive.pw"}}],
+    [3, "https://n1.pawchive.pw/data/ee/ff/source.psd", {"category":"pawchive","id":"176707629","service":"patreon","user":"2339026","extension":"psd","date":"2025-09-02 11:00:00","file":{"name":"source.psd","path":"/ee/ff/source.psd","server":"https://n1.pawchive.pw"}}]
   ]
 }

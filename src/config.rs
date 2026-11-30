@@ -42,6 +42,7 @@ pub struct Config {
     pub pixiv_backend: PixivBackend,
     pub twitter_backend: TwitterBackend,
     pub fanbox_backend: FanboxBackend,
+    pub pawchive_backend: PawchiveBackend,
     /// Optional User-Agent for native FANBOX requests (defaults to Firefox).
     pub fanbox_user_agent: Option<String>,
     /// Create a Telegram-safe JPEG derivative when an imported photo exceeds the limits.
@@ -52,6 +53,8 @@ pub struct Config {
     pub(crate) twitter_test_origin: Option<url::Url>,
     #[cfg(test)]
     pub(crate) rednote_test_origin: Option<url::Url>,
+    #[cfg(test)]
+    pub(crate) pawchive_test_origin: Option<url::Url>,
     /// Override the `curl` binary for native FANBOX tests.
     #[cfg(test)]
     pub(crate) fanbox_curl: Option<String>,
@@ -84,6 +87,14 @@ pub enum FanboxBackend {
     #[default]
     GalleryDl,
     Native,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PawchiveBackend {
+    #[default]
+    Native,
+    GalleryDl,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -252,6 +263,8 @@ struct ImportSection {
     twitter_backend: TwitterBackend,
     #[serde(default)]
     fanbox_backend: FanboxBackend,
+    #[serde(default)]
+    pawchive_backend: PawchiveBackend,
     fanbox_user_agent: Option<String>,
     ffmpeg: Option<String>,
     timeout_secs: Option<u64>,
@@ -452,6 +465,7 @@ impl Config {
             pixiv_backend: file.import.pixiv_backend,
             twitter_backend: file.import.twitter_backend,
             fanbox_backend: file.import.fanbox_backend,
+            pawchive_backend: file.import.pawchive_backend,
             fanbox_user_agent: file
                 .import
                 .fanbox_user_agent
@@ -464,6 +478,8 @@ impl Config {
             twitter_test_origin: None,
             #[cfg(test)]
             rednote_test_origin: None,
+            #[cfg(test)]
+            pawchive_test_origin: None,
             #[cfg(test)]
             fanbox_curl: None,
             ffmpeg: file.import.ffmpeg.unwrap_or_else(|| "ffmpeg".to_string()),
@@ -582,6 +598,8 @@ twitter_backend = "gallery-dl"  # "native" for signed-in individual X posts
 # Native X uses cookies/twitter.txt (or cookies/x.com.txt) with auth_token and ct0.
 fanbox_backend = "gallery-dl"  # "native" for individual FANBOX posts (needs curl)
 # Native FANBOX uses cookies/fanbox.txt with FANBOXSESSID; watches stay on gallery-dl.
+# Native Pawchive posts and creator watches use the public API; no cookie is needed.
+pawchive_backend = "native"  # "gallery-dl" is the fallback for imports and watches
 # Optional User-Agent for native FANBOX requests (defaults to Firefox).
 # fanbox_user_agent = ""
 ffmpeg = "ffmpeg"
@@ -857,6 +875,7 @@ mod tests {
         assert_eq!(cfg.pixiv_backend, PixivBackend::GalleryDl);
         assert_eq!(cfg.twitter_backend, TwitterBackend::GalleryDl);
         assert_eq!(cfg.fanbox_backend, FanboxBackend::GalleryDl);
+        assert_eq!(cfg.pawchive_backend, PawchiveBackend::Native);
         assert!(cfg.fanbox_user_agent.is_none());
         assert!(cfg.bot_token.is_none());
         assert!(!cfg.proxy_enabled());
@@ -945,6 +964,19 @@ mod tests {
         let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
         assert_eq!(cfg.fanbox_backend, FanboxBackend::Native);
         std::fs::write(&path, "[import]\nfanbox_backend = \"other\"\n").unwrap();
+        assert!(Config::load_from_home(dir.path().to_path_buf()).is_err());
+    }
+
+    #[test]
+    fn pawchive_backend_defaults_to_native_and_accepts_gallery_dl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.pawchive_backend, PawchiveBackend::Native);
+        std::fs::write(&path, "[import]\npawchive_backend = \"gallery-dl\"\n").unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.pawchive_backend, PawchiveBackend::GalleryDl);
+        std::fs::write(&path, "[import]\npawchive_backend = \"other\"\n").unwrap();
         assert!(Config::load_from_home(dir.path().to_path_buf()).is_err());
     }
 

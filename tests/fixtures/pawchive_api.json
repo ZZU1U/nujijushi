@@ -1,0 +1,83 @@
+{
+  "profile": {
+    "id": "2339026",
+    "service": "patreon",
+    "name": "Pulsar",
+    "public_id": "pulsarbird",
+    "indexed": "2025-06-10T21:00:00",
+    "updated": "2025-09-02T12:00:00",
+    "relation_id": null,
+    "ever_imported": true
+  },
+  "posts": [
+    {
+      "id": "176707628",
+      "service": "patreon",
+      "user": "2339026",
+      "title": "Pulsar in the Sheets",
+      "content": "<p>First &amp; second</p>",
+      "published": "2025-09-02T12:00:00",
+      "added": "2025-09-02T12:05:00",
+      "edited": null,
+      "tags": "{Cum,Pulsar,Sketch}",
+      "has_full": true,
+      "file": {
+        "name": "base.png",
+        "path": "/aa/bb/hash.png",
+        "server": "https://n3.pawchive.pw"
+      },
+      "attachments": [
+        {
+          "name": "extra.jpg",
+          "path": "/cc/dd/hash.jpg",
+          "preview_only": true,
+          "temp_url": "https://t1.pawchive.pw/f/hash/extra.jpg?e=1&s=2",
+          "temp_expires": "2099-01-01T00:00:00+00:00"
+        },
+        {
+          "name": "source.psd",
+          "path": "/ee/ff/hash.psd",
+          "server": "https://n2.pawchive.pw"
+        }
+      ]
+    },
+    {
+      "id": "176649415",
+      "service": "patreon",
+      "user": "2339026",
+      "title": "Older sketch",
+      "content": "",
+      "published": "2025-08-26T12:00:00",
+      "added": "2025-08-26T12:05:00",
+      "edited": null,
+      "tags": null,
+      "has_full": true,
+      "file": {
+        "name": "older.png",
+        "path": "/11/22/older.png",
+        "server": "https://n1.pawchive.pw"
+      },
+      "attachments": []
+    },
+    {
+      "id": "176000000",
+      "service": "patreon",
+      "user": "2339026",
+      "title": "Audio only",
+      "content": "",
+      "published": "2025-08-01T12:00:00",
+      "added": "2025-08-01T12:05:00",
+      "edited": null,
+      "tags": null,
+      "has_full": false,
+      "file": {},
+      "attachments": [
+        {
+          "name": "track.mp3",
+          "path": "/33/44/track.mp3",
+          "server": "https://n2.pawchive.pw"
+        }
+      ]
+    }
+  ]
+}

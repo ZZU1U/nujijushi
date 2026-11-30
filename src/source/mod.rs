@@ -7,6 +7,7 @@ pub mod gallerydl;
 pub mod localdir;
 pub mod normalize;
 pub mod pair;
+pub(crate) mod pawchive;
 pub(crate) mod pixiv;
 pub(crate) mod rednote;
 mod staging;
@@ -100,6 +101,7 @@ pub fn source_label(source: &str) -> &'static str {
         host if host.ends_with(".fanbox.cc") => "Fanbox",
         "danbooru" => "Danbooru",
         "gelbooru" => "Gelbooru",
+        "pawchive" => "Pawchive",
         "artstation" => "ArtStation",
         "deviantart" => "DeviantArt",
         "mastodon" => "Mastodon",
@@ -144,6 +146,9 @@ pub async fn fetch_with(cfg: &Config, target: &str) -> Result<Vec<NormalizedPost
     if let Some(posts) = fanbox_native::fetch(cfg, target).await? {
         return Ok(posts);
     }
+    if let Some(posts) = pawchive::fetch(cfg, target).await? {
+        return Ok(posts);
+    }
     for source in registry(cfg) {
         if source.supports(target) {
             tracing::debug!(source = source.kind(), target, "dispatching import");
@@ -178,6 +183,9 @@ pub(crate) async fn fetch_watched(cfg: &Config, url: &str) -> Result<Vec<Normali
     if let Some(posts) = fanbox_native::fetch(cfg, url).await? {
         return Ok(posts);
     }
+    if let Some(posts) = pawchive::fetch(cfg, url).await? {
+        return Ok(posts);
+    }
     gallerydl::GalleryDlSource::new(cfg.clone())
         .fetch_complete(url)
         .await
@@ -199,7 +207,8 @@ pub(crate) fn cleanup_staging(cfg: &Config, posts: &[NormalizedPost]) {
                 .or_else(|| name.strip_prefix(pixiv::STAGING_PREFIX))
                 .or_else(|| name.strip_prefix(twitter::STAGING_PREFIX))
                 .or_else(|| name.strip_prefix(rednote::STAGING_PREFIX))
-                .or_else(|| name.strip_prefix(fanbox_native::STAGING_PREFIX))?;
+                .or_else(|| name.strip_prefix(fanbox_native::STAGING_PREFIX))
+                .or_else(|| name.strip_prefix(pawchive::STAGING_PREFIX))?;
             uuid::Uuid::parse_str(id).ok()?;
             Some(root)
         })

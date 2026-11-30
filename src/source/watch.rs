@@ -3,17 +3,19 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, Utc};
+use nujijushi_sources::pawchive as pawchive_api;
 use serde_json::Value;
 use url::Url;
 
 use super::{fanbox, gallerydl, normalize};
-use crate::config::{Config, PixivBackend};
+use crate::config::{Config, PawchiveBackend, PixivBackend};
 use crate::error::{Error, Result};
 
 #[derive(Debug)]
 enum Site {
     Fanbox(String),
     Pixiv(u64),
+    Pawchive { service: String, creator: String },
     Twitter,
     Bluesky,
     Danbooru,
@@ -25,6 +27,7 @@ impl Site {
         match self {
             Self::Fanbox(_) => "fanbox",
             Self::Pixiv(_) => "pixiv",
+            Self::Pawchive { .. } => "pawchive",
             Self::Twitter => "twitter",
             Self::Bluesky => "bluesky",
             Self::Danbooru => "danbooru",
@@ -33,6 +36,18 @@ impl Site {
     }
 
     fn permalink(&self, id: &str, meta: &Value) -> Option<String> {
+        if let Self::Pawchive { service, creator } = self {
+            let listed_service = meta.get("service")?.as_str()?;
+            let listed_creator = scalar(meta.get("user")?)?;
+            let raw_id = scalar(meta.get("id")?)?;
+            if !service.eq_ignore_ascii_case(listed_service)
+                || creator != &listed_creator
+                || id != pawchive_api::post_source_id(service, &raw_id)
+            {
+                return None;
+            }
+            return Some(pawchive_api::post_url(service, creator, &raw_id));
+        }
         if matches!(self, Self::Bluesky) {
             let did = meta.get("author")?.get("did")?.as_str()?;
             let uri = meta.get("uri")?.as_str()?;
@@ -60,6 +75,7 @@ impl Site {
             Self::Twitter => format!("https://x.com/i/web/status/{id}"),
             Self::Danbooru => format!("https://danbooru.donmai.us/posts/{id}"),
             Self::Gelbooru => format!("https://gelbooru.com/index.php?page=post&s=view&id={id}"),
+            Self::Pawchive { .. } => return None,
             Self::Bluesky => return None,
         })
     }
@@ -74,6 +90,31 @@ pub struct Feed {
 fn numeric(value: &str) -> bool {
     value.bytes().all(|ch| ch.is_ascii_digit())
         && value.parse::<u64>().is_ok_and(|number| number > 0)
+}
+
+fn scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn playable_media(media: &Value, meta: &Value) -> bool {
+    let extension = meta
+        .get("extension")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .or_else(|| media.as_str().and_then(extension_from_url));
+    extension.is_some_and(|extension| {
+        crate::blob::is_image_ext(&extension) || crate::blob::is_video_ext(&extension)
+    })
+}
+
+fn extension_from_url(value: &str) -> Option<String> {
+    let path = value.split(['?', '#']).next()?;
+    let (_, extension) = path.rsplit_once('.')?;
+    (!extension.is_empty() && extension.len() <= 8).then(|| extension.to_ascii_lowercase())
 }
 
 fn token(value: &str) -> bool {
@@ -119,7 +160,7 @@ impl Feed {
     pub fn parse(raw: &str) -> Result<Self> {
         let invalid = || {
             Error::invalid(
-                "Use a Pixiv or FANBOX creator page, X or Bluesky artist media feed, or newest-first Danbooru or Gelbooru tag search",
+                "Use a Pixiv or FANBOX creator page, a Pawchive creator or post link, X or Bluesky artist media feed, or newest-first Danbooru or Gelbooru tag search",
             )
         };
         let url = Url::parse(raw.trim()).map_err(|_| invalid())?;
@@ -129,6 +170,24 @@ impl Feed {
             || url.password().is_some()
         {
             return Err(invalid());
+        }
+        if let Some(creator) = pawchive_api::creator_ref(url.as_str()) {
+            return Ok(Self {
+                url: pawchive_api::creator_url(&creator.service, &creator.creator),
+                site: Site::Pawchive {
+                    service: creator.service,
+                    creator: creator.creator,
+                },
+            });
+        }
+        if let Some(post) = pawchive_api::post_ref(url.as_str()) {
+            return Ok(Self {
+                url: pawchive_api::creator_url(&post.service, &post.creator),
+                site: Site::Pawchive {
+                    service: post.service,
+                    creator: post.creator,
+                },
+            });
         }
         if let Some(creator) = fanbox::creator_from_feed(&url) {
             let creator = creator.to_ascii_lowercase();
@@ -261,6 +320,17 @@ impl Feed {
         }
     }
 
+    pub(crate) fn native_pawchive(&self, cfg: &Config) -> Option<(String, String)> {
+        match &self.site {
+            Site::Pawchive { service, creator }
+                if cfg.pawchive_backend == PawchiveBackend::Native =>
+            {
+                Some((service.clone(), creator.clone()))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) async fn discover_gallery_dl(
         &self,
         cfg: &Config,
@@ -301,6 +371,9 @@ impl Feed {
                     )));
                 }
                 [kind, media, meta] if kind.as_i64() == Some(3) => {
+                    if matches!(self.site, Site::Pawchive { .. }) && !playable_media(media, meta) {
+                        continue;
+                    }
                     if matches!(self.site, Site::Fanbox(_))
                         && (fanbox::restricted(meta) || !fanbox::supported_media(meta, media))
                     {
@@ -383,6 +456,11 @@ mod tests {
                 "gelbooru",
                 "https://gelbooru.com/index.php?page=post&s=view&id=654",
             ),
+            (
+                "https://pawchive.pw/patreon/user/2339026",
+                "pawchive",
+                "https://pawchive.pw/patreon/user/2339026/post/176707628",
+            ),
         ] {
             let feed = Feed::parse(url).unwrap();
             assert_eq!(feed.source(), source);
@@ -397,6 +475,79 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pawchive_creator_and_post_links_watch_the_creator() {
+        for raw in [
+            "https://pawchive.pw/patreon/user/2339026",
+            "https://pawchive.pw/patreon/user/2339026/",
+            "https://pawchive.pw/patreon/user/2339026/post/176707628",
+            "https://www.pawchive.pw/patreon/user/2339026",
+            "https://pawchive.st/PATREON/user/2339026/",
+        ] {
+            let feed = Feed::parse(raw).unwrap();
+            assert_eq!(feed.source(), "pawchive");
+            assert_eq!(feed.url, "https://pawchive.pw/patreon/user/2339026");
+        }
+        for raw in [
+            "https://pawchive.pw/artists",
+            "https://pawchive.pw/posts",
+            "https://pawchive.pw/patreon/post/1",
+            "https://pawchive.pw/patreon/user/../post/2",
+            "https://pawchive.pw.evil.test/patreon/user/1",
+            "https://pawchive.pw:8443/patreon/user/1",
+            "https://someone@pawchive.pw/patreon/user/1",
+        ] {
+            assert!(Feed::parse(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn pawchive_listings_ignore_non_playable_media() {
+        let feed = Feed::parse("https://pawchive.pw/patreon/user/2339026").unwrap();
+        let meta = |id: &str, extension: &str| {
+            serde_json::json!({
+                "category": "pawchive",
+                "id": id,
+                "service": "patreon",
+                "user": "2339026",
+                "extension": extension,
+                "date": "2025-09-02 12:00:00",
+            })
+        };
+        let records = serde_json::json!([
+            [3, "https://n1.pawchive.pw/data/a.psd", meta("1", "psd")],
+            [3, "https://n1.pawchive.pw/data/b.zip", meta("2", "zip")],
+            [3, "https://n1.pawchive.pw/data/c.mp4", meta("3", "mp4")],
+            [3, "https://n1.pawchive.pw/data/d.png", meta("4", "png")],
+            [3, "https://n1.pawchive.pw/data/d.psd", meta("4", "psd")],
+            [3, "https://n1.pawchive.pw/data/e.jpg", {
+                "category": "pawchive", "id": "5", "service": "patreon",
+                "user": "2339026", "date": "2025-09-02 12:00:00",
+            }]
+        ]);
+        let candidates = feed
+            .parse_listing(&serde_json::to_vec(&records).unwrap())
+            .unwrap();
+        let ids: Vec<_> = candidates
+            .iter()
+            .map(|candidate| candidate.source_id.as_str())
+            .collect();
+        assert_eq!(ids, ["patreon_3", "patreon_4", "patreon_5"]);
+    }
+
+    #[test]
+    fn pawchive_listings_reject_another_creators_post() {
+        let feed = Feed::parse("https://pawchive.pw/patreon/user/2339026").unwrap();
+        let records = serde_json::json!([[3, "https://n1.pawchive.pw/data/a.png", {
+            "category": "pawchive", "id": "1", "service": "patreon",
+            "user": "9999", "extension": "png", "date": "2025-09-02 12:00:00"
+        }]]);
+        let error = feed
+            .parse_listing(&serde_json::to_vec(&records).unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("no valid post link"), "{error}");
     }
 
     #[test]

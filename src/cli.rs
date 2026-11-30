@@ -1060,6 +1060,15 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
         level,
         detail,
     });
+    let (level, detail) = match cfg.pawchive_backend {
+        crate::config::PawchiveBackend::Native => (Level::Ok, "native (public API)".to_string()),
+        crate::config::PawchiveBackend::GalleryDl => (Level::Ok, "gallery-dl".to_string()),
+    };
+    checks.push(Check {
+        label: "Pawchive backend".into(),
+        level,
+        detail,
+    });
     if cfg.fanbox_backend == crate::config::FanboxBackend::Native {
         checks.push(Check {
             level: Level::Ok,
