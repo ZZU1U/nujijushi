@@ -57,6 +57,7 @@ export interface Media {
   id: number; hash: string; thumb: string; ext: string; is_video: boolean; width: number | null
   height: number | null; kib: number; hidden: boolean; can_select: boolean; can_compress: boolean
   compressed: boolean; over_photo_limit: boolean; undo_id: number | null
+  remote_only: boolean
 }
 export interface TagSuggestion {
   id: number; kind: string; tag: string; wiki_url: string | null; evidence: string

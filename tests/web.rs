@@ -6043,3 +6043,57 @@ async fn retrying_an_import_and_queue_job_keeps_its_channel() {
     assert_eq!(payload.priority, 11);
     assert_eq!(payload.target, "https://x.test/queued");
 }
+
+#[tokio::test]
+async fn the_post_page_marks_media_whose_local_copy_was_reclaimed() {
+    let h = harness();
+    let files: Vec<(&[u8], &str)> = vec![
+        (b"tiny-image-bytes-0", "png"),
+        (b"tiny-image-bytes-1", "png"),
+    ];
+    let id = archive_test_images(&h.state, "local", "reclaimed", &files);
+    let page = h.page(&format!("/api/v1/posts/{id}")).await;
+    assert_eq!(page["media"].as_array().unwrap().len(), 2);
+    assert!(
+        page["media"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["remote_only"] == false),
+        "fresh media is local"
+    );
+
+    // a retention pass removed the first blob's local copy
+    let hash = h
+        .state
+        .db
+        .with(|conn| {
+            let value: String = conn.query_row(
+                "SELECT blob_hash FROM media WHERE post_id = ?1 AND ordinal = 0",
+                [id],
+                |row| row.get(0),
+            )?;
+            Ok(value)
+        })
+        .unwrap();
+    std::fs::remove_file(h.state.blobs.path_for(&hash, "png")).unwrap();
+
+    let page = h.page(&format!("/api/v1/posts/{id}")).await;
+    let media = page["media"].as_array().unwrap();
+    assert_eq!(media[0]["remote_only"], true);
+    assert_eq!(media[1]["remote_only"], false);
+
+    // putting the file back clears the mark
+    h.state
+        .blobs
+        .ingest_bytes(b"tiny-image-bytes-0", "png")
+        .unwrap();
+    let page = h.page(&format!("/api/v1/posts/{id}")).await;
+    assert!(
+        page["media"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["remote_only"] == false)
+    );
+}

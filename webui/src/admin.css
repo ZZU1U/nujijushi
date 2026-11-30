@@ -502,6 +502,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .media-grid img, .media-grid video { border-radius: 2px; background: var(--panel-2); }
 .media-grid figure[data-selected] .artwork-tile,
 .media-grid figure[data-drop-target] .artwork-tile { border-radius: 2px; }
+.remote-only { position: relative; display: inline-block; }
+.remote-only img { border-radius: 2px; background: var(--panel-2); }
+.media-remote-badge {
+  position: absolute; top: 6px; left: 6px;
+  padding: 2px 6px; border-radius: 2px;
+  background: var(--overlay); color: var(--text);
+  font-size: 11px; letter-spacing: .02em;
+}
 .artwork-options-button {
   border-radius: 2px;
   background: var(--overlay);

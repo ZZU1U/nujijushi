@@ -1417,6 +1417,7 @@ async fn post_page(
                             crate::media::compress::geometry_error(w, h).is_some()
                         })),
                 undo_id: merge_undo.get(&position).copied(),
+                remote_only: !app.blobs.path_for(&item.blob_hash, &item.ext).is_file(),
             }
         })
         .collect();

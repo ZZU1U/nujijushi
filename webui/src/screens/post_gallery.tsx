@@ -174,6 +174,7 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
             {item.hidden && <span className="visually-hidden">Hidden from outgoing copies</span>}
           </figcaption>
           {item.over_photo_limit && <p className="hint">Exceeds the photo upload limits</p>}
+          {item.remote_only && <p className="hint">Remote only · restore: nujijushi storage restore --post {post.id}</p>}
         </figure>)}
       </div>}
     <dl className="facts">
@@ -193,6 +194,16 @@ function GalleryPreview({ item, position, thumbnailsOnly, onRevealed }: {
 }) {
   const image = useRef<HTMLImageElement>(null)
   const mediaUrl = appUrl('/media/' + item.hash)
+  // a retention pass reclaimed the file: the thumbnail stays, the full
+  // resolution copy has to come back from a storage sink first
+  if (item.remote_only) {
+    return <div className="artwork-tile-media remote-only" data-remote-only>
+      <Thumbnail hash={item.thumb} width={item.width ?? undefined} height={item.height ?? undefined}
+        alt="" draggable={false} />
+      <span className="media-remote-badge" aria-hidden="true">Remote only</span>
+      <span className="visually-hidden">Image {position} is stored remotely only</span>
+    </div>
+  }
   if (item.is_video && !thumbnailsOnly) {
     return <video controls preload="none" poster={thumbnailUrl(item.thumb)} src={mediaUrl} />
   }

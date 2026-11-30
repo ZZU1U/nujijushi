@@ -1610,6 +1610,34 @@ async function artworkReveals(page: Page): Promise<string[]> {
   return JSON.parse(await page.locator('html').getAttribute('data-revealed-artwork') ?? '[]')
 }
 
+test('a reclaimed image shows a remote-only badge instead of a broken preview', async ({ page }) => {
+  const postId = await browserPost('Remote only badge test', [21, 25])
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  let hash = ''
+  try {
+    const row: any = db
+      .prepare('SELECT blob_hash FROM media WHERE post_id = ? ORDER BY ordinal LIMIT 1')
+      .get(postId)
+    hash = String(row?.blob_hash ?? '')
+  } finally {
+    db.close()
+  }
+  expect(hash).not.toBe('')
+  await rm(join(directory, 'archive', 'blobs', hash.slice(0, 2), hash + '.png'))
+
+  await signIn(page, '/posts/' + postId)
+  const tile = page.locator('#media-1')
+  await expect(tile.locator('.media-remote-badge')).toHaveText('Remote only')
+  const hint = tile.locator('p.hint', { hasText: 'storage restore' })
+  await expect(hint).toContainText('nujijushi storage restore --post ' + postId)
+  // no link to a full-size copy that is not there anymore
+  await expect(tile.getByRole('link')).toHaveCount(0)
+  // the untouched item keeps its preview and link
+  const second = page.locator('#media-2')
+  await expect(second.locator('.media-remote-badge')).toHaveCount(0)
+  await expect(second.getByRole('link', { name: 'Open image 2 at full size' })).toBeVisible()
+})
+
 test('single image compression submits native JPEG quality and reveals only the changed preview', async ({ page }) => {
   const postId = await browserPost('Compression reveal test', [19, 23])
   const path = '/posts/' + postId

@@ -28,6 +28,8 @@ Click a post card to select it, or click its post number to open it. **Select al
 
 The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
+When local media retention ([`prune_sent_after_days`](../operating/storage.md)) has reclaimed a file, its tile shows a **Remote only** badge over the thumbnail, the caption names the command that brings it back (`nujijushi storage restore --post ID`), and the click-to-open link is omitted instead of failing. The thumbnail still comes from the local thumbnail store, so browsing old posts keeps working.
+
 ## Importing
 
 The import box accepts one URL or server folder per line. Choose a channel under **After import** to have the new posts queued in that channel when the import finishes; **Queue priority** controls their order in that channel. **Reuse an active import target** returns the existing job instead of starting the same target twice. Without a channel, imports stay archive-only. **Queue priority** is disabled until a channel is selected. This is the same job path used by the mobile app and the bot.

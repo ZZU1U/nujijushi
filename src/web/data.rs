@@ -433,6 +433,9 @@ pub(super) struct MediaView {
     pub compressed: bool,
     pub over_photo_limit: bool,
     pub undo_id: Option<i64>,
+    /// The full-resolution file was reclaimed locally and lives only in the
+    /// storage sinks (`nujijushi storage restore` brings it back).
+    pub remote_only: bool,
 }
 
 #[derive(Serialize)]
