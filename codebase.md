@@ -107,6 +107,13 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
    Individual RedNote note links use the native RedNote client. It resolves app
    share links and reads the note page, then stages the complete gallery or
    direct video and archives it under the RedNote note ID.
+   Pawchive post URLs use the native client in `crates/nujijushi-sources` by default.
+   It pages the public API, fetches fresh temporary links for preview-only media,
+   and stages only image/video files. Because a Pawchive post id is scoped by the
+   upstream service, posts use `{service}_{post_id}` and authors
+   `{service}_{creator_id}`; the canonical URL keeps the raw id. Creator-page
+   imports still go through gallery-dl, while creator watches use native discovery
+   unless `pawchive_backend = "gallery-dl"` selects the extractor fallback.
    Other targets go through the `Source` registry. `gallerydl` stages URLs with
    `--write-metadata` and passes site cookies and the configured proxy. `localdir`
    reads folders.
@@ -290,6 +297,9 @@ ID cursor. The card badge identifies Telegram submissions from guests.
   retry pending items. After its first complete scan, a native Pixiv watch compares the
   creator index with stored artwork IDs and requests summaries only for newly visible
   IDs. Two complete scans that omit a pending ID defer its retries until it reappears.
+  A native Pawchive watch pages the public creator listing, keeps only posts with
+  image/video media, and saves the newest publication time as its checkpoint;
+  `pawchive_backend = "gallery-dl"` moves the scan to the extractor instead.
   `duplicates.rs` indexes still images in batches for the duplicate inbox.
 * `jobs/tag_suggestions/` sends still images to FoidFinder on loopback. The optional
   Danbooru fallback resolves character names and franchise metadata. Reviews,

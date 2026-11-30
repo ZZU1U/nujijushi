@@ -15,6 +15,7 @@
 - [FANBOX](importing/fanbox.md)
 - [X](importing/x.md)
 - [RedNote](importing/rednote.md)
+- [Pawchive](importing/pawchive.md)
 - [Watched sources](importing/watches.md)
 
 # Using

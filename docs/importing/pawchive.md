@@ -1,0 +1,46 @@
+# Pawchive
+
+[Pawchive](https://pawchive.pw/) is a public archive of Patreon, FANBOX and Discord posts. nujijushi imports individual posts and follows creator pages through Pawchive's public API. Native post imports and creator watches need no cookie or gallery-dl.
+
+Set `pawchive_backend = "gallery-dl"` under `[import]` to use the gallery-dl Pawchive extractor instead. The fallback needs gallery-dl 1.32.16 or newer; the container image includes it. A native error is reported as a normal import or watch failure; switch the backend and retry to use the extractor.
+
+## Import
+
+Paste an individual post URL:
+
+```text
+https://pawchive.pw/patreon/user/2339026/post/176707628
+https://pawchive.pw/fanbox/user/1386751/post/5464553
+```
+
+`www.pawchive.pw` and `pawchive.st` links are normalized to `pawchive.pw`.
+
+A creator page URL imports every post from that creator. Even in native mode this bulk path uses gallery-dl, so keep gallery-dl available for it, or use a watch instead:
+
+```text
+https://pawchive.pw/patreon/user/2339026
+```
+
+Public posts and their files need no account. The native client uses `[proxy]` and the shared HTTP client. It stores only images and videos; attachments such as PSD, ZIP, PDF and audio files are skipped. Metadata comes from the API: creator name and public id, title and description, tags, publication time, and the canonical post URL.
+
+Some paid media is served through temporary links (`preview_only` files). The native import fetches fresh links from post detail and downloads them immediately. If a link has expired and no other image or video remains, the import reports that the post has no downloadable media.
+
+## Watch
+
+Use a creator page, or paste a post link; a post link watches its creator:
+
+```text
+https://pawchive.pw/patreon/user/2339026
+```
+
+Watches run on the same daily schedule as other sources. The first check uses the configured first-check limit; later checks start at the saved publication-time checkpoint. Only posts with an image or video become pending items. A native watch needs no cookie; `pawchive_backend = "gallery-dl"` moves both imports and watch scans to the extractor.
+
+## Ratings
+
+Pawchive does not publish a rating. Imports default to **Questionable**, and tags with explicit signals are raised to **Explicit**. Review the rating before sending a post to a channel that rejects NSFW content; an operator can override it on the post page.
+
+## Troubleshooting
+
+- `Pawchive refused the request` or repeated timeouts: check `[proxy]` and try again later.
+- `This Pawchive post has no downloadable image or video`: only an archive, audio attachment, or an expired preview-only link was available.
+- `gallery-dl produced no media` with `pawchive_backend = "gallery-dl"`: upgrade gallery-dl to 1.32.16 or newer, or switch back to native.

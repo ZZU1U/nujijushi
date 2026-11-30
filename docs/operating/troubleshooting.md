@@ -4,6 +4,9 @@
 |---|---|
 | `nujijushi doctor` reports a missing tool | install `gallery-dl`, `ffmpeg`, or `curl` on the `PATH` the service uses; `--offline` skips the network checks |
 | `gallery-dl produced no media` | wrong URL form, `Cloudflare challenge`, or login required → add `cookies/<site>.txt` and retry |
+| `This Pawchive post has no downloadable image or video` | only an archive, audio attachment, or an expired preview-only link was available. Re-import from post detail while the temporary link is fresh. [Pawchive](../importing/pawchive.md) |
+| `Pawchive refused the request` or Pawchive timeouts | check `[proxy]` and retry; if the native client keeps failing, set `pawchive_backend = "gallery-dl"` and upgrade gallery-dl to 1.32.16 or newer |
+| Pawchive import or watch says the URL is unsupported with `pawchive_backend = "gallery-dl"` | the installed gallery-dl is older than 1.32.16 and has no Pawchive extractor; upgrade it, or switch back to native |
 | `Skipping post … 403 Forbidden` (`api.fanbox.cc`) | FANBOX blocks gallery-dl's HTTP client when a session is attached (use `fanbox_backend = "native"`), and its API pins a session to the IP that created it: create the session through the import host's exit (an SSH SOCKS tunnel or a sticky proxy). [FANBOX](../importing/fanbox.md) |
 | `[danbooru][error] ChallengeError` | Cloudflare challenged the request. Try a fresh cookie export for the site |
 | `not enough rights to send photos` | bot is not an admin with "post messages" in that channel |

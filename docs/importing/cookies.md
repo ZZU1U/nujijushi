@@ -1,6 +1,6 @@
 # Sources and cookies
 
-nujijushi imports artwork URLs, local folders, and Telegram posts. Gallery sites go through `gallery-dl` by default. Pixiv, X, FANBOX, and RedNote also have native importers that run inside nujijushi. Most public posts import without any cookie file.
+nujijushi imports artwork URLs, local folders, and Telegram posts. Gallery sites go through `gallery-dl` by default. Pixiv, X, FANBOX, Pawchive, and RedNote also have native importers that run inside nujijushi. Most public posts import without any cookie file.
 
 ## Cookie files
 
@@ -25,9 +25,10 @@ For these supported sites, the importer looks up the site filename first and the
 | FANBOX | gallery-dl for watches, optional native backend for single posts | [FANBOX](fanbox.md) |
 | X | gallery-dl for profiles and guest access, optional native backend for single posts | [X](x.md) |
 | RedNote | native | [RedNote](rednote.md) |
+| Pawchive | native by default, gallery-dl fallback | no cookie needed; [Pawchive](pawchive.md) |
 | Danbooru, Gelbooru, ArtStation, DeviantArt, Bluesky, Tumblr | gallery-dl | the cookie files above |
 | local folders and Telegram posts | built in | [Quick start](../getting-started/quickstart.md) · [Telegram bot](../operating/bot.md) |
 
 ## Watching a creator
 
-A watch re-checks an artist page or a newest-first tag search on a schedule and imports new posts. Watches use gallery-dl and the same cookie files as regular imports. See [Watched sources](watches.md).
+A watch re-checks an artist page or a newest-first tag search on a schedule and imports new posts. Most watches use gallery-dl and the same cookie files as regular imports; native Pixiv and Pawchive watches do not. See [Watched sources](watches.md).

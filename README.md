@@ -4,7 +4,7 @@
 
 nujijushi is a local artwork archive that publishes curated posts to Telegram channels on a schedule. It runs as a single Rust binary with a CLI, a web admin UI, and a Telegram bot.
 
-- **Import** artwork from sites like Pixiv, X, and Danbooru via `gallery-dl`, from local folders, or from Telegram posts.
+- **Import** artwork from sites like Pixiv, X, Danbooru, and Pawchive via `gallery-dl`, from local folders, or from Telegram posts.
 - **Curate** a searchable SQLite archive with tags, ratings, thumbnails, and deduplicated media files.
 - **Publish** albums with captions built from artist and source metadata, per-channel schedules, and NSFW rules.
 - **Mirror** the archive to a local folder, WebDAV server, or private Telegram channel.
@@ -23,7 +23,7 @@ npm run build --prefix webui
 NUJIJUSHI_REQUIRE_WEBUI=1 cargo install --path . --locked
 ```
 
-Install `gallery-dl` for gallery-site imports and `ffmpeg` if you want video thumbnails. Importing a folder of images only needs nujijushi. Pixiv, X, FANBOX, and RedNote have native importers; cookie files and fallbacks are covered under [Importing](https://zzu1u.github.io/nujijushi/importing/cookies.html).
+Install `gallery-dl` for gallery-site imports and `ffmpeg` if you want video thumbnails. Importing a folder of images only needs nujijushi. Pixiv, X, FANBOX, Pawchive, and RedNote have native importers; Pawchive is native by default and uses gallery-dl as its fallback. Cookie files and fallbacks are covered under [Importing](https://zzu1u.github.io/nujijushi/importing/cookies.html).
 
 ## Quick start
 

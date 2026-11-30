@@ -28,16 +28,17 @@ Install `gallery-dl` for gallery-site imports and `ffmpeg` if you want video thu
 
 ## Native backends
 
-Pixiv, X, FANBOX, and RedNote have importers that run inside nujijushi. They are opt-in per source, except RedNote, which is always native.
+Pixiv, X, FANBOX, Pawchive, and RedNote have importers that run inside nujijushi. They are opt-in per source, except Pawchive, which is native by default, and RedNote, which is always native.
 
 | source | enable under `[import]` | cookie file |
 |---|---|---|
 | Pixiv | `pixiv_backend = "native"` | `cookies/pixiv.txt` with `PHPSESSID` |
 | X | `twitter_backend = "native"` | `cookies/twitter.txt` with `auth_token` and `ct0` |
 | FANBOX | `fanbox_backend = "native"` | `cookies/fanbox.txt` with `FANBOXSESSID` |
+| Pawchive | `pawchive_backend = "native"` (default) | none; public API |
 | RedNote | already native | `cookies/rednote.txt` when the site asks you to sign in |
 
-Native backends take individual post URLs, and Pixiv's also runs creator watches. Everything else keeps using gallery-dl, including the other watches and unsupported URL types. The pages under [Importing](../importing/cookies.md) cover each source.
+Native backends take individual post URLs, and Pixiv's and Pawchive's also run creator watches. A Pawchive creator page imported directly still uses gallery-dl for the bulk download. Set `pawchive_backend = "gallery-dl"` to use the extractor for Pawchive imports and watches instead (gallery-dl 1.32.16 or newer; the container image includes it). Everything else keeps using gallery-dl, including the other watches and unsupported URL types. The pages under [Importing](../importing/cookies.md) cover each source.
 
 ## Next
 
