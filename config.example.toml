@@ -90,7 +90,8 @@ caption_chars = 1024
 max_upload_bytes = 52428800
 
 [proxy]
-# Optional proxy for Telegram, WebDAV, the public Telegram embed fallback, and Danbooru lookups.
+# Optional proxy for Telegram, WebDAV, S3-compatible sinks, the public Telegram
+# embed fallback, and Danbooru lookups.
 # gallery-dl receives the configured URL via --proxy.
 # url = "socks5h://127.0.0.1:1080"
 # no_proxy = "localhost,127.0.0.1,.lan"
@@ -98,7 +99,7 @@ max_upload_bytes = 52428800
 [storage]
 # Queue new imports for the enabled sinks. `nujijushi storage sync` backfills the archive.
 on_import = true
-# Optional subfolder for local and WebDAV mirrors.
+# Optional subfolder for local, WebDAV and S3 mirrors.
 root = ""
 
 # [storage.local]
@@ -110,6 +111,17 @@ root = ""
 # url = "https://cloud.example.com/remote.php/dav/files/you/art"
 # username = "you"
 # password = "app-password"
+
+# [storage.s3]
+# enabled = false
+# bucket = "nujijushi"
+# region = "us-east-1"
+# access_key = "AKIA…"
+# secret_key = "…"
+# Custom endpoint for S3-compatible providers (Cloudflare R2, Backblaze B2,
+# MinIO, …). Omit for AWS S3. Path-style addressing is the default there.
+# endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+# path_style = true
 
 # [storage.telegram]
 # enabled = false

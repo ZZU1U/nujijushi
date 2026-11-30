@@ -402,7 +402,7 @@ pub enum StorageCmd {
     Test,
     /// Queue and upload posts that are not mirrored yet
     Sync {
-        /// Only for this sink name (local, webdav, telegram)
+        /// Only for this sink name (local, webdav, s3, telegram)
         #[arg(long)]
         sink: Option<String>,
         /// Only this post
@@ -1277,6 +1277,9 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
     }
     if let Some(webdav) = &cfg.storage.webdav {
         storage_notes.push(format!("webdav:{}", webdav.url));
+    }
+    if let Some(s3) = &cfg.storage.s3 {
+        storage_notes.push(format!("s3:{}", s3.bucket));
     }
     if let Some(telegram) = &cfg.storage.telegram {
         storage_notes.push(format!("telegram:{}", telegram.chat_id));
@@ -3150,6 +3153,7 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
                 println!("no storage sink enabled - see [storage] in config.toml");
                 println!("  [storage.local] enabled = true / path = \"/path/to/folder\"");
                 println!("  [storage.webdav] enabled = true / url = \"https://…\"");
+                println!("  [storage.s3] enabled = true / bucket = \"…\"");
                 println!("  [storage.telegram] enabled = true / chat_id = \"-100…\"");
                 return Ok(());
             }

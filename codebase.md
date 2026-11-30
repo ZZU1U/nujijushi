@@ -15,7 +15,7 @@ For "how to change it safely" see [AGENTS.md](AGENTS.md).
                                         ├─ media/    (album planning, video poster)
                                         ├─ queue/    (schedule, selection, lease)
                                         ├─ tg/       (transport + publish pipeline)
-                                        └─ storage/  (mirror to local/webdav/telegram)
+                                        └─ storage/  (mirror to local/webdav/s3/telegram)
                                                 │
                           db/ (SQLite) ─────────┴──────── blob.rs (content-addressed files)
 ```
@@ -357,7 +357,9 @@ and retries failures older than a minute, so a broken row cannot starve newer up
 It builds the shared payload with `storage::plan` — `<source>/<artist>/<source_id>/NN.ext` plus
 a `post.json` sidecar — and calls `Sink::put`, recording `done` with an external ID or
 `failed` with the reason. Rows for a sink that is no longer enabled become `blocked`
-instead of being retried. Local and WebDAV sinks write the layout. The Telegram sink
+instead of being retried. Local, WebDAV and S3 sinks write the layout; the S3 sink
+signs every request with AWS Signature Version 4 (the same shared client and proxy,
+but redirects are refused because a SigV4 signature is host-bound). The Telegram sink
 sends media groups or individual items to a backup channel and records per-group
 message ids after each chunk, so a crash or retry resumes at the next group instead
 of duplicating the ones already delivered. `post.json` carries `"schema": 1` so

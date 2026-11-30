@@ -1,5 +1,5 @@
 //! Mirror imported posts to external storage: a local folder, a WebDAV drive,
-//! or a Telegram channel used as a backup drive.
+//! an S3-compatible bucket, or a Telegram channel used as a backup drive.
 //!
 //! Every sink receives the same [`MirrorPost`]: the media files with a stable
 //! relative path plus a `post.json` sidecar, so the export stays portable
@@ -7,6 +7,7 @@
 
 pub mod cleanup;
 pub mod local;
+pub mod s3;
 pub mod telegram;
 pub mod webdav;
 
@@ -179,6 +180,18 @@ pub fn sinks(state: &AppState) -> Vec<Box<dyn Sink>> {
                 state.cfg.storage_root(),
             ))),
             Err(err) => tracing::error!("webdav sink disabled: {err}"),
+        }
+    }
+    if let Some(s3_cfg) = &state.cfg.storage.s3 {
+        // S3 redirects would strip the request of the host-bound SigV4
+        // signature, so this sink never follows them.
+        match crate::http::client_with_redirects(&state.cfg, reqwest::redirect::Policy::none()) {
+            Ok(client) => out.push(Box::new(s3::S3Sink::new(
+                client,
+                s3_cfg.clone(),
+                state.cfg.storage_root(),
+            ))),
+            Err(err) => tracing::error!("s3 sink disabled: {err}"),
         }
     }
     if let Some(telegram_cfg) = &state.cfg.storage.telegram {

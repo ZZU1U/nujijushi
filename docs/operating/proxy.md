@@ -6,9 +6,9 @@ url = "socks5h://127.0.0.1:1080"   # or http://10.0.0.5:8080
 no_proxy = "localhost,127.0.0.1"   # LAN storage stays direct
 ```
 
-The proxy applies to outbound Telegram Bot API calls, WebDAV, the `t.me` embed fallback,
-and optional Danbooru catalog lookups. `gallery-dl` receives the proxy URL via `--proxy`.
-The local FoidFinder connection uses loopback directly.
+The proxy applies to outbound Telegram Bot API calls, WebDAV, S3-compatible sinks, the
+`t.me` embed fallback, and optional Danbooru catalog lookups. `gallery-dl` receives the
+proxy URL via `--proxy`. The local FoidFinder connection uses loopback directly.
 
 * Schemes: `http://`, `https://`, `socks5://`, `socks5h://` (`socks5h` resolves DNS
   through the proxy — usually what you want when the resolver is poisoned).

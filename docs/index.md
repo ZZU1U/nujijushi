@@ -5,7 +5,7 @@ nujijushi is a local artwork archive that publishes curated posts to Telegram ch
 - **Import** artwork from sites like Pixiv, X, and Danbooru via `gallery-dl`, from local folders, or from Telegram posts.
 - **Curate** a searchable SQLite archive with tags, ratings, thumbnails, and deduplicated media files.
 - **Publish** albums with captions built from artist and source metadata, per-channel schedules, and NSFW rules.
-- **Mirror** the archive to a local folder, WebDAV server, or private Telegram channel.
+- **Mirror** the archive to a local folder, WebDAV server, S3-compatible bucket, or private Telegram channel.
 
 ## Start here
 

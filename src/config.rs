@@ -147,12 +147,16 @@ pub struct StorageConfig {
     pub root: String,
     pub local: Option<LocalSinkConfig>,
     pub webdav: Option<WebdavSinkConfig>,
+    pub s3: Option<S3SinkConfig>,
     pub telegram: Option<TelegramSinkConfig>,
 }
 
 impl StorageConfig {
     pub fn any_enabled(&self) -> bool {
-        self.local.is_some() || self.webdav.is_some() || self.telegram.is_some()
+        self.local.is_some()
+            || self.webdav.is_some()
+            || self.s3.is_some()
+            || self.telegram.is_some()
     }
 }
 
@@ -166,6 +170,21 @@ pub struct WebdavSinkConfig {
     pub url: String,
     pub username: String,
     pub password: String,
+}
+
+/// An S3-compatible bucket: AWS S3, Cloudflare R2, Backblaze B2, MinIO, …
+///
+/// `endpoint` is `None` for AWS itself; otherwise it is the provider's
+/// base URL, and `path_style` defaults to true there (most S3-compatible
+/// gateways do not serve virtual-hosted buckets).
+#[derive(Debug, Clone)]
+pub struct S3SinkConfig {
+    pub endpoint: Option<String>,
+    pub region: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub path_style: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +301,8 @@ struct StorageSection {
     #[serde(default)]
     webdav: Option<StorageWebdavSection>,
     #[serde(default)]
+    s3: Option<StorageS3Section>,
+    #[serde(default)]
     telegram: Option<StorageTelegramSection>,
 }
 
@@ -297,6 +318,17 @@ struct StorageWebdavSection {
     url: Option<String>,
     username: Option<String>,
     password: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StorageS3Section {
+    enabled: Option<bool>,
+    endpoint: Option<String>,
+    region: Option<String>,
+    bucket: Option<String>,
+    access_key: Option<String>,
+    secret_key: Option<String>,
+    path_style: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -634,6 +666,17 @@ root = ""
 # username = "me"
 # password = "app-password"
 
+# [storage.s3]
+# enabled = false
+# bucket = "nujijushi"
+# region = "us-east-1"
+# access_key = "AKIA…"
+# secret_key = "…"
+# # Custom endpoint for S3-compatible providers (Cloudflare R2, Backblaze B2,
+# # MinIO, …). Omit for AWS S3. Path-style addressing is the default there.
+# # endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+# # path_style = true
+
 # [storage.telegram]
 # enabled = false
 # chat_id = "-1001234567890"             # a private channel used as a backup drive
@@ -757,6 +800,77 @@ fn parse_storage(section: &StorageSection) -> Result<StorageConfig> {
         })
         .transpose()?;
 
+    let s3 = section
+        .s3
+        .as_ref()
+        .filter(|s3| enabled(s3.enabled))
+        .map(|s3| {
+            let bucket = s3.bucket.as_deref().unwrap_or_default().trim().to_string();
+            if bucket.is_empty() {
+                return Err(Error::config("[storage.s3] needs a bucket name"));
+            }
+            if bucket.contains('/') {
+                return Err(Error::config(
+                    "[storage.s3] bucket is a name, not a path (no '/')",
+                ));
+            }
+            let access_key = s3
+                .access_key
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let secret_key = s3
+                .secret_key
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if access_key.is_empty() || secret_key.is_empty() {
+                return Err(Error::config(
+                    "[storage.s3] needs an access_key and a secret_key",
+                ));
+            }
+            let endpoint = s3
+                .endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty());
+            if let Some(url) = endpoint {
+                let parsed = url::Url::parse(url).map_err(|err| {
+                    Error::config(format!("[storage.s3] endpoint {url:?}: {err}"))
+                })?;
+                if !matches!(parsed.scheme(), "http" | "https") {
+                    return Err(Error::config(
+                        "[storage.s3] endpoint must be an http(s):// url",
+                    ));
+                }
+                if !parsed.username().is_empty() || parsed.query().is_some() {
+                    return Err(Error::config(
+                        "[storage.s3] endpoint must be a plain http(s)://host[:port] url",
+                    ));
+                }
+            }
+            // Custom endpoints default to path-style addressing: most
+            // S3-compatible gateways do not serve virtual-hosted buckets.
+            let path_style = s3.path_style.unwrap_or(endpoint.is_some());
+            Ok(S3SinkConfig {
+                endpoint: endpoint.map(str::to_string),
+                region: s3
+                    .region
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|region| !region.is_empty())
+                    .unwrap_or("us-east-1")
+                    .to_string(),
+                bucket,
+                access_key,
+                secret_key,
+                path_style,
+            })
+        })
+        .transpose()?;
+
     let telegram = section
         .telegram
         .as_ref()
@@ -786,6 +900,7 @@ fn parse_storage(section: &StorageSection) -> Result<StorageConfig> {
             .unwrap_or_default(),
         local,
         webdav,
+        s3,
         telegram,
     })
 }
@@ -1086,6 +1201,101 @@ mod tests {
         // a typo must not silently fall back to polling
         std::fs::write(dir.path().join("config.toml"), "[bot]\nmode = \"webhok\"\n").unwrap();
         assert!(Config::load_from_home(dir.path().to_path_buf()).is_err());
+    }
+
+    #[test]
+    fn s3_section_parses_with_provider_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // AWS: no endpoint, virtual-hosted by default
+        std::fs::write(
+            &path,
+            "[storage.s3]\nenabled = true\nbucket = \"nujijushi\"\naccess_key = \"AKIA\"\nsecret_key = \"sk\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        let s3 = cfg.storage.s3.clone().expect("s3 sink enabled");
+        assert_eq!(s3.bucket, "nujijushi");
+        assert_eq!(s3.region, "us-east-1");
+        assert_eq!(s3.endpoint, None);
+        assert!(!s3.path_style);
+        assert!(cfg.storage.any_enabled());
+
+        // a custom endpoint implies path-style addressing
+        std::fs::write(
+            &path,
+            "[storage.s3]\nenabled = true\nbucket = \"art\"\nregion = \"auto\"\nendpoint = \"https://acct.r2.cloudflarestorage.com\"\naccess_key = \"key\"\nsecret_key = \"sk\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        let s3 = cfg.storage.s3.unwrap();
+        assert_eq!(s3.region, "auto");
+        assert_eq!(
+            s3.endpoint.as_deref(),
+            Some("https://acct.r2.cloudflarestorage.com")
+        );
+        assert!(s3.path_style);
+
+        // an explicit path_style is honoured even with an endpoint
+        std::fs::write(
+            &path,
+            "[storage.s3]\nenabled = true\nbucket = \"art\"\nendpoint = \"https://acct.r2.cloudflarestorage.com\"\npath_style = false\naccess_key = \"key\"\nsecret_key = \"sk\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert!(!cfg.storage.s3.unwrap().path_style);
+
+        // disabled or absent sinks stay off
+        std::fs::write(
+            &path,
+            "[storage.s3]\nbucket = \"art\"\naccess_key = \"k\"\nsecret_key = \"s\"\n",
+        )
+        .unwrap();
+        assert!(
+            Config::load_from_home(dir.path().to_path_buf())
+                .unwrap()
+                .storage
+                .s3
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn s3_section_rejects_incomplete_or_broken_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (config, note) in [
+            (
+                "[storage.s3]\nenabled = true\naccess_key = \"k\"\nsecret_key = \"s\"\n",
+                "no bucket",
+            ),
+            (
+                "[storage.s3]\nenabled = true\nbucket = \"a/b\"\naccess_key = \"k\"\nsecret_key = \"s\"\n",
+                "bucket with a slash",
+            ),
+            (
+                "[storage.s3]\nenabled = true\nbucket = \"art\"\naccess_key = \"\"\nsecret_key = \"s\"\n",
+                "missing access key",
+            ),
+            (
+                "[storage.s3]\nenabled = true\nbucket = \"art\"\naccess_key = \"k\"\n",
+                "missing secret key",
+            ),
+            (
+                "[storage.s3]\nenabled = true\nbucket = \"art\"\nendpoint = \"ftp://x\"\naccess_key = \"k\"\nsecret_key = \"s\"\n",
+                "non-http endpoint",
+            ),
+            (
+                "[storage.s3]\nenabled = true\nbucket = \"art\"\nendpoint = \"not a url\"\naccess_key = \"k\"\nsecret_key = \"s\"\n",
+                "garbage endpoint",
+            ),
+        ] {
+            std::fs::write(&path, config).unwrap();
+            let error = Config::load_from_home(dir.path().to_path_buf())
+                .expect_err(note)
+                .to_string();
+            assert!(error.contains("[storage.s3]"), "{note}: {error}");
+        }
     }
 
     #[test]

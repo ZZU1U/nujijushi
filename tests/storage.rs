@@ -1,6 +1,6 @@
 //! Storage sinks end to end: import -> mirror queue -> upload, plus proxy use.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use nujijushi::config::Config;
 use nujijushi::state::AppState;
@@ -391,4 +391,141 @@ chat_id = "-100123"
         calls + 1,
         "only the missing group was sent on retry"
     );
+}
+
+#[tokio::test]
+async fn import_uploads_to_a_s3_compatible_bucket() {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, Method, StatusCode};
+    use axum::response::IntoResponse;
+    use std::collections::HashMap;
+
+    // a fake S3: accepts signed PUTs, serves them back, deletes on request
+    type Store = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+    let objects: Store = Arc::new(Mutex::new(HashMap::new()));
+    let sink = objects.clone();
+    let app: Router = Router::new()
+        .fallback(
+            move |State(_): State<Store>, method: Method, uri: axum::http::Uri, headers: HeaderMap, body: Bytes| {
+                let sink = sink.clone();
+                async move {
+                    let authed = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|value| value.starts_with("AWS4-HMAC-SHA256"));
+                    if !authed {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>unsigned</Message></Error>",
+                        )
+                            .into_response();
+                    }
+                    let key = uri.path().to_string();
+                    match method.as_str() {
+                        "PUT" => {
+                            sink.lock().unwrap().insert(key, body.to_vec());
+                            StatusCode::OK.into_response()
+                        }
+                        "GET" => match sink.lock().unwrap().get(&key) {
+                            Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        },
+                        "DELETE" => {
+                            sink.lock().unwrap().remove(&key);
+                            StatusCode::NO_CONTENT.into_response()
+                        }
+                        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                    }
+                }
+            },
+        )
+        .with_state(objects.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let harness = harness(&format!(
+        r#"
+[storage]
+on_import = true
+root = "nujijushi"
+
+[storage.s3]
+enabled = true
+bucket = "art"
+endpoint = "http://{addr}"
+region = "us-east-1"
+access_key = "AKIAIOSFODNN7EXAMPLE"
+secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+"#
+    ));
+    let source = fixture(harness._dir.path());
+    let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+        .await
+        .unwrap();
+    assert_eq!(outcome.post_ids.len(), 1);
+
+    let uploaded = storage::drain(&harness.state, 10).await.unwrap();
+    assert_eq!(uploaded, 1);
+
+    let prefix = "/art/nujijushi/pixiv/nightjar/set-1";
+    // read the fake bucket without holding the lock across an await
+    let (png, meta) = {
+        let objects = objects.lock().unwrap();
+        let png = objects[&format!("{prefix}/00.png")].clone();
+        let meta = objects[&format!("{prefix}/post.json")].clone();
+        assert!(objects.contains_key(&format!("{prefix}/01.png")));
+        (png, meta)
+    };
+    assert_eq!(
+        png,
+        std::fs::read(
+            harness
+                .state
+                .blobs
+                .path_for(&object_blob(&harness.state, 0), "png")
+        )
+        .unwrap()
+    );
+    let meta: serde_json::Value =
+        serde_json::from_str(std::str::from_utf8(&meta).unwrap()).unwrap();
+    assert_eq!(meta["schema"], 1);
+    assert_eq!(meta["source_id"], "set-1");
+
+    // the mirror row is done and points at the bucket
+    let mirror = harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::mirrors::get(conn, outcome.post_ids[0], "s3"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(mirror.state, "done");
+    assert_eq!(
+        mirror.external_id.as_deref(),
+        Some("s3://art/nujijushi/pixiv/nightjar/set-1")
+    );
+
+    // a second drain has nothing left to do
+    assert_eq!(storage::drain(&harness.state, 10).await.unwrap(), 0);
+}
+
+/// The blob hash of one media item of the imported fixture post.
+fn object_blob(state: &AppState, ordinal: usize) -> String {
+    state
+        .db
+        .with(|conn| {
+            let hash: String = conn.query_row(
+                "SELECT m.blob_hash FROM media m JOIN posts p ON p.id = m.post_id
+                 ORDER BY p.id DESC, m.ordinal LIMIT 1 OFFSET ?1",
+                [ordinal as i64],
+                |row| row.get(0),
+            )?;
+            Ok(hash)
+        })
+        .unwrap()
 }
