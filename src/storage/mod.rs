@@ -12,6 +12,7 @@
 pub mod cleanup;
 pub mod local;
 pub mod prune;
+pub mod remote;
 pub mod s3;
 pub mod telegram;
 pub mod webdav;
@@ -227,6 +228,15 @@ pub trait Sink: Send + Sync {
         let _ = relative;
         Err(Error::invalid(format!(
             "the {} sink cannot restore files",
+            self.name()
+        )))
+    }
+    /// Remove one file from this sink only (`storage remote rm`). The other
+    /// sinks' copies and the local blob stay.
+    async fn delete(&self, relative: &str) -> Result<()> {
+        let _ = relative;
+        Err(Error::invalid(format!(
+            "the {} sink cannot delete files",
             self.name()
         )))
     }

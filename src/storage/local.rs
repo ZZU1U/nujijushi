@@ -87,6 +87,19 @@ impl Sink for LocalSink {
         })
     }
 
+    async fn delete(&self, relative: &str) -> Result<()> {
+        let target = self.target(relative);
+        match tokio::fs::remove_file(&target).await {
+            Ok(()) => Ok(()),
+            // already gone: the cleanup is done either way
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(Error::other(format!(
+                "removing {}: {err}",
+                target.display()
+            ))),
+        }
+    }
+
     async fn check(&self) -> Result<String> {
         tokio::fs::create_dir_all(&self.root)
             .await

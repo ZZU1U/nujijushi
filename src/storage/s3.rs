@@ -368,6 +368,10 @@ impl Sink for S3Sink {
         self.get_object(relative).await
     }
 
+    async fn delete(&self, relative: &str) -> Result<()> {
+        self.delete_object(relative).await
+    }
+
     async fn check(&self) -> Result<String> {
         let probe = ".nujijushi-write-test";
         self.put_object(probe, Vec::new(), "application/octet-stream")

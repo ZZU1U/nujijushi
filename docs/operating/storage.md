@@ -154,6 +154,35 @@ Operational notes for a small server:
 * The sweep refuses to run while imports or uploads are active and retries on
   its next pass.
 
+## Remote role cleanup
+
+The `originals/` and `edits/` folders are extra copies; the published gallery
+at the post root is what the layout contract guarantees. When the extras are
+no longer wanted on a particular sink:
+
+```
+nujijushi storage remote rm --sink s3 --role originals
+nujijushi storage remote rm --sink s3 --role edits
+nujijushi storage remote rm --sink s3 --role edits --include-published
+```
+
+The command previews first: it lists how many objects the sink's ledger
+records for that role, and warns when an object is the **last copy** of a file
+(its local copy is gone and no other sink holds it) - deleting that one loses
+the content for good. Pass `--yes` to apply; `--post ID` narrows the cleanup
+to one post.
+
+`--role edits --include-published` additionally removes published files whose
+current version is a merge or compression derivative, so the remote keeps the
+originals and drops the edited renditions. The plain `--role edits` never
+touches the post root.
+
+The deletion is permanent and touches only the named sink; local files, other
+sinks and the database stay. A later `storage sync --refresh` (or a gallery
+edit) re-uploads the files that still exist locally, so prune locally first if
+you want a role gone for good. Deleted objects are removed from the mirror
+ledger, which is what keeps the retention sweep honest.
+
 ## S3-compatible providers
 
 `[storage.s3]` speaks plain AWS Signature Version 4 over PUT/GET/DELETE, which every

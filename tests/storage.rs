@@ -810,3 +810,211 @@ secret_key = "s"
     assert_eq!(report.kept_mirroring, 2);
     assert!(blobs.iter().all(|(_, _, path)| path.is_file()));
 }
+
+#[tokio::test]
+async fn remote_rm_deletes_one_role_from_one_sink_only() {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, Method, StatusCode};
+    use axum::response::IntoResponse;
+    use std::collections::HashMap;
+
+    // a fake S3 that keeps objects so the deletion is observable
+    type Store = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+    let objects: Store = Arc::new(Mutex::new(HashMap::new()));
+    let sink = objects.clone();
+    let app: Router = Router::new()
+        .fallback(
+            move |State(_): State<Store>,
+                  method: Method,
+                  uri: axum::http::Uri,
+                  headers: HeaderMap,
+                  body: Bytes| {
+                let sink = sink.clone();
+                async move {
+                    let authed = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|value| value.starts_with("AWS4-HMAC-SHA256"));
+                    if !authed {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    let key = uri.path().to_string();
+                    match method.as_str() {
+                        "PUT" => {
+                            sink.lock().unwrap().insert(key, body.to_vec());
+                            StatusCode::OK.into_response()
+                        }
+                        "GET" => match sink.lock().unwrap().get(&key) {
+                            Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        },
+                        "DELETE" => {
+                            sink.lock().unwrap().remove(&key);
+                            StatusCode::NO_CONTENT.into_response()
+                        }
+                        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                    }
+                }
+            },
+        )
+        .with_state(objects.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let harness = harness(&format!(
+        r#"
+[storage]
+on_import = true
+root = "nujijushi"
+
+[storage.s3]
+enabled = true
+bucket = "art"
+endpoint = "http://{addr}"
+access_key = "k"
+secret_key = "s"
+"#
+    ));
+    let source = fixture(harness._dir.path());
+    let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+        .await
+        .unwrap();
+    let post_id = outcome.post_ids[0];
+    assert_eq!(storage::drain(&harness.state, 10).await.unwrap(), 1);
+
+    // no originals were ever recorded for this plain import
+    let (location, targets, preview) =
+        storage::remote::targets(&harness.state, "s3", "originals", None, false)
+            .await
+            .unwrap();
+    assert!(targets.is_empty());
+    assert_eq!(preview.objects, 0);
+    assert!(location.contains("s3"));
+
+    // the published role is not a valid cleanup target
+    let error = storage::remote::targets(&harness.state, "s3", "published", None, false)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("role must be"), "{error}");
+    // and neither is combining --include-published with originals
+    let error = storage::remote::targets(&harness.state, "s3", "originals", None, true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("--include-published"), "{error}");
+
+    // emulate a gallery edit: a compression derivative whose output is the
+    // published item at ordinal 1, plus a stray edits-role copy
+    let published_hash: String = harness
+        .state
+        .db
+        .call(move |conn| {
+            let hash: String = conn.query_row(
+                "SELECT blob_hash FROM media WHERE post_id = ?1 AND ordinal = 1",
+                [post_id],
+                |row| row.get(0),
+            )?;
+            Ok(hash)
+        })
+        .await
+        .unwrap();
+    let edits_key = format!(
+        "/art/nujijushi/pixiv/nightjar/set-1/edits/{}.png",
+        "ab".repeat(32)
+    );
+    harness
+        .state
+        .db
+        .call({
+            let key = edits_key.clone();
+            let published_hash = published_hash.clone();
+            move |conn| {
+                let hash = "ab".repeat(32);
+                conn.execute(
+                    "INSERT OR IGNORE INTO blobs (hash, ext, bytes, created_at) VALUES (?1, 'png', 3, '2026-01-01')",
+                    rusqlite::params![hash],
+                )?;
+                // the compressed rendition replaced the published panel
+                conn.execute(
+                    "INSERT INTO media_compressions (post_id, first_ordinal, blob_hash, width, height)
+                     VALUES (?1, 1, ?2, 8, 8)",
+                    rusqlite::params![post_id, published_hash],
+                )?;
+                conn.execute(
+                    "INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes)
+                     VALUES (?1, 's3', 'edits', ?2, ?3, 3)",
+                    rusqlite::params![post_id, hash, key.trim_start_matches("/art/nujijushi/")],
+                )?;
+                Ok(())
+            }
+        })
+        .await
+        .unwrap();
+    // the fake bucket holds the object
+    objects
+        .lock()
+        .unwrap()
+        .insert(edits_key.clone(), b"edit".to_vec());
+
+    // the edits cleanup sees it and warns when it is the last copy
+    let (_, targets, preview) =
+        storage::remote::targets(&harness.state, "s3", "edits", Some(post_id), false)
+            .await
+            .unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(preview.objects, 1);
+    assert_eq!(preview.last_copies, 1, "no other sink holds the file");
+
+    let removal = storage::remote::remove(&harness.state, "s3", &targets)
+        .await
+        .unwrap();
+    assert_eq!(removal.removed, 1);
+    assert!(!objects.lock().unwrap().contains_key(&edits_key));
+    // the ledger forgot the file, so a later prune will not trust it
+    let rows = harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::mirrors::files(conn, post_id, "s3"))
+        .await
+        .unwrap();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.object_key.ends_with("edits/abab.png")),
+        "the deleted object is no longer claimed: {rows:?}"
+    );
+
+    // the published objects are untouched
+    assert!(
+        objects
+            .lock()
+            .unwrap()
+            .contains_key("/art/nujijushi/pixiv/nightjar/set-1/00.png")
+    );
+    assert!(
+        objects
+            .lock()
+            .unwrap()
+            .contains_key("/art/nujijushi/pixiv/nightjar/set-1/post.json")
+    );
+
+    // --include-published with role edits also targets the published files
+    // that are compression derivatives. The fixture's two images are one
+    // deduplicated blob, so both ordinals are derivatives of it.
+    let (_, targets, preview) =
+        storage::remote::targets(&harness.state, "s3", "edits", Some(post_id), true)
+            .await
+            .unwrap();
+    assert_eq!(targets.len(), 2, "the published derivatives are included");
+    // their local copies are still on disk, so deleting them is not final
+    assert!(targets.iter().all(|target| !target.last_copy));
+    assert!(targets.iter().any(|target| target.key.ends_with("/00.png")));
+    assert!(targets.iter().any(|target| target.key.ends_with("/01.png")));
+    assert_eq!(preview.kept_copies, 2);
+}

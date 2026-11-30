@@ -30,6 +30,7 @@
 | `nujijushi storage ls\|test\|sync` | list, check, or backfill [storage mirrors](../operating/storage.md) |
 | `nujijushi storage sync --refresh` | also re-upload completed mirrors to rebuild their file ledger |
 | `nujijushi storage prune\|restore` | preview or apply local media reclamation, and bring archived files back |
+| `nujijushi storage remote rm` | delete the archived extra copies one sink holds (preview first) |
 | `nujijushi gc [--dry-run]` | delete unreferenced blobs and thumbnails |
 | `nujijushi gc --sent [--older-than-days N] [--yes]` | preview or apply storage cleanup for confirmed sent posts |
 | `nujijushi export [--out DIR] [--with-media]` | backup: DB snapshot + JSONL + channels.json (+ blobs) |

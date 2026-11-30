@@ -317,6 +317,87 @@ pub fn requeue_done(conn: &Connection, sink: Option<&str>, limit: i64) -> Result
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.len())
 }
 
+/// One ledger file considered by `storage remote rm`.
+#[derive(Debug, Clone)]
+pub struct CleanupRow {
+    pub post_id: i64,
+    pub role: String,
+    pub blob_hash: String,
+    pub object_key: String,
+    pub bytes: i64,
+    /// How many other sinks' ledgers hold this blob for this post.
+    pub other_copies: i64,
+}
+
+/// The files one sink holds in a given role. With `include_published`, the
+/// published gallery is included too, but only for files that are merge or
+/// compression derivatives of the post.
+pub fn files_for_cleanup(
+    conn: &Connection,
+    sink: &str,
+    role: &str,
+    post: Option<i64>,
+    include_published: bool,
+) -> Result<Vec<CleanupRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT post_id, role, blob_hash, object_key, bytes,
+                (SELECT COUNT(*) FROM mirror_files o
+                  WHERE o.post_id = mirror_files.post_id
+                    AND o.sink != ?1
+                    AND o.blob_hash = mirror_files.blob_hash) AS other_copies
+           FROM mirror_files
+          WHERE sink = ?1
+            AND (?2 IS NULL OR post_id = ?2)
+            AND (role = ?3
+                 OR (?4 AND role = 'published'
+                     AND (EXISTS (SELECT 1 FROM media_merges g
+                                   WHERE g.post_id = mirror_files.post_id
+                                     AND g.blob_hash = mirror_files.blob_hash)
+                          OR EXISTS (SELECT 1 FROM media_compressions c
+                                       WHERE c.post_id = mirror_files.post_id
+                                         AND c.blob_hash = mirror_files.blob_hash))))
+          ORDER BY post_id, object_key",
+    )?;
+    let rows = stmt.query_map(params![sink, post, role, include_published], |row| {
+        Ok(CleanupRow {
+            post_id: row.get(0)?,
+            role: row.get(1)?,
+            blob_hash: row.get(2)?,
+            object_key: row.get(3)?,
+            bytes: row.get(4)?,
+            other_copies: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Forget the ledger rows of files deleted from one sink.
+pub fn remove_files(
+    conn: &Connection,
+    sink: &str,
+    files: &[(i64, &str, &str, &str)],
+) -> Result<usize> {
+    let payload = serde_json::to_string(
+        &files
+            .iter()
+            .map(|(post_id, role, hash, key)| {
+                serde_json::json!({
+                    "post": post_id, "role": role, "hash": hash, "key": key
+                })
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    let removed = conn.execute(
+        "DELETE FROM mirror_files WHERE sink = ?1 AND EXISTS (
+             SELECT 1 FROM json_each(?2) j
+              WHERE j.value ->> '$.post' = mirror_files.post_id
+                AND j.value ->> '$.role' = mirror_files.role
+                AND j.value ->> '$.hash' = mirror_files.blob_hash
+                AND j.value ->> '$.key' = mirror_files.object_key)",
+        params![sink, payload],
+    )?;
+    Ok(removed)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,5 +674,94 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn cleanup_rows_follow_the_role_and_derivative_rules() {
+        let db = db();
+        let post_id = post(&db);
+        // the ledger's blob_hash references the blob catalogue
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO blobs (hash, ext, bytes, created_at) VALUES ('h', 'png', 1, ?1)",
+                params![fmt_ts(Utc::now())],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        for (sink, role, key) in [
+            ("s3", "published", "pixiv/1/00.png"),
+            ("s3", "published", "pixiv/1/01.png"),
+            ("s3", "originals", "pixiv/1/originals/orig.png"),
+            ("webdav", "published", "pixiv/1/00.png"),
+        ] {
+            db.with(|conn| {
+                conn.execute(
+                    "INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes)
+                     VALUES (?1, ?2, ?3, 'h', ?4, 1)",
+                    params![post_id, sink, role, key],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let originals = db
+            .with(|conn| files_for_cleanup(conn, "s3", "originals", None, false))
+            .unwrap();
+        assert_eq!(originals.len(), 1);
+        assert_eq!(originals[0].object_key, "pixiv/1/originals/orig.png");
+
+        // without --include-published the published rows are out of scope
+        let edits = db
+            .with(|conn| files_for_cleanup(conn, "s3", "edits", None, false))
+            .unwrap();
+        assert!(edits.is_empty());
+
+        // a published blob that became a compression derivative is included
+        // only with the flag
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO media_compressions (post_id, first_ordinal, blob_hash, width, height)
+                 VALUES (?1, 0, 'h', 8, 8)",
+                params![post_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let strict = db
+            .with(|conn| files_for_cleanup(conn, "s3", "edits", None, false))
+            .unwrap();
+        assert!(strict.is_empty());
+        let published = db
+            .with(|conn| files_for_cleanup(conn, "s3", "edits", None, true))
+            .unwrap();
+        assert_eq!(
+            published.len(),
+            2,
+            "both published rows hold the derivative"
+        );
+
+        // the post filter narrows to one post
+        let other = post_with(&db, "2");
+        assert!(
+            db.with(|conn| files_for_cleanup(conn, "s3", "originals", Some(other), false))
+                .unwrap()
+                .is_empty()
+        );
+
+        // removing the rows forgets exactly what the cleanup deleted
+        db.with(|conn| {
+            let files = vec![(post_id, "originals", "h", "pixiv/1/originals/orig.png")];
+            remove_files(conn, "s3", &files)
+        })
+        .unwrap();
+        assert!(
+            db.with(|conn| files_for_cleanup(conn, "s3", "originals", None, false))
+                .unwrap()
+                .is_empty()
+        );
+        // and the other sink's rows survive
+        let rows = db.with(|conn| files(conn, post_id, "webdav")).unwrap();
+        assert_eq!(rows.len(), 1);
     }
 }

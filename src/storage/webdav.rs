@@ -200,6 +200,27 @@ impl Sink for WebdavSink {
         )))
     }
 
+    async fn delete(&self, relative: &str) -> Result<()> {
+        let url = self.url(relative);
+        let response = self
+            .auth(self.client.delete(&url))
+            .send()
+            .await
+            .map_err(|err| Error::Other(format!("DELETE {url}: {err}")))?;
+        let status = response.status();
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(Error::Other(format!(
+            "DELETE {url} returned {status}{}",
+            match status {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN =>
+                    " (check the webdav username/password)",
+                _ => "",
+            }
+        )))
+    }
+
     async fn check(&self) -> Result<String> {
         let url = self.url("");
         let status = self

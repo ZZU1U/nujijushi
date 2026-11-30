@@ -445,6 +445,37 @@ pub enum StorageCmd {
         #[arg(long, default_value_t = 14)]
         keep_days: i64,
     },
+    /// Delete archived extra copies from one sink
+    Remote {
+        #[command(subcommand)]
+        cmd: RemoteCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RemoteCmd {
+    /// Remove the originals/ or edits/ copies one sink holds.
+    ///
+    /// The published gallery stays; with --role edits --include-published,
+    /// published files that are merge or compression derivatives go too.
+    /// This is permanent and touches only the named sink.
+    Rm {
+        /// The sink to delete from (local, webdav, s3)
+        #[arg(long)]
+        sink: String,
+        /// Which extra copies: originals or edits
+        #[arg(long, value_name = "originals|edits")]
+        role: String,
+        /// Only this post
+        #[arg(long)]
+        post: Option<i64>,
+        /// With --role edits, also remove published derivative files
+        #[arg(long)]
+        include_published: bool,
+        /// Apply the deletion; without it the command only previews
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -3362,6 +3393,38 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
             println!("from {sink_name}: {}", report.describe());
             Ok(())
         }
+        StorageCmd::Remote {
+            cmd:
+                RemoteCmd::Rm {
+                    sink,
+                    role,
+                    post,
+                    include_published,
+                    yes,
+                },
+        } => {
+            let (location, targets, preview) =
+                crate::storage::remote::targets(state, &sink, &role, post, include_published)
+                    .await?;
+            if targets.is_empty() {
+                println!("nothing recorded for role {role} on {sink}");
+                return Ok(());
+            }
+            println!("{location}: {}", preview.describe());
+            if !yes {
+                println!("preview only - pass --yes to delete from {sink}");
+                return Ok(());
+            }
+            let removal = crate::storage::remote::remove(state, &sink, &targets).await?;
+            println!("{}", removal.describe());
+            if removal.failed > 0 {
+                return Err(Error::other(format!(
+                    "{} object(s) could not be deleted. Run the command again to retry.",
+                    removal.failed
+                )));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -3649,6 +3712,43 @@ mod parse_tests {
                 assert_eq!(post, None);
                 assert_eq!(limit, 10);
                 assert!(!dry_run);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn storage_remote_rm_parses() {
+        match parse(&[
+            "storage",
+            "remote",
+            "rm",
+            "--sink",
+            "s3",
+            "--role",
+            "originals",
+            "--yes",
+        ])
+        .cmd
+        {
+            Command::Storage {
+                cmd:
+                    StorageCmd::Remote {
+                        cmd:
+                            RemoteCmd::Rm {
+                                sink,
+                                role,
+                                post,
+                                include_published,
+                                yes,
+                            },
+                    },
+            } => {
+                assert_eq!(sink, "s3");
+                assert_eq!(role, "originals");
+                assert_eq!(post, None);
+                assert!(!include_published);
+                assert!(yes);
             }
             other => panic!("unexpected command: {other:?}"),
         }
