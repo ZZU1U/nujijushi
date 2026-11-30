@@ -14,6 +14,13 @@ import type { PostAutosave } from './post_autosave'
 
 const RefineFrame = lazy(() => import('../admin-ui/react-bits/RefineFrame').catch(() => ({ default: () => null })))
 
+const artworkIconPaths = {
+  earlier: 'M19 12H5 M12 5l-7 7 7 7',
+  later: 'M5 12h14 M12 5l7 7-7 7',
+  hide: 'M3 3l18 18 M6.5 7.5C4.8 8.6 3.3 10.1 2 12c2.7 4 6 6 10 6 1.4 0 2.7-.2 3.9-.8 M10 6.2c.6-.1 1.3-.2 2-.2 4 0 7.3 2 10 6-1.1 1.6-2.3 2.9-3.6 3.9',
+  restore: 'M2 12c2.7-4 6-6 10-6s7.3 2 10 6c-2.7 4-6 6-10 6s-7.3-2-10-6Z M14.5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
+}
+
 interface Compression {
   jobId: number
   slot: number
@@ -61,7 +68,7 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
   }
 
   function startDrag(event: DragEvent, id: number) {
-    if (editing || (event.target instanceof Element && event.target.closest('[data-media-options]'))) {
+    if (editing || (event.target instanceof Element && event.target.closest('[data-media-controls]'))) {
       event.preventDefault()
       return
     }
@@ -150,10 +157,16 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
               } : undefined} />
             <MediaOptions item={item} position={index + 1} open={open === item.id}
               setOpen={(show) => setOpen((current) => show ? item.id : current === item.id ? undefined : current)}>
-              {ordered.length > 1 && <>
-                <button type="button" className="small ghost" disabled={editing || index === 0} onClick={() => move(item.id, index - 1)}>Move earlier</button>
-                <button type="button" className="small ghost" disabled={editing || index === ordered.length - 1} onClick={() => move(item.id, index + 1)}>Move later</button>
-              </>}
+              {ordered.length > 1 && <div className="artwork-order">
+                <button type="button" className="ghost artwork-icon-button" aria-label="Move earlier" title="Move earlier"
+                  disabled={editing || index === 0} onClick={() => move(item.id, index - 1)}>
+                  <ArtworkIcon name="earlier" />
+                </button>
+                <button type="button" className="ghost artwork-icon-button" aria-label="Move later" title="Move later"
+                  disabled={editing || index === ordered.length - 1} onClick={() => move(item.id, index + 1)}>
+                  <ArtworkIcon name="later" />
+                </button>
+              </div>}
               {item.can_select && <Switch label="Include in merge" ariaLabel={`Include image ${index + 1} in merge`}
                 checked={selected.has(item.id)} onChange={() => toggleSelection(item.id)} disabled={editing} />}
               {item.can_compress && <details className="post-inline-options">
@@ -164,14 +177,24 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
                   if (desktopMotion && jobId && slot >= 0) setCompression({ jobId, slot, hashes: media.map(({ hash }) => hash) })
                 })}
               </details>}
-              {command(item.hidden ? 'restore' : 'hide', item.hidden ? 'Restore' : 'Hide from outgoing copies', { media_id: item.id })}
               {item.compressed
                 ? command('undo_compression', 'Undo compression', { media_id: item.id })
                 : item.undo_id != null && command('undo', 'Undo merge', { merge_id: item.undo_id })}
             </MediaOptions>
           </div>
-          <figcaption className="hint">{item.ext} {item.width}×{item.height} · {item.kib} KiB
-            {item.hidden && <span className="visually-hidden">Hidden from outgoing copies</span>}
+          <figcaption className="hint">
+            <span>{item.ext} {item.width}×{item.height} · {item.kib} KiB
+              {item.hidden && <span className="visually-hidden">Hidden from outgoing copies</span>}
+            </span>
+            <ActionForm action={endpoint} fields={{ gallery_version, media_id: item.id }} onBusyChange={setBusy}
+              className="artwork-visibility" data-media-controls="">
+              <button type="submit" name="action" value={item.hidden ? 'restore' : 'hide'} className="ghost artwork-icon-button"
+                title={item.hidden ? 'Restore to outgoing copies' : 'Hide from outgoing copies'}
+                aria-label={`${item.hidden ? 'Restore' : 'Hide'} ${item.is_video ? 'video' : 'image'} ${index + 1} ${item.hidden ? 'to' : 'from'} outgoing copies`}
+                disabled={commandsDisabled}>
+                <ArtworkIcon name={item.hidden ? 'restore' : 'hide'} />
+              </button>
+            </ActionForm>
           </figcaption>
           {item.over_photo_limit && <p className="hint">Exceeds the photo upload limits</p>}
           {item.remote_only && <p className="hint">Remote only · restore: nujijushi storage restore --post {post.id}</p>}
@@ -187,6 +210,13 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
         {!submitter.admin && <> <Badge tone="amber">Guest</Badge></>}</>}</dd>
     </dl>
   </section>
+}
+
+function ArtworkIcon({ name }: { name: keyof typeof artworkIconPaths }) {
+  return <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d={artworkIconPaths[name]} />
+  </svg>
 }
 
 function GalleryPreview({ item, position, thumbnailsOnly, onRevealed }: {
@@ -235,7 +265,7 @@ function MediaOptions({ item, position, open, setOpen, children }: {
     return () => document.removeEventListener('pointerdown', outside)
   }, [open, setOpen])
   const label = (item.is_video ? 'Video ' : 'Image ') + position + ' options'
-  return <div ref={container} data-media-options="" className="artwork-options"
+  return <div ref={container} data-media-controls="" className="artwork-options"
     onKeyDown={(event) => {
       if (event.key !== 'Escape' || !open) return
       event.stopPropagation()

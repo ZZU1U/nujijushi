@@ -70,7 +70,9 @@ Compressing an image and fitting it to Telegram is covered under [Telegram limit
 
 ## Artwork order and merges
 
-Drag artwork tiles to reorder them, or choose **Move earlier** and **Move later** from a tile's corner menu. The saved order applies to future Telegram sends, mirrors, and share exports. Use the same menu to hide or restore an item in outgoing copies. Hidden artwork appears dimmed and grayscale. **Posted on Telegram** links to the latest confirmed delivery in each channel.
+Use the crossed-out eye below an artwork tile to exclude it from outgoing copies. Hidden artwork appears dimmed and grayscale. Use the eye in the same spot to restore it.
+
+Drag artwork tiles to reorder them, or use the left and right arrows in a tile's corner menu to move it earlier or later. The saved order applies to future Telegram sends, mirrors, and share exports. **Posted on Telegram** links to the latest confirmed delivery in each channel.
 
 Use **Include in merge** in the corner menu to select still images of the same height, then choose **Merge side by side** above the gallery. **Undo merge** restores the source panels. Re-imports preserve the order and visibility of matching images and retain a merge when every source panel is still present.
 

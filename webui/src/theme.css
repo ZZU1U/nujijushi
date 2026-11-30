@@ -443,7 +443,8 @@ label input, label select, label textarea { margin-top: .25rem; color: var(--tex
 .media-grid figure[draggable="true"] { cursor: grab; }
 .media-grid figure[data-selected] .artwork-tile { outline: 2px solid var(--accent-2); border-radius: 8px; }
 .media-grid figure[data-drop-target] .artwork-tile { outline: 2px solid var(--accent); border-radius: 8px; }
-.media-grid figcaption { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .3rem; }
+.media-grid figcaption { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; margin-top: .3rem; }
+.artwork-visibility { max-width: 100%; margin-inline-start: auto; cursor: default; }
 .artwork-tile { position: relative; }
 .artwork-tile a { display: block; }
 .media-grid img, .media-grid video { width: 100%; height: auto; border-radius: 8px; display: block; background: var(--media-bg); }
@@ -464,8 +465,10 @@ label input, label select, label textarea { margin-top: .25rem; color: var(--tex
   box-shadow: 0 6px 24px #0009; cursor: default; pointer-events: auto;
 }
 .artwork-popover[hidden] { display: none; }
-.artwork-popover > button, .artwork-popover > form > button { width: 100%; text-align: start; }
+.artwork-popover > form > button { width: 100%; text-align: start; }
 .artwork-popover .post-inline-options { margin: .15rem .55rem; }
+.artwork-order { display: flex; gap: .25rem; }
+.artwork-icon-button { display: grid; place-items: center; width: 2.15rem; height: 2.15rem; padding: 0; }
 .post-chips { display: flex; flex-wrap: wrap; gap: .28rem; padding: 0; margin: 0 0 .6rem; list-style: none; }
 .post-chip {
   display: inline-flex; align-items: center; gap: .15rem; min-width: 0; max-width: 100%; padding: .05rem .2rem .05rem .55rem;
@@ -728,7 +731,7 @@ tr[data-state="done"] .progress > span { background-image: none; background-colo
   .gallery-merge > form, .gallery-merge > button { width: 100%; }
   .gallery-merge form button { width: 100%; }
   .media-grid { grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: .55rem; }
-  .artwork-options-button { width: 44px; height: 44px; }
+  .artwork-options-button, .artwork-icon-button { width: 44px; height: 44px; }
   .artwork-popover { width: min(18rem, calc(100vw - 2.7rem)); }
   .add-tag { align-items: stretch; flex-wrap: wrap; }
   .add-tag .tag-autocomplete { flex-basis: 100%; }
