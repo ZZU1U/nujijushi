@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
@@ -94,6 +94,8 @@ async fn respond(State(fixture): State<Arc<Mutex<Fixture>>>, uri: Uri) -> Respon
         ["data", ..] | ["f", ..] | ["thumbnail", "data", ..] => {
             if fixture.fail_media {
                 StatusCode::BAD_GATEWAY.into_response()
+            } else if uri.path().ends_with(".zip") {
+                ([(header::CONTENT_TYPE, "application/zip")], zip_archive()).into_response()
             } else {
                 let seed = uri
                     .path()
@@ -114,6 +116,21 @@ fn offset(uri: &Uri) -> usize {
                 .and_then(|(_, value)| value.parse().ok())
         })
         .unwrap_or(0)
+}
+
+fn zip_archive() -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("one.png", png(1)),
+        ("nested/two.png", png(2)),
+        ("notes.psd", b"psd".to_vec()),
+    ] {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(&bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
 }
 
 fn png(extra_width: u32) -> Vec<u8> {
@@ -356,6 +373,62 @@ async fn native_pawchive_uses_the_thumbnail_when_the_full_file_is_missing() {
             .iter()
             .any(|uri| uri.path() == "/data/missing/file.jpg"),
         "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn native_pawchive_extracts_zip_archives() {
+    let mut fixture = Fixture::from_api();
+    fixture.posts = vec![json!({
+        "id": "zip-post",
+        "service": "patreon",
+        "user": "2339026",
+        "title": "ZIP pack",
+        "content": "",
+        "published": "2025-09-16T09:23:22",
+        "tags": "{free}",
+        "has_full": true,
+        "file": {
+            "name": "pack.zip",
+            "path": "/aa/bb/pack.zip",
+            "server": "https://n3.pawchive.pw"
+        },
+        "attachments": []
+    })];
+    let server = TestServer::start(fixture).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    let outcome = crate::jobs::import_target(
+        &state,
+        "https://pawchive.pw/patreon/user/2339026/post/zip-post",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.created, 1);
+    assert_eq!(outcome.files, 2);
+    let post = stored_post(&state, "patreon_zip-post");
+    assert_eq!(post.media.len(), 2);
+    assert_eq!(post.notes, None);
+    let names: Vec<_> = post
+        .media
+        .iter()
+        .map(|media| media.meta_json.as_deref().unwrap_or(""))
+        .collect();
+    assert!(names[0].contains("\"entry\":\"one.png\""), "{}", names[0]);
+    assert!(
+        names[1].contains("\"entry\":\"nested/two.png\""),
+        "{}",
+        names[1]
+    );
+    assert!(
+        server
+            .fixture
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|uri| uri.path() == "/data/aa/bb/pack.zip")
     );
 }
 

@@ -21,9 +21,9 @@ A creator page URL imports every post from that creator. Even in native mode thi
 https://pawchive.pw/patreon/user/2339026
 ```
 
-Public posts and their files need no account. The native client uses `[proxy]` and the shared HTTP client. It stores only images and videos; attachments such as PSD, ZIP, PDF and audio files are skipped. Metadata comes from the API: creator name and public id, title and description, tags, publication time, and the canonical post URL.
+Public posts and their files need no account. The native client uses `[proxy]` and the shared HTTP client. It stores images and videos. A ZIP attachment is downloaded and its image/video entries are extracted into the post; the ZIP itself is not archived, and any standalone images or videos in the same post are kept as well. Other attachments such as PSD, PDF and audio files are skipped. Metadata comes from the API: creator name and public id, title and description, tags, publication time, and the canonical post URL.
 
-Some paid media is served through temporary links (`preview_only` files). The native import fetches fresh links from post detail and downloads them immediately. If the site has not imported a full file yet (the API reports `has_full: false`), image media falls back to Pawchive's preview thumbnail and the post note says **thumbnail only (full media missing)**. Re-import the post later to replace the preview if the full file appears; a watch may have already archived the preview version. If no image, video, or thumbnail remains, the import reports that the post has no downloadable media.
+ZIP archives are unpacked in archive order; nested ZIPs are not unpacked again. Encrypted or corrupt archives are skipped with a post note, and oversized or unsupported entries inside an archive are ignored. The gallery-dl fallback does not unpack ZIP attachments; use native for archive posts. Some paid media is served through temporary links (`preview_only` files). The native import fetches fresh links from post detail and downloads them immediately. If the site has not imported a full file yet (the API reports `has_full: false`), image media falls back to Pawchive's preview thumbnail and the post note says **thumbnail only (full media missing)**. Re-import the post later to replace the preview if the full file appears; a watch may have already archived the preview version. If no image, video, thumbnail, or extractable archive entry remains, the import reports that the post has no downloadable media.
 
 ## Watch
 
@@ -42,5 +42,5 @@ Pawchive does not publish a rating. Imports default to **Questionable**, and tag
 ## Troubleshooting
 
 - `Pawchive refused the request` or repeated timeouts: check `[proxy]` and try again later.
-- `This Pawchive post has no downloadable image or video`: only an archive, audio attachment, or an expired preview-only link was available.
+- `This Pawchive post has no downloadable image or video`: only an archive with no image/video entries, an audio attachment, or an expired preview-only link was available.
 - `gallery-dl produced no media` with `pawchive_backend = "gallery-dl"`: upgrade gallery-dl to 1.32.16 or newer, or switch back to native.

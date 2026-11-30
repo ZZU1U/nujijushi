@@ -1,9 +1,12 @@
 //! Native Pawchive post import and creator watch discovery.
 //!
-//! The API is public and needs no cookie. Only image and video media are
-//! archived; attachments such as PSD, ZIP, PDF and audio are skipped because
-//! the publisher cannot send them.
+//! The API is public and needs no cookie. Image and video media are archived;
+//! ZIP attachments are unpacked into their image/video entries. Other
+//! attachments (PSD, PDF, audio) are skipped because the publisher cannot send
+//! them.
 
+use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -19,6 +22,9 @@ use crate::model::Rating;
 pub(super) const STAGING_PREFIX: &str = "pawchive-";
 const PAGE_SIZE: usize = 50;
 const MAX_PAGES: usize = 40;
+const MAX_ARCHIVE_ENTRIES: usize = 10_000;
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(super) async fn fetch(cfg: &Config, target: &str) -> Result<Option<Vec<NormalizedPost>>> {
     if cfg.pawchive_backend != PawchiveBackend::Native {
@@ -143,30 +149,78 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
     let url = pawchive::post_url(&post.service, &post.user, &post.id);
     let staging = staging::StagingDir::new(cfg, STAGING_PREFIX)?;
     let mut files = Vec::with_capacity(media.len());
+    let mut notes = Vec::new();
     let mut thumbnail_only = false;
-    for (index, item) in media.iter().enumerate() {
+    let mut ordinal = 0usize;
+    for item in &media {
         thumbnail_only |= item.degraded;
+        let start = ordinal + 1;
+        let media_url = request_url(cfg, &item.url);
+        if item.is_archive {
+            let archive_path = staging.path().join(format!("archive-{start}.zip"));
+            let downloaded = staging::download(
+                &http,
+                media_url,
+                &url,
+                &archive_path,
+                &format!("Pawchive archive {start}"),
+                "application/",
+            )
+            .await;
+            if let Err(error) = downloaded {
+                notes.push(format!("archive {start} download failed ({error})"));
+                let _ = std::fs::remove_file(&archive_path);
+                continue;
+            }
+            let archive_name = item
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("archive-{start}.zip"));
+            let output = staging.path().to_path_buf();
+            let task_path = archive_path.clone();
+            let task_name = archive_name.clone();
+            let extracted = tokio::task::spawn_blocking(move || {
+                extract_archive(&task_path, &output, start, &task_name)
+            })
+            .await?;
+            let _ = std::fs::remove_file(&archive_path);
+            match extracted {
+                Ok(outcome) => {
+                    if outcome.encrypted > 0 {
+                        notes.push(format!(
+                            "archive {archive_name}: {} encrypted entries skipped",
+                            outcome.encrypted
+                        ));
+                    }
+                    if outcome.skipped > 0 {
+                        notes.push(format!(
+                            "archive {archive_name}: {} entries skipped",
+                            outcome.skipped
+                        ));
+                    }
+                    if outcome.files.is_empty() && outcome.encrypted == 0 && outcome.skipped == 0 {
+                        notes.push(format!(
+                            "archive {archive_name} contained no image or video"
+                        ));
+                    }
+                    ordinal += outcome.files.len();
+                    files.extend(outcome.files);
+                }
+                Err(error) => notes.push(format!(
+                    "archive {archive_name} could not be read ({error})"
+                )),
+            }
+            continue;
+        }
         let path = staging
             .path()
-            .join(format!("{:04}.{}", index + 1, item.extension));
-        #[cfg(test)]
-        let media_url = match &cfg.pawchive_test_origin {
-            Some(origin) => {
-                let mut local = origin.clone();
-                local.set_path(item.url.path());
-                local.set_query(item.url.query());
-                local
-            }
-            None => item.url.clone(),
-        };
-        #[cfg(not(test))]
-        let media_url = item.url.clone();
+            .join(format!("{:04}.{}", start, item.extension));
         staging::download(
             &http,
             media_url,
             &url,
             &path,
-            &format!("Pawchive attachment {}", index + 1),
+            &format!("Pawchive attachment {start}"),
             if item.is_video { "video/" } else { "image/" },
         )
         .await?;
@@ -176,7 +230,7 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
             sensitive: false,
             meta: Some(
                 serde_json::json!({
-                    "num": index + 1,
+                    "num": start,
                     "file": item.name,
                     "preview_only": item.preview_only,
                     "degraded": item.degraded,
@@ -184,13 +238,150 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
                 .to_string(),
             ),
         });
+        ordinal += 1;
+    }
+    if thumbnail_only {
+        notes.push("thumbnail only (full media missing)".into());
+    }
+    if files.is_empty() {
+        let detail = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", notes.join(" · "))
+        };
+        return Err(Error::other(format!(
+            "This Pawchive post has no downloadable image or video{detail}"
+        )));
     }
     let mut post = normalize_post(post, profile, url, files);
-    if thumbnail_only {
-        post.notes = Some("thumbnail only (full media missing)".into());
+    if !notes.is_empty() {
+        post.notes = Some(notes.join(" · "));
     }
     staging.finish();
     Ok(post)
+}
+
+fn request_url(cfg: &Config, url: &Url) -> Url {
+    #[cfg(test)]
+    if let Some(origin) = &cfg.pawchive_test_origin {
+        let mut local = origin.clone();
+        local.set_path(url.path());
+        local.set_query(url.query());
+        return local;
+    }
+    let _ = cfg;
+    url.clone()
+}
+
+struct ArchiveOutcome {
+    files: Vec<PostFile>,
+    encrypted: usize,
+    skipped: usize,
+}
+
+/// Extract image/video entries from a zip into the staging directory using
+/// flat, sequential names. Entry paths are only metadata: nothing is written
+/// under the archive's own path, so `../` entries cannot escape.
+fn extract_archive(
+    archive: &Path,
+    output: &Path,
+    start: usize,
+    archive_name: &str,
+) -> Result<ArchiveOutcome> {
+    let file = std::fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|error| Error::other(format!("Pawchive archive is invalid: {error}")))?;
+    let mut outcome = ArchiveOutcome {
+        files: Vec::new(),
+        encrypted: 0,
+        skipped: zip.len().saturating_sub(MAX_ARCHIVE_ENTRIES),
+    };
+    let mut total = 0u64;
+    for index in 0..zip.len().min(MAX_ARCHIVE_ENTRIES) {
+        let mut entry = match zip.by_index(index) {
+            Ok(entry) => entry,
+            Err(_) => {
+                outcome.skipped += 1;
+                continue;
+            }
+        };
+        if !entry.is_file() {
+            continue;
+        }
+        if entry.encrypted() {
+            outcome.encrypted += 1;
+            continue;
+        }
+        let Some(enclosed) = entry.enclosed_name() else {
+            outcome.skipped += 1;
+            continue;
+        };
+        let Ok(entry_name) = entry.name() else {
+            outcome.skipped += 1;
+            continue;
+        };
+        let entry_name = entry_name.into_owned();
+        let Some(extension) = enclosed
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .or_else(|| {
+                Path::new(&entry_name)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+            })
+            .map(str::to_ascii_lowercase)
+        else {
+            continue;
+        };
+        let is_video = crate::blob::is_video_ext(&extension);
+        if !is_video && !crate::blob::is_image_ext(&extension) {
+            continue;
+        }
+        if entry.size() > MAX_ARCHIVE_ENTRY_BYTES {
+            outcome.skipped += 1;
+            continue;
+        }
+        let remaining = MAX_ARCHIVE_BYTES.saturating_sub(total);
+        if remaining == 0 {
+            outcome.skipped += 1;
+            continue;
+        }
+        let path = output.join(format!("{:04}.{extension}", start + outcome.files.len()));
+        let mut writer = std::fs::File::create(&path)?;
+        let limit = remaining.min(MAX_ARCHIVE_ENTRY_BYTES) + 1;
+        let copied = std::io::copy(&mut entry.by_ref().take(limit), &mut writer);
+        drop(writer);
+        match copied {
+            Ok(0) => {
+                let _ = std::fs::remove_file(&path);
+            }
+            Ok(copied) if copied > remaining || copied > MAX_ARCHIVE_ENTRY_BYTES => {
+                let _ = std::fs::remove_file(&path);
+                outcome.skipped += 1;
+            }
+            Ok(copied) => {
+                total += copied;
+                outcome.files.push(PostFile {
+                    path,
+                    is_video,
+                    sensitive: false,
+                    meta: Some(
+                        serde_json::json!({
+                            "num": start + outcome.files.len(),
+                            "archive": archive_name,
+                            "entry": entry_name,
+                        })
+                        .to_string(),
+                    ),
+                });
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&path);
+                outcome.skipped += 1;
+            }
+        }
+    }
+    Ok(outcome)
 }
 
 fn client(cfg: &Config) -> Result<(Pawchive, reqwest::Client)> {
@@ -260,6 +451,7 @@ struct Resolved {
     url: Url,
     extension: String,
     is_video: bool,
+    is_archive: bool,
     preview_only: bool,
     degraded: bool,
     name: Option<String>,
@@ -268,11 +460,16 @@ struct Resolved {
 fn resolve_media(media: &Media, now: DateTime<Utc>, prefer_thumbnail: bool) -> Option<Resolved> {
     let extension = media.extension()?;
     let is_video = crate::blob::is_video_ext(&extension);
-    if !is_video && !crate::blob::is_image_ext(&extension) {
+    let is_archive = extension == "zip";
+    if !is_video && !crate::blob::is_image_ext(&extension) && !is_archive {
         return None;
     }
-    let thumbnail = media.path.as_deref().and_then(thumbnail_url);
-    let (url, degraded) = if media.preview_only {
+    let thumbnail = (!is_archive)
+        .then(|| media.path.as_deref().and_then(thumbnail_url))
+        .flatten();
+    let (url, degraded) = if is_archive {
+        (full_media_url(media, now)?, false)
+    } else if media.preview_only {
         let temp = media.temp_url.as_ref()?;
         if media.temp_expires.is_some_and(|expires| expires <= now) {
             return None;
@@ -283,33 +480,43 @@ fn resolve_media(media: &Media, now: DateTime<Utc>, prefer_thumbnail: bool) -> O
         && let Some(thumbnail) = thumbnail.clone()
     {
         (thumbnail, true)
-    } else if let Some(server) = &media.server
-        && let Some(path) = media.path.as_deref()
-    {
-        (validate_media_url(&join_data(server, path)?)?, false)
-    } else if let Some(path) = media.path.as_deref() {
-        let fallback = Url::parse(&format!(
-            "https://file.pawchive.pw/data{}",
-            path_with_slash(path)
-        ))
-        .ok()?;
-        (validate_media_url(&fallback)?, false)
-    } else if let Some(temp) = &media.temp_url {
-        if media.temp_expires.is_some_and(|expires| expires <= now) {
-            return None;
-        }
-        (validate_media_url(temp)?, false)
     } else {
-        return None;
+        (full_media_url(media, now)?, false)
     };
     Some(Resolved {
         url,
         extension,
         is_video,
+        is_archive,
         preview_only: media.preview_only,
         degraded,
         name: media.name.clone(),
     })
+}
+
+fn full_media_url(media: &Media, now: DateTime<Utc>) -> Option<Url> {
+    if let Some(temp) = &media.temp_url
+        && media.temp_expires.is_none_or(|expires| expires > now)
+        && let Some(url) = validate_media_url(temp)
+    {
+        return Some(url);
+    }
+    if let Some(server) = &media.server
+        && let Some(path) = media.path.as_deref()
+        && let Some(url) = join_data(server, path).and_then(|url| validate_media_url(&url))
+    {
+        return Some(url);
+    }
+    if let Some(path) = media.path.as_deref()
+        && let Ok(url) = Url::parse(&format!(
+            "https://file.pawchive.pw/data{}",
+            path_with_slash(path)
+        ))
+        && let Some(url) = validate_media_url(&url)
+    {
+        return Some(url);
+    }
+    None
 }
 
 /// The public preview image for a media path. Pawchive returns the full file
@@ -409,6 +616,18 @@ mod tests {
         at(-10_000)
     }
 
+    fn zip_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
     #[test]
     fn resolves_temporary_public_and_preview_only_media() {
         let now = at(0);
@@ -479,10 +698,7 @@ mod tests {
         );
         assert!(resolve_media(&no_url, now, false).is_none());
 
-        for (name, path) in [
-            ("archive.zip", "/aa/bb/archive.zip"),
-            ("sound.mp3", "/aa/bb/sound.mp3"),
-        ] {
+        for (name, path) in [("sound.mp3", "/aa/bb/sound.mp3")] {
             let unsupported = media(
                 Some(name),
                 Some(path),
@@ -538,6 +754,39 @@ mod tests {
             false,
         );
         assert!(!resolve_media(&video, now, true).unwrap().degraded);
+    }
+
+    #[test]
+    fn extracts_images_and_videos_from_a_zip_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("pack.zip");
+        std::fs::write(
+            &archive,
+            zip_archive(&[
+                ("001.png", b"one"),
+                ("nested/002.jpg", b"two"),
+                ("notes.psd", b"psd"),
+                ("../escape.png", b"escape"),
+                ("003.mp4", b"video"),
+            ]),
+        )
+        .unwrap();
+        let output = dir.path().join("out");
+        std::fs::create_dir(&output).unwrap();
+        let outcome = extract_archive(&archive, &output, 5, "pack.zip").unwrap();
+        let names: Vec<_> = outcome
+            .files
+            .iter()
+            .map(|file| file.path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(names, ["0005.png", "0006.jpg", "0007.mp4"]);
+        assert!(outcome.files[2].is_video);
+        assert!(outcome.files.iter().all(|file| file.path.exists()));
+        assert!(outcome.encrypted == 0);
+        assert_eq!(outcome.skipped, 1, "the ../ entry is refused");
+        let meta = outcome.files[0].meta.as_deref().unwrap();
+        assert!(meta.contains("\"archive\":\"pack.zip\""), "{meta}");
+        assert!(meta.contains("\"entry\":\"001.png\""), "{meta}");
     }
 
     #[test]
