@@ -83,11 +83,12 @@ fn tag_end(text: &str) -> Option<usize> {
 /// Decode one of the entities htmlescape emits. Returns the raw byte length and
 /// Telegram's UTF-16 width for the decoded character.
 fn entity(text: &str) -> Option<(usize, usize)> {
-    let end = text.find(';')?;
-    if end > 10 {
+    let after_ampersand = text.strip_prefix('&')?;
+    let end = after_ampersand.find(';')?;
+    if end > 9 {
         return None;
     }
-    let body = &text[1..end];
+    let body = &after_ampersand[..end];
     let ch = match body {
         "amp" => '&',
         "lt" => '<',
@@ -104,23 +105,15 @@ fn entity(text: &str) -> Option<(usize, usize)> {
             char::from_u32(value)?
         }
     };
-    Some((end + 1, ch.len_utf16()))
+    Some((end + 2, ch.len_utf16()))
 }
 
 /// Append the visible characters of `text`, stopping before the first one that
 /// would exceed `budget`. Returns false when it stopped early.
 fn push_visible(text: &str, budget: usize, used: &mut usize, out: &mut String) -> bool {
     let mut rest = text;
-    while !rest.is_empty() {
-        let (raw, units) = if rest.starts_with('&') {
-            entity(rest).unwrap_or_else(|| {
-                let ch = rest.chars().next().unwrap();
-                (ch.len_utf8(), ch.len_utf16())
-            })
-        } else {
-            let ch = rest.chars().next().unwrap();
-            (ch.len_utf8(), ch.len_utf16())
-        };
+    while let Some(ch) = rest.chars().next() {
+        let (raw, units) = entity(rest).unwrap_or((ch.len_utf8(), ch.len_utf16()));
         if *used + units > budget {
             return false;
         }
@@ -170,11 +163,18 @@ pub fn fit_caption(text: String, limit: usize) -> RenderedCaption {
     if !cut && !rest.is_empty() {
         let _ = push_visible(rest, budget, &mut used, &mut out);
     }
-    // Trim dangling punctuation from the visible text before the ellipsis.
-    let trimmed = out
-        .trim_end()
-        .trim_end_matches([',', '.', ';', ':', '-'])
-        .trim_end();
+    // Trim dangling punctuation while preserving a trailing HTML entity.
+    let mut trimmed = out.trim_end();
+    while let Some(last @ (',' | '.' | ';' | ':' | '-')) = trimmed.chars().next_back() {
+        if last == ';'
+            && let Some(start) = trimmed.rfind('&')
+            && entity(&trimmed[start..]).is_some_and(|(raw, _)| start + raw == trimmed.len())
+        {
+            break;
+        }
+        trimmed = &trimmed[..trimmed.len() - last.len_utf8()];
+    }
+    let trimmed = trimmed.trim_end();
     let text = close_open_tags(&format!("{trimmed}…"));
     let length = visible_len(&text);
     RenderedCaption {
@@ -267,6 +267,24 @@ mod tests {
     }
 
     #[test]
+    fn counts_unicode_and_escaped_apostrophes_in_short_captions() {
+        let caption = "<b>生&#x27;s膝枕</b>\nほめのび;";
+        let out = fit_caption(caption.into(), CAPTION_LIMIT);
+        assert!(!out.truncated);
+        assert_eq!(out.text, caption);
+        assert_eq!(out.length, 11);
+    }
+
+    #[test]
+    fn truncation_preserves_an_entity_at_the_visible_limit() {
+        let prefix = "生".repeat(30);
+        let out = fit_caption(format!("<b>{prefix}&#x27;s膝枕</b>"), 32);
+        assert!(out.truncated);
+        assert_eq!(out.text, format!("<b>{prefix}&#x27;…</b>"));
+        assert_eq!(out.length, 32);
+    }
+
+    #[test]
     fn long_captions_are_cut_with_ellipsis() {
         let text = "a".repeat(2000);
         let out = fit_caption(text, 100);
@@ -344,9 +362,9 @@ mod tests {
 
     #[test]
     fn trims_dangling_punctuation_before_ellipsis() {
-        let text = format!("{}, {}", "word".repeat(60), "tail");
-        let out = fit_caption(text, 40);
-        assert!(!out.text.contains(", …"));
+        let prefix = "a".repeat(29);
+        let out = fit_caption(format!("{prefix};-tail"), 32);
+        assert_eq!(out.text, format!("{prefix}…"));
     }
 
     #[test]
