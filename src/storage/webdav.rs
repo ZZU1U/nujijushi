@@ -57,28 +57,22 @@ impl WebdavSink {
         Ok(response.status())
     }
 
-    async fn ensure_collections(&self, dir: &str) -> Result<()> {
-        let mut prefix = String::new();
-        for segment in dir.split('/').filter(|segment| !segment.is_empty()) {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(segment);
-            let url = self.url(&prefix);
-            let status = self
-                .status(Method::from_bytes(b"MKCOL").unwrap(), &url)
-                .await?;
-            if !(status.is_success() || status == StatusCode::METHOD_NOT_ALLOWED) {
-                return Err(Error::Other(format!(
-                    "MKCOL {url} returned {status}{}",
-                    match status {
-                        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN =>
-                            " (check the webdav username/password)",
-                        StatusCode::CONFLICT => " (the base url does not exist)",
-                        _ => "",
-                    }
-                )));
-            }
+    /// Create one collection; 405 means it is already there.
+    async fn mkcol(&self, path: &str) -> Result<()> {
+        let url = self.url(path);
+        let status = self
+            .status(Method::from_bytes(b"MKCOL").unwrap(), &url)
+            .await?;
+        if !(status.is_success() || status == StatusCode::METHOD_NOT_ALLOWED) {
+            return Err(Error::Other(format!(
+                "MKCOL {url} returned {status}{}",
+                match status {
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN =>
+                        " (check the webdav username/password)",
+                    StatusCode::CONFLICT => " (the base url does not exist)",
+                    _ => "",
+                }
+            )));
         }
         Ok(())
     }
@@ -124,8 +118,40 @@ impl Sink for WebdavSink {
     }
 
     async fn put(&self, item: &MirrorPost) -> Result<String> {
-        self.ensure_collections(&item.dir).await?;
+        // The archive plan reaches into originals/ and edits/ subfolders; every
+        // distinct path segment below the base must be MKCOL'd once before its
+        // files can be PUT.
+        let mut prefixes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for file in &item.files {
+            if file.missing {
+                // the local copy was reclaimed; the drive still has it
+                tracing::debug!(key = %file.relative, "local blob missing, webdav copy kept");
+                continue;
+            }
+            let Some(parent) = file.relative.rsplit_once('/').map(|(dir, _)| dir) else {
+                continue;
+            };
+            let mut prefix = String::new();
+            for segment in parent.split('/') {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(segment);
+                prefixes.insert(prefix.clone());
+            }
+        }
+        if let Some((parent, _)) = item.meta_name().rsplit_once('/') {
+            prefixes.insert(parent.to_string());
+        }
+        // lexicographic order puts every parent before its subfolders, so one
+        // MKCOL per prefix is exactly the set of collections to create
+        for prefix in prefixes {
+            self.mkcol(&prefix).await?;
+        }
+        for file in &item.files {
+            if file.missing {
+                continue;
+            }
             let bytes = tokio::fs::read(&file.path)
                 .await
                 .map_err(|err| Error::Other(format!("reading {}: {err}", file.path.display())))?;
@@ -140,6 +166,12 @@ impl Sink for WebdavSink {
         )
         .await?;
         Ok(self.url(&item.dir))
+    }
+
+    /// The drive keeps a full copy, so a pruned local blob can be restored
+    /// from it.
+    fn restorable(&self) -> bool {
+        true
     }
 
     async fn check(&self) -> Result<String> {
@@ -246,16 +278,21 @@ mod tests {
             .filter(|(method, ..)| method == "MKCOL")
             .map(|(_, path, ..)| path)
             .collect();
-        // three directories: source, artist, post
-        assert_eq!(mkcol.len(), 3, "got {mkcol:?}");
+        // four directories: source, artist, post and the originals/ folder
+        assert_eq!(mkcol.len(), 4, "got {mkcol:?}");
         assert!(mkcol[0].ends_with("/nujijushi/pixiv"));
         assert!(mkcol[2].ends_with("/nujijushi/pixiv/nightjar/123456"));
+        assert!(mkcol[3].ends_with("/nujijushi/pixiv/nightjar/123456/originals"));
 
         let puts: Vec<&(String, String, usize, Option<String>)> = calls
             .iter()
             .filter(|(method, ..)| method == "PUT")
             .collect();
-        assert_eq!(puts.len(), 3, "two media files + post.json");
+        assert_eq!(
+            puts.len(),
+            4,
+            "two media files + one archived original + post.json"
+        );
         assert!(puts.iter().any(|(_, path, ..)| path.ends_with("/00.png")));
         assert!(puts.iter().any(|(_, path, ..)| path.ends_with("/01.mp4")));
         assert!(

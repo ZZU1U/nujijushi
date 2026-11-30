@@ -357,12 +357,22 @@ and retries failures older than a minute, so a broken row cannot starve newer up
 It builds the shared payload with `storage::plan` — `<source>/<artist>/<source_id>/NN.ext` plus
 a `post.json` sidecar — and calls `Sink::put`, recording `done` with an external ID or
 `failed` with the reason. Rows for a sink that is no longer enabled become `blocked`
-instead of being retried. Local, WebDAV and S3 sinks write the layout; the S3 sink
-signs every request with AWS Signature Version 4 (the same shared client and proxy,
-but redirects are refused because a SigV4 signature is host-bound). The Telegram sink
-sends media groups or individual items to a backup channel and records per-group
+instead of being retried. Local, WebDAV and S3 sinks write the layout, and the
+full archive goes with it: `db::archive` classifies each post's blobs into the
+`published` outgoing gallery, `originals/` (imported files that are not
+published - undo sources, hidden images) and `edits/` (merge and compression
+outputs that are not published), stored at content-addressed keys. The S3 sink
+signs every request with AWS Signature Version 4 (the same shared client and
+proxy, but redirects are refused because a SigV4 signature is host-bound).
+Each restorable sink records what it actually holds in the `mirror_files`
+ledger; rows whose role, hash and key still match survive a re-upload, so a
+pruned local copy (marked `archived_at`) never loses its claim. Gallery edits
+re-queue completed mirrors in the same transaction, keeping the remote copy
+current. The Telegram sink
+sends the published gallery only (messages cannot be re-assembled into files)
+and records per-group
 message ids after each chunk, so a crash or retry resumes at the next group instead
-of duplicating the ones already delivered. `post.json` carries `"schema": 1` so
+of duplicating the ones already delivered. `post.json` carries `"schema": 2` so
 future layout changes stay detectable.
 New mirror uploads use the current outgoing gallery, as does `export --share`.
 Completed mirrors keep the media from their original upload. `export --with-media`

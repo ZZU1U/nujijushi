@@ -337,6 +337,11 @@ impl Sink for S3Sink {
 
     async fn put(&self, item: &MirrorPost) -> Result<String> {
         for file in &item.files {
+            if file.missing {
+                // the local copy was reclaimed; the bucket still has it
+                tracing::debug!(key = %file.relative, "local blob missing, s3 copy kept");
+                continue;
+            }
             let bytes = tokio::fs::read(&file.path)
                 .await
                 .map_err(|err| Error::other(format!("reading {}: {err}", file.path.display())))?;
@@ -351,6 +356,12 @@ impl Sink for S3Sink {
         )
         .await?;
         Ok(self.external(&item.dir))
+    }
+
+    /// The bucket keeps a full copy, so a pruned local blob can be restored
+    /// from it.
+    fn restorable(&self) -> bool {
+        true
     }
 
     async fn check(&self) -> Result<String> {
@@ -545,7 +556,11 @@ mod tests {
 
         let objects = record.lock().unwrap().objects.clone();
         let prefix = "/art/nujijushi/pixiv/nightjar/123456/";
-        assert_eq!(objects.len(), 3, "two media files + post.json");
+        assert_eq!(
+            objects.len(),
+            4,
+            "two media files + one archived original + post.json"
+        );
         assert_eq!(objects[&format!("{prefix}00.png")], b"png-bytes".to_vec());
         assert_eq!(objects[&format!("{prefix}01.mp4")], b"mp4-bytes".to_vec());
         assert!(!objects[&format!("{prefix}post.json")].is_empty());

@@ -558,6 +558,7 @@ pub fn reorder(conn: &mut Connection, post_id: i64, ids: &[i64], version: &str) 
         .flat_map(|id| slots[positions[id]].iter().copied());
     save_order(&tx, post_id, &original, order)?;
     posts::reorder_media(&tx, post_id, ids)?;
+    requeue_mirrors(&tx, post_id);
     tx.commit()?;
     Ok(())
 }
@@ -600,8 +601,21 @@ pub fn set_hidden(
         tx.execute(sql, params![post_id, hash, occurrence])?;
     }
     update_mirror_visibility(&tx, post_id)?;
+    requeue_mirrors(&tx, post_id);
     tx.commit()?;
     Ok(())
+}
+
+/// A gallery edit changed what the archive holds: completed mirrors of the
+/// post re-upload so the sinks' file ledger matches the new plan. Failures
+/// only skip the re-queue; the edit itself stays committed.
+fn requeue_mirrors(conn: &Connection, post_id: i64) {
+    if let Err(err) = super::mirrors::requeue_post(conn, post_id) {
+        tracing::warn!(
+            post = post_id,
+            "cannot re-queue mirrors after the edit: {err}"
+        );
+    }
 }
 
 fn update_mirror_visibility(conn: &Connection, post_id: i64) -> Result<()> {
@@ -626,6 +640,7 @@ pub fn undo(conn: &mut Connection, post_id: i64, merge_id: i64, version: &str) -
         .ok_or_else(|| Error::NotFound("This merge is no longer in the gallery".into()))?;
     delete_compressions(&tx, post_id, first, first)?;
     restore(&tx, post_id)?;
+    requeue_mirrors(&tx, post_id);
     tx.commit()?;
     Ok(())
 }
@@ -792,6 +807,7 @@ pub(crate) fn finish_batch_compression(
     let message = format!("{saved} compressed · {} skipped", total - saved);
     jobs::progress(&tx, job_id, total as i64, total as i64)?;
     jobs::set_state(&tx, job_id, "done", Some(&message))?;
+    requeue_mirrors(&tx, post_id);
     tx.commit()?;
     Ok(message)
 }
@@ -899,6 +915,7 @@ pub fn finish_compression(
     );
     jobs::progress(&tx, job_id, 1, 1)?;
     jobs::set_state(&tx, job_id, "done", Some(&message))?;
+    requeue_mirrors(&tx, intent.post_id);
     tx.commit()?;
     Ok(message)
 }
@@ -923,6 +940,7 @@ pub fn undo_compression(
         return Err(missing());
     }
     restore(&tx, post_id)?;
+    requeue_mirrors(&tx, post_id);
     tx.commit()?;
     Ok(())
 }
@@ -1161,6 +1179,7 @@ pub fn finish(
     rebuild(&tx, post_id, &sources)?;
     let message = format!("Merged {} images", positions.len());
     jobs::set_state(&tx, job_id, "done", Some(&message))?;
+    requeue_mirrors(&tx, post_id);
     tx.commit()?;
     Ok(message)
 }

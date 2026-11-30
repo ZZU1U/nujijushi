@@ -1,9 +1,13 @@
 //! Mirror imported posts to external storage: a local folder, a WebDAV drive,
 //! an S3-compatible bucket, or a Telegram channel used as a backup drive.
 //!
-//! Every sink receives the same [`MirrorPost`]: the media files with a stable
-//! relative path plus a `post.json` sidecar, so the export stays portable
-//! whichever sink you pick.
+//! Every restorable sink receives the same [`MirrorPost`]: the outgoing media
+//! files with a stable relative path plus a `post.json` sidecar, so the export
+//! stays portable whichever sink you pick. The full archive of a post also
+//! carries its `originals/` (imported files that are no longer published) and
+//! `edits/` (merge and compression outputs), and [`db::archive`] classifies
+//! which blob plays which role. The Telegram sink mirrors the published
+//! gallery only.
 
 pub mod cleanup;
 pub mod local;
@@ -15,6 +19,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 
+use crate::db::archive::{ArchivedBlob, PUBLISHED};
 use crate::db::mirrors as mirror_db;
 use crate::error::{Error, Result};
 use crate::model::{Post, path_slug};
@@ -22,12 +27,20 @@ use crate::state::AppState;
 
 #[derive(Debug, Clone)]
 pub struct MirrorFile {
-    /// Absolute path of the blob on disk.
+    /// Absolute path of the blob on disk. The file may be gone when the local
+    /// copy was reclaimed; such files are skipped and never claimed in the
+    /// mirror ledger.
     pub path: PathBuf,
     /// Path inside the sink, e.g. `pixiv/nightjar/123456/00.png`.
     pub relative: String,
+    /// BLAKE3 hash of the blob, as the mirror ledger records it.
+    pub hash: String,
+    /// `published`, `originals` or `edits` (see [`crate::db::archive`]).
+    pub role: &'static str,
     pub is_video: bool,
     pub bytes: i64,
+    /// Set at plan time when the local blob file is missing.
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -51,7 +64,28 @@ impl MirrorPost {
 }
 
 /// Where one post goes: shared by every sink so exports look identical.
-pub fn plan(state: &AppState, post: &Post) -> Result<MirrorPost> {
+///
+/// The plan covers the full archive of the post - the outgoing gallery at the
+/// `NN.ext` keys plus the `originals/` and `edits/` role folders - and the
+/// manifest lists every file with its role and hash.
+pub async fn plan(state: &AppState, post: &Post) -> Result<MirrorPost> {
+    let post_id = post.id;
+    let outgoing = post.media.clone();
+    let archive = state
+        .db
+        .call(move |conn| crate::db::archive::blobs(conn, post_id, &outgoing))
+        .await?;
+    plan_with_archive(state, post, &archive)
+}
+
+/// Build the mirror payload from an already classified archive. The plan is
+/// deterministic, so a re-upload overwrites the same keys with the same
+/// content.
+pub fn plan_with_archive(
+    state: &AppState,
+    post: &Post,
+    archive: &[ArchivedBlob],
+) -> Result<MirrorPost> {
     if post.media.is_empty() {
         return Err(Error::invalid(format!("post #{} has no media", post.id)));
     }
@@ -67,19 +101,23 @@ pub fn plan(state: &AppState, post: &Post) -> Result<MirrorPost> {
         path_slug(&post.source_id)
     );
 
-    let mut files = Vec::with_capacity(post.media.len());
-    for media in &post.media {
-        let path = state.blobs.path_for(&media.blob_hash, &media.ext);
+    let mut files = Vec::with_capacity(archive.len());
+    for blob in archive {
+        let path = state.blobs.path_for(&blob.hash, &blob.ext);
+        let missing = !path.is_file();
         files.push(MirrorFile {
             path,
-            relative: format!("{dir}/{:02}.{}", media.ordinal, media.ext),
-            is_video: media.is_video,
-            bytes: media.bytes,
+            relative: format!("{}/{}", dir, blob.file_name()),
+            hash: blob.hash.clone(),
+            role: blob.role,
+            is_video: crate::blob::is_video_ext(&blob.ext),
+            bytes: blob.bytes,
+            missing,
         });
     }
 
     let meta = serde_json::json!({
-        "schema": 1,
+        "schema": 2,
         "id": post.id,
         "source": post.source,
         "source_id": post.source_id,
@@ -96,7 +134,19 @@ pub fn plan(state: &AppState, post: &Post) -> Result<MirrorPost> {
         },
         "imported_at": post.imported_at.to_rfc3339(),
         "posted_at": post.posted_at.map(|at| at.to_rfc3339()),
-        "files": files.iter().map(|file| file.relative.clone()).collect::<Vec<_>>(),
+        // the published gallery, for readers predating schema 2
+        "files": files
+            .iter()
+            .filter(|file| file.role == PUBLISHED)
+            .map(|file| file.relative.clone())
+            .collect::<Vec<_>>(),
+        // every archived file with the role it is stored under
+        "archive": files.iter().map(|file| serde_json::json!({
+            "role": file.role,
+            "path": file.relative,
+            "hash": file.hash,
+            "bytes": file.bytes,
+        })).collect::<Vec<_>>(),
     })
     .to_string();
 
@@ -124,10 +174,17 @@ pub async fn share(state: &AppState, dir: &std::path::Path) -> Result<(usize, us
             skipped += 1;
             continue;
         }
-        let item = plan(state, &post)?;
+        let item = plan(state, &post).await?;
         std::fs::create_dir_all(dir.join(&item.dir))?;
         for file in &item.files {
-            std::fs::copy(&file.path, dir.join(&file.relative))?;
+            if file.missing {
+                continue;
+            }
+            let dest = dir.join(&file.relative);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&file.path, &dest)?;
         }
         std::fs::write(dir.join(item.meta_name()), &item.meta)?;
         written += 1;
@@ -156,6 +213,20 @@ pub trait Sink: Send + Sync {
     ) -> Result<String> {
         let _ = (resume_from, progress);
         self.put(item).await
+    }
+    /// Whether a copy can be fetched back from this sink. Restorable sinks
+    /// get mirror ledger rows; Telegram messages cannot be re-assembled into
+    /// files, so it is not restorable and never blocks local reclamation.
+    fn restorable(&self) -> bool {
+        false
+    }
+    /// How many bytes of the plan this sink stores, for the mirror row.
+    fn mirror_bytes(&self, item: &MirrorPost) -> i64 {
+        item.files
+            .iter()
+            .filter(|file| !file.missing)
+            .map(|file| file.bytes)
+            .sum()
     }
     /// Best-effort connectivity check.
     async fn check(&self) -> Result<String> {
@@ -295,7 +366,7 @@ pub async fn drain(state: &AppState, limit: i64) -> Result<usize> {
             }
         };
 
-        match plan(state, &post) {
+        match plan(state, &post).await {
             Ok(item) => {
                 match sink
                     .put_resumable(&item, mirror.external_id.as_deref(), &mut progress)
@@ -303,7 +374,9 @@ pub async fn drain(state: &AppState, limit: i64) -> Result<usize> {
                 {
                     Ok(external_id) => {
                         let sink_name = sink.name().to_string();
-                        let bytes = item.total_bytes();
+                        let bytes = sink.mirror_bytes(&item);
+                        let restorable = sink.restorable();
+                        let plan_files = item.files.clone();
                         state
                             .db
                             .call(move |conn| {
@@ -313,7 +386,21 @@ pub async fn drain(state: &AppState, limit: i64) -> Result<usize> {
                                     &sink_name,
                                     Some(&external_id),
                                     bytes,
-                                )
+                                )?;
+                                if restorable {
+                                    let plan: Vec<crate::db::archive::PlannedFile<'_>> = plan_files
+                                        .iter()
+                                        .map(|file| crate::db::archive::PlannedFile {
+                                            role: file.role,
+                                            blob_hash: file.hash.as_str(),
+                                            object_key: file.relative.as_str(),
+                                            bytes: file.bytes,
+                                            uploaded: !file.missing,
+                                        })
+                                        .collect();
+                                    mirror_db::record_files(conn, post_id, &sink_name, &plan)?;
+                                }
+                                Ok(())
                             })
                             .await?;
                         tracing::info!(post = post_id, sink = sink.name(), "mirrored");
@@ -438,12 +525,15 @@ pub mod tests_support {
     use crate::model::{Author, MediaItem, PostState, Rating};
     use chrono::Utc;
 
-    /// A planned post whose two files really exist on disk.
+    /// A planned post whose files really exist on disk: the published gallery
+    /// plus one archived original, as an edited post would plan.
     pub fn sample_mirror(dir: &tempfile::TempDir) -> MirrorPost {
         let png = dir.path().join("src-00.png");
         let mp4 = dir.path().join("src-01.mp4");
+        let original = dir.path().join("src-orig.png");
         std::fs::write(&png, b"png-bytes").unwrap();
         std::fs::write(&mp4, b"mp4-bytes").unwrap();
+        std::fs::write(&original, b"orig-bytes").unwrap();
         let post = sample_post();
         MirrorPost {
             dir: "pixiv/nightjar/123456".to_string(),
@@ -451,20 +541,41 @@ pub mod tests_support {
                 MirrorFile {
                     path: png,
                     relative: "pixiv/nightjar/123456/00.png".to_string(),
+                    hash: "hash0".to_string(),
+                    role: crate::db::archive::PUBLISHED,
                     is_video: false,
                     bytes: 9,
+                    missing: false,
                 },
                 MirrorFile {
                     path: mp4,
                     relative: "pixiv/nightjar/123456/01.mp4".to_string(),
+                    hash: "hash1".to_string(),
+                    role: crate::db::archive::PUBLISHED,
                     is_video: true,
                     bytes: 9,
+                    missing: false,
+                },
+                MirrorFile {
+                    path: original,
+                    relative: "pixiv/nightjar/123456/originals/orig.png".to_string(),
+                    hash: "orig".to_string(),
+                    role: crate::db::archive::ORIGINALS,
+                    is_video: false,
+                    bytes: 10,
+                    missing: false,
                 },
             ],
             meta: serde_json::json!({
                 "id": post.id,
                 "source_id": post.source_id,
+                "schema": 2,
                 "files": ["pixiv/nightjar/123456/00.png", "pixiv/nightjar/123456/01.mp4"],
+                "archive": [
+                    {"role": "published", "path": "pixiv/nightjar/123456/00.png", "hash": "hash0", "bytes": 9},
+                    {"role": "published", "path": "pixiv/nightjar/123456/01.mp4", "hash": "hash1", "bytes": 9},
+                    {"role": "originals", "path": "pixiv/nightjar/123456/originals/orig.png", "hash": "orig", "bytes": 10},
+                ],
             })
             .to_string(),
             post,
@@ -527,10 +638,17 @@ pub mod tests_support {
         AppState::open(cfg, None).unwrap()
     }
 
-    #[test]
-    fn layout_is_stable_and_portable() {
+    #[tokio::test]
+    async fn layout_is_stable_and_portable() {
         let state = state();
-        let planned = plan(&state, &sample_post()).unwrap();
+        // plan() checks the blob store for each file; give the sample hashes
+        // real files so the plan records them as present
+        for media in &sample_post().media {
+            let path = state.blobs.path_for(&media.blob_hash, &media.ext);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+        }
+        let planned = plan(&state, &sample_post()).await.unwrap();
         assert_eq!(planned.dir, "pixiv/nightjar/123456");
         assert_eq!(planned.files[0].relative, "pixiv/nightjar/123456/00.png");
         assert_eq!(planned.files[1].relative, "pixiv/nightjar/123456/01.mp4");
@@ -539,28 +657,33 @@ pub mod tests_support {
         assert_eq!(planned.total_bytes(), 2048);
 
         let meta: serde_json::Value = serde_json::from_str(&planned.meta).unwrap();
-        assert_eq!(meta["schema"], 1);
+        assert_eq!(meta["schema"], 2);
         assert_eq!(meta["source"], "pixiv");
         assert_eq!(meta["artist"]["name"], "Nightjar");
         assert_eq!(meta["tags"][1], "landscape");
         assert_eq!(meta["files"][0], "pixiv/nightjar/123456/00.png");
+        // a post with no edits archives only its published gallery
+        assert_eq!(meta["archive"].as_array().unwrap().len(), 2);
+        assert_eq!(meta["archive"][0]["role"], "published");
+        assert_eq!(planned.files[0].hash, "hash0");
+        assert!(!planned.files[0].missing);
     }
 
-    #[test]
-    fn unknown_artist_and_odd_names_are_slugged() {
+    #[tokio::test]
+    async fn unknown_artist_and_odd_names_are_slugged() {
         let state = state();
         let mut post = sample_post();
         post.author = None;
         post.source_id = "a b/c".into();
-        let planned = plan(&state, &post).unwrap();
+        let planned = plan(&state, &post).await.unwrap();
         assert_eq!(planned.dir, "pixiv/unknown/a-b-c");
     }
 
-    #[test]
-    fn posts_without_media_are_rejected() {
+    #[tokio::test]
+    async fn posts_without_media_are_rejected() {
         let state = state();
         let mut post = sample_post();
         post.media.clear();
-        assert!(plan(&state, &post).is_err());
+        assert!(plan(&state, &post).await.is_err());
     }
 }

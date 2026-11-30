@@ -2393,7 +2393,7 @@ async fn gallery_reorder_keeps_duplicate_identity_and_drives_publishing_and_expo
         .db
         .with(|conn| gallery::outgoing_post(conn, id))
         .unwrap();
-    let planned = nujijushi::storage::plan(&h.state, &outgoing).unwrap();
+    let planned = nujijushi::storage::plan(&h.state, &outgoing).await.unwrap();
     for root in [&share, &mirror] {
         assert!(!root.join(&planned.dir).join("00.png").exists());
         for (position, bytes) in [&c, &b, &a].into_iter().enumerate() {
@@ -4574,7 +4574,7 @@ async fn gapped_merge_visibility_and_outgoing_copies_use_the_same_gallery() {
             .collect::<Vec<_>>(),
         [0, 1, 3]
     );
-    let mirror = nujijushi::storage::plan(&h.state, &trimmed).unwrap();
+    let mirror = nujijushi::storage::plan(&h.state, &trimmed).await.unwrap();
     assert!(
         !mirror
             .files

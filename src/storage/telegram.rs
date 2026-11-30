@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::{MirrorPost, Progress, Sink};
+use super::{MirrorFile, MirrorPost, Progress, Sink};
 use crate::error::{Error, Result};
 use crate::media::plan_messages;
 use crate::render::truncate::{CAPTION_LIMIT, fit_caption};
@@ -55,9 +55,9 @@ struct Checkpoint {
     ids: Vec<String>,
 }
 
-fn plan_key(item: &MirrorPost) -> String {
+fn plan_key(files: &[&MirrorFile]) -> String {
     let mut hasher = blake3::Hasher::new();
-    for file in &item.files {
+    for file in files {
         hasher.update(file.relative.as_bytes());
         hasher.update(b"\0");
         hasher.update(&file.bytes.to_le_bytes());
@@ -87,9 +87,16 @@ impl Sink for TelegramSink {
         resume_from: Option<&str>,
         progress: Progress<'_>,
     ) -> Result<String> {
-        let flags: Vec<bool> = item.files.iter().map(|file| file.is_video).collect();
+        // the backup channel mirrors the published gallery only: originals and
+        // edits stay file-shaped and are not restorable from messages anyway
+        let files: Vec<&MirrorFile> = item
+            .files
+            .iter()
+            .filter(|file| file.role == crate::db::archive::PUBLISHED)
+            .collect();
+        let flags: Vec<bool> = files.iter().map(|file| file.is_video).collect();
         let groups = plan_messages(&flags);
-        let plan = plan_key(item);
+        let plan = plan_key(&files);
         let mut checkpoint = resume_from
             .and_then(|raw| serde_json::from_str::<Checkpoint>(raw).ok())
             .filter(|checkpoint| {
@@ -111,7 +118,7 @@ impl Sink for TelegramSink {
             let media: Vec<OutgoingMedia> = group
                 .indices
                 .iter()
-                .filter_map(|position| item.files.get(*position))
+                .filter_map(|position| files.get(*position))
                 .map(|file| OutgoingMedia {
                     path: file.path.clone(),
                     kind: if file.is_video {
@@ -169,6 +176,20 @@ impl Sink for TelegramSink {
         }
         Ok(format!("{} ({})", chat.label(), self.chat_id))
     }
+
+    /// Telegram messages cannot be re-assembled into files, so the mirror
+    /// ledger does not record them and they never block local reclamation.
+    fn restorable(&self) -> bool {
+        false
+    }
+
+    fn mirror_bytes(&self, item: &MirrorPost) -> i64 {
+        item.files
+            .iter()
+            .filter(|file| file.role == crate::db::archive::PUBLISHED)
+            .map(|file| file.bytes)
+            .sum()
+    }
 }
 
 #[cfg(test)]
@@ -189,9 +210,17 @@ mod tests {
         assert!(!external.is_empty(), "message ids are recorded");
 
         let sends = mock.sends();
-        // Telegram cannot mix photos and videos in one album: 1 photo + 1 video
+        // Telegram cannot mix photos and videos in one album: 1 photo + 1 video.
+        // The archived original from the fixture is not a message.
         assert_eq!(sends.len(), 2, "one message per media kind");
         assert!(sends.iter().all(|send| send.chat == "-100123"));
+        assert!(
+            sends
+                .iter()
+                .flat_map(|send| &send.media)
+                .all(|media| !media.path.ends_with("orig.png")),
+            "only the published gallery is mirrored"
+        );
         let caption = sends[0].media[0].caption.clone().unwrap();
         assert!(caption.contains("Nightjar"), "caption: {caption}");
         assert!(caption.contains("pixiv / 123456"));

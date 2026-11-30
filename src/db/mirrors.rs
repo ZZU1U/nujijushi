@@ -1,7 +1,7 @@
 //! Per-post mirror bookkeeping (which sinks hold which post).
 
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::error::Result;
 
@@ -184,6 +184,139 @@ pub fn summary(conn: &Connection) -> Result<Vec<(String, String, i64)>> {
     Ok(out)
 }
 
+/// One file of a post's mirror ledger, as a restorable sink recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorFileRow {
+    pub role: String,
+    pub blob_hash: String,
+    pub object_key: String,
+    pub bytes: i64,
+    /// Set once the local copy has been removed; the sink is the only copy.
+    pub archived_at: Option<String>,
+}
+
+/// Record what one restorable sink holds after a successful upload.
+///
+/// Rows for files no longer in the plan are dropped (their keys may have
+/// been overwritten), rows whose role, hash and key still match are kept with
+/// their `archived_at` intact, and files the upload actually wrote get new
+/// rows. A planned file that was skipped because the local copy is gone gets
+/// no row unless an earlier upload already placed the same content at the same
+/// key - the ledger never claims a copy the sink does not hold.
+pub fn record_files(
+    conn: &Connection,
+    post_id: i64,
+    sink: &str,
+    plan: &[super::archive::PlannedFile<'_>],
+) -> Result<()> {
+    // `new_unchecked` is the established pattern for `&Connection` helpers
+    // (see `BlobStore::gc_matching`); the caller owns the db lock.
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let payload = serde_json::to_string(
+        &plan
+            .iter()
+            .map(|file| {
+                serde_json::json!({
+                    "role": file.role, "hash": file.blob_hash, "key": file.object_key
+                })
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    tx.execute(
+        "DELETE FROM mirror_files WHERE post_id = ?1 AND sink = ?2
+         AND NOT EXISTS (
+             SELECT 1 FROM json_each(?3) j
+              WHERE j.value ->> '$.role' = mirror_files.role
+                AND j.value ->> '$.hash' = mirror_files.blob_hash
+                AND j.value ->> '$.key' = mirror_files.object_key)",
+        params![post_id, sink, payload],
+    )?;
+    let mut insert = tx.prepare(
+        "INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (post_id, sink, role, blob_hash, object_key) DO NOTHING",
+    )?;
+    for file in plan.iter().filter(|file| file.uploaded) {
+        insert.execute(params![
+            post_id,
+            sink,
+            file.role,
+            file.blob_hash,
+            file.object_key,
+            file.bytes
+        ])?;
+    }
+    drop(insert);
+    tx.commit()?;
+    Ok(())
+}
+
+/// The files one sink holds for a post, as the ledger recorded them.
+pub fn files(conn: &Connection, post_id: i64, sink: &str) -> Result<Vec<MirrorFileRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT role, blob_hash, object_key, bytes, archived_at
+         FROM mirror_files WHERE post_id = ?1 AND sink = ?2
+         ORDER BY role, object_key",
+    )?;
+    let rows = stmt.query_map(params![post_id, sink], |row| {
+        Ok(MirrorFileRow {
+            role: row.get(0)?,
+            blob_hash: row.get(1)?,
+            object_key: row.get(2)?,
+            bytes: row.get(3)?,
+            archived_at: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The files one sink holds for a post, any role.
+pub fn files_by_post(conn: &Connection, post_id: i64) -> Result<Vec<MirrorFileRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT role, blob_hash, object_key, bytes, archived_at
+         FROM mirror_files WHERE post_id = ?1
+         ORDER BY sink, role, object_key",
+    )?;
+    let rows = stmt.query_map(params![post_id], |row| {
+        Ok(MirrorFileRow {
+            role: row.get(0)?,
+            blob_hash: row.get(1)?,
+            object_key: row.get(2)?,
+            bytes: row.get(3)?,
+            archived_at: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Set a completed mirror back to pending so it re-uploads, e.g. after a
+/// gallery edit changed what the sink should hold. Returns how many rows
+/// were reset.
+pub fn requeue_post(conn: &Connection, post_id: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE mirrors SET state = 'pending', error = NULL, updated_at = ?2
+          WHERE post_id = ?1 AND state = 'done'",
+        params![post_id, fmt_ts(Utc::now())],
+    )?)
+}
+
+/// Reset completed mirrors so they re-upload and rebuild their file ledger
+/// (`storage sync --refresh`). Returns how many rows were reset.
+pub fn requeue_done(conn: &Connection, sink: Option<&str>, limit: i64) -> Result<usize> {
+    let sql = format!(
+        "UPDATE mirrors SET state = 'pending', error = NULL, updated_at = ?2
+          WHERE state = 'done' AND (?1 IS NULL OR sink = ?1)
+            AND post_id IN (SELECT id FROM posts ORDER BY imported_at DESC LIMIT {})
+          RETURNING post_id",
+        limit.max(1)
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![sink, fmt_ts(Utc::now())], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +452,146 @@ mod tests {
         let rows = db.with(|conn| summary(conn)).unwrap();
         assert!(rows.contains(&("local".to_string(), "pending".to_string(), 1)));
         assert!(rows.contains(&("webdav".to_string(), "done".to_string(), 1)));
+    }
+
+    fn planned<'a>(
+        role: &'a str,
+        hash: &'a str,
+        key: &'a str,
+        uploaded: bool,
+    ) -> super::super::archive::PlannedFile<'a> {
+        super::super::archive::PlannedFile {
+            role,
+            blob_hash: hash,
+            object_key: key,
+            bytes: 7,
+            uploaded,
+        }
+    }
+
+    #[test]
+    fn the_ledger_records_uploads_and_keeps_matching_rows() {
+        let db = db();
+        let post_id = post(&db);
+        // the ledger's blob_hash references the blob catalogue
+        for hash in ["aaa", "bbb", "ccc"] {
+            db.with(|conn| {
+                conn.execute(
+                    "INSERT INTO blobs (hash, ext, bytes, created_at) VALUES (?1, 'png', 7, ?2)",
+                    params![hash, fmt_ts(Utc::now())],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let first = [
+            planned("published", "aaa", "pixiv/x/1/00.png", true),
+            planned("originals", "bbb", "pixiv/x/1/originals/bbb.png", true),
+        ];
+        db.with(|conn| record_files(conn, post_id, "s3", &first))
+            .unwrap();
+        let rows = db.with(|conn| files(conn, post_id, "s3")).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.archived_at.is_none()));
+
+        // a re-upload of the same plan keeps both rows (and would keep
+        // archived_at); a new upload adds its row
+        let second = [
+            planned("published", "aaa", "pixiv/x/1/00.png", true),
+            planned("originals", "bbb", "pixiv/x/1/originals/bbb.png", true),
+            planned("edits", "ccc", "pixiv/x/1/edits/ccc.png", true),
+        ];
+        db.with(|conn| record_files(conn, post_id, "s3", &second))
+            .unwrap();
+        assert_eq!(db.with(|conn| files(conn, post_id, "s3")).unwrap().len(), 3);
+
+        // a plan that drops a file drops its row: the key may hold new content
+        let third = [planned("published", "ccc", "pixiv/x/1/00.png", true)];
+        db.with(|conn| record_files(conn, post_id, "s3", &third))
+            .unwrap();
+        let rows = db.with(|conn| files(conn, post_id, "s3")).unwrap();
+        assert_eq!(rows.len(), 1, "got {rows:?}");
+        assert_eq!(rows[0].blob_hash, "ccc");
+    }
+
+    #[test]
+    fn skipped_files_get_rows_only_from_earlier_uploads() {
+        let db = db();
+        let post_id = post(&db);
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO blobs (hash, ext, bytes, created_at) VALUES ('aaa', 'png', 7, ?1)",
+                params![fmt_ts(Utc::now())],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        // a pruned local copy is not uploaded now, and was never uploaded
+        let never = [planned(
+            "originals",
+            "aaa",
+            "pixiv/x/1/originals/aaa.png",
+            false,
+        )];
+        db.with(|conn| record_files(conn, post_id, "webdav", &never))
+            .unwrap();
+        assert!(
+            db.with(|conn| files(conn, post_id, "webdav"))
+                .unwrap()
+                .is_empty(),
+            "the ledger must not claim a copy the sink does not hold"
+        );
+
+        // but when an earlier upload recorded it, the row survives a re-upload
+        // that skips the (now pruned) file
+        let uploaded = [planned(
+            "originals",
+            "aaa",
+            "pixiv/x/1/originals/aaa.png",
+            true,
+        )];
+        db.with(|conn| record_files(conn, post_id, "webdav", &uploaded))
+            .unwrap();
+        let skipped = [planned(
+            "originals",
+            "aaa",
+            "pixiv/x/1/originals/aaa.png",
+            false,
+        )];
+        db.with(|conn| record_files(conn, post_id, "webdav", &skipped))
+            .unwrap();
+        assert_eq!(
+            db.with(|conn| files(conn, post_id, "webdav"))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn requeue_resets_done_mirrors() {
+        let db = db();
+        let post_id = post(&db);
+        db.with(|conn| enqueue(conn, post_id, "s3")).unwrap();
+        db.with(|conn| mark_done(conn, post_id, "s3", Some("key"), 1))
+            .unwrap();
+        // a gallery edit re-queues the completed mirror
+        assert_eq!(db.with(|conn| requeue_post(conn, post_id)).unwrap(), 1);
+        let rows = db.with(|conn| pending(conn, Some("s3"), 10)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "pending");
+
+        // and so does a full refresh, but only within the limit
+        db.with(|conn| mark_done(conn, post_id, "s3", Some("key"), 1))
+            .unwrap();
+        assert_eq!(db.with(|conn| requeue_done(conn, None, 500)).unwrap(), 1);
+        assert_eq!(db.with(|conn| requeue_done(conn, None, 500)).unwrap(), 0);
+        db.with(|conn| mark_done(conn, post_id, "s3", Some("key"), 1))
+            .unwrap();
+        assert_eq!(
+            db.with(|conn| requeue_done(conn, Some("webdav"), 500))
+                .unwrap(),
+            0
+        );
     }
 }

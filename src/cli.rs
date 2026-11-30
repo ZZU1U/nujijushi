@@ -405,6 +405,9 @@ pub enum StorageCmd {
         /// Only for this sink name (local, webdav, s3, telegram)
         #[arg(long)]
         sink: Option<String>,
+        /// Also re-upload completed mirrors to rebuild their file ledger
+        #[arg(long)]
+        refresh: bool,
         /// Only this post
         #[arg(long)]
         post: Option<i64>,
@@ -3205,6 +3208,7 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
         }
         StorageCmd::Sync {
             sink,
+            refresh,
             post,
             limit,
             dry_run,
@@ -3212,6 +3216,16 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
             if sinks.is_empty() {
                 println!("no storage sink enabled");
                 return Ok(());
+            }
+            if refresh && !dry_run {
+                let name = sink.clone();
+                let reset = state
+                    .db
+                    .call(move |conn| {
+                        crate::db::mirrors::requeue_done(conn, name.as_deref(), limit)
+                    })
+                    .await?;
+                println!("re-queued {reset} completed mirror(s) to rebuild their file ledger");
             }
             if let Some(name) = &sink
                 && !sinks.iter().any(|s| s.name() == name)
@@ -3509,6 +3523,39 @@ mod parse_tests {
         match args.cmd {
             Command::Import { targets, .. } => {
                 assert_eq!(targets, vec!["https://t.me/night_art/42"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn storage_sync_parses_the_refresh_flag() {
+        match parse(&[
+            "storage",
+            "sync",
+            "--refresh",
+            "--sink",
+            "s3",
+            "--limit",
+            "10",
+        ])
+        .cmd
+        {
+            Command::Storage {
+                cmd:
+                    StorageCmd::Sync {
+                        sink,
+                        refresh,
+                        post,
+                        limit,
+                        dry_run,
+                    },
+            } => {
+                assert_eq!(sink.as_deref(), Some("s3"));
+                assert!(refresh);
+                assert_eq!(post, None);
+                assert_eq!(limit, 10);
+                assert!(!dry_run);
             }
             other => panic!("unexpected command: {other:?}"),
         }

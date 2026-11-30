@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0023_daily_watches.sql"),
     include_str!("../../migrations/0024_pixiv_watch_state.sql"),
     include_str!("../../migrations/0025_post_caption_url.sql"),
+    include_str!("../../migrations/0026_mirror_files.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -107,6 +108,7 @@ mod tests {
             "media_merge_members",
             "media_merge_sources",
             "media_merges",
+            "mirror_files",
             "tag_character_names",
             "post_tag_removals",
             "post_tag_suggestion_batches",

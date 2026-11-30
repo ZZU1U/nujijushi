@@ -493,21 +493,38 @@ secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
     );
     let meta: serde_json::Value =
         serde_json::from_str(std::str::from_utf8(&meta).unwrap()).unwrap();
-    assert_eq!(meta["schema"], 1);
+    assert_eq!(meta["schema"], 2);
     assert_eq!(meta["source_id"], "set-1");
+    // the manifest lists every archived file with its role
+    assert_eq!(meta["archive"].as_array().unwrap().len(), 2);
+    assert_eq!(meta["archive"][0]["role"], "published");
 
-    // the mirror row is done and points at the bucket
-    let mirror = harness
+    // the mirror row is done and the ledger recorded both published files
+    let (mirror, ledger) = harness
         .state
         .db
-        .call(move |conn| nujijushi::db::mirrors::get(conn, outcome.post_ids[0], "s3"))
+        .call(move |conn| {
+            let mirror = nujijushi::db::mirrors::get(conn, outcome.post_ids[0], "s3")?.unwrap();
+            let ledger = nujijushi::db::mirrors::files(conn, outcome.post_ids[0], "s3")?;
+            Ok((mirror, ledger))
+        })
         .await
-        .unwrap()
         .unwrap();
     assert_eq!(mirror.state, "done");
     assert_eq!(
         mirror.external_id.as_deref(),
         Some("s3://art/nujijushi/pixiv/nightjar/set-1")
+    );
+    assert_eq!(ledger.len(), 2, "one row per media file");
+    assert!(
+        ledger
+            .iter()
+            .all(|row| row.role == "published" && row.archived_at.is_none())
+    );
+    assert!(
+        ledger
+            .iter()
+            .any(|row| row.object_key == "pixiv/nightjar/set-1/00.png")
     );
 
     // a second drain has nothing left to do

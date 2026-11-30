@@ -47,6 +47,36 @@ chat_id = "-1001234567890"
 <payload>/nujijushi/pixiv/nightjar/123456/00.png
                                            01.mp4
                                            post.json   # id, source, url, tags, rating, artist
+                                           originals/<hash>.png   # imported files that are not published
+                                           edits/<hash>.png       # merge/compression outputs not published
+```
+
+The file sinks (local, WebDAV, S3) archive the whole post, not just the published
+gallery: undo sources and hidden images go to `originals/<hash>.<ext>`, merge and
+compression derivatives that are not published go to `edits/<hash>.<ext>`. Poster
+images and thumbnails are derived locally and never leave the machine. The
+Telegram sink mirrors the published gallery only, since messages cannot be
+re-assembled into files.
+
+`post.json` uses schema 2 and lists every archived file with its role and hash
+under `archive`, so an export is self-describing:
+
+```json
+"archive": [
+  {"role": "published", "path": "pixiv/nightjar/123456/00.png", "hash": "…", "bytes": 12345},
+  {"role": "originals", "path": "pixiv/nightjar/123456/originals/….png", "hash": "…", "bytes": 999}
+]
+```
+
+Every restorable sink also records what it holds in the `mirror_files` ledger
+(one row per file, per sink). Gallery edits re-queue a completed mirror
+automatically, so the remote copy and the ledger stay current; a re-upload
+overwrites the same keys and keeps ledger rows whose role, hash and key still
+match. If you disable a sink, change `[storage] root`, or upgraded from a
+version without the ledger, rebuild it with:
+
+```
+nujijushi storage sync --refresh [--sink NAME] [--limit N]
 ```
 
 * `[storage] on_import = true` queues a mirror as soon as a post is imported; the
@@ -56,14 +86,16 @@ chat_id = "-1001234567890"
   `PROPFIND`/`MKCOL`, S3 write probe, Telegram `getChat`).
 * `nujijushi storage sync [--sink NAME] [--post ID] [--limit N] [--dry-run]` backfills
   posts that still need a mirror. The default limit is 500 posts per invocation.
+  `--refresh` also re-uploads completed mirrors within the limit.
 * The dashboard shows mirror counts per sink and has an **upload pending** button.
 
 Mirrors run independently of the publishing queue. New mirror uploads use the
 current outgoing gallery. Completed mirrors keep the media from the original upload.
 
 The layout is a storage contract: `<root>/<source>/<artist>/<source_id>/NN.ext` plus
-`post.json`. Changing it silently orphans existing uploads, so it only changes with a
-migration path.
+`post.json` for the published gallery, and the `originals/` and `edits/` role folders
+for the rest of the archive. Changing it silently orphans existing uploads, so it only
+changes with a migration path.
 
 ## S3-compatible providers
 

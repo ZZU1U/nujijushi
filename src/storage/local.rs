@@ -47,6 +47,11 @@ impl Sink for LocalSink {
 
     async fn put(&self, item: &MirrorPost) -> Result<String> {
         for file in &item.files {
+            if file.missing {
+                // the local copy was reclaimed; the sink folder still has it
+                tracing::debug!(key = %file.relative, "local blob missing, sink copy kept");
+                continue;
+            }
             let dest = self.target(&file.relative);
             if let Some(parent) = dest.parent() {
                 tokio::fs::create_dir_all(parent).await?;
@@ -65,6 +70,12 @@ impl Sink for LocalSink {
         }
         tokio::fs::write(&meta_path, &item.meta).await?;
         Ok(self.external(&item.dir))
+    }
+
+    /// The sink folder keeps a full copy, so a pruned local blob can be
+    /// restored from it.
+    fn restorable(&self) -> bool {
+        true
     }
 
     async fn check(&self) -> Result<String> {
