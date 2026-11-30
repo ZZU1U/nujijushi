@@ -109,8 +109,10 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
    direct video and archives it under the RedNote note ID.
    Pawchive post URLs use the native client in `crates/nujijushi-sources` by default.
    It pages the public API, fetches fresh temporary links for preview-only media,
-   and stages only image/video files. Because a Pawchive post id is scoped by the
-   upstream service, posts use `{service}_{post_id}` and authors
+   and stages only image/video files. Posts whose full file has not been imported
+   yet (`has_full: false`) use Pawchive's preview thumbnail and are marked
+   `thumbnail only (full media missing)`. Because a Pawchive post id is scoped by
+   the upstream service, posts use `{service}_{post_id}` and authors
    `{service}_{creator_id}`; the canonical URL keeps the raw id. Creator-page
    imports still go through gallery-dl, while creator watches use native discovery
    unless `pawchive_backend = "gallery-dl"` selects the extractor fallback.

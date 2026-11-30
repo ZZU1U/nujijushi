@@ -97,7 +97,7 @@ impl Post {
                 .into_iter()
                 .filter_map(media_from_wire)
                 .collect(),
-            has_full: wire.has_full,
+            has_full: wire.has_full.unwrap_or(true),
             raw: value,
         })
     }
@@ -452,7 +452,7 @@ struct WirePost {
     #[serde(default)]
     attachments: Option<Vec<WireMedia>>,
     #[serde(default)]
-    has_full: bool,
+    has_full: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -642,5 +642,6 @@ mod tests {
         .unwrap();
         assert!(post.file.is_none());
         assert_eq!(post.media().count(), 0);
+        assert!(post.has_full, "missing has_full must default to full");
     }
 }

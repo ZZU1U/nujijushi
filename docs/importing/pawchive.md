@@ -23,7 +23,7 @@ https://pawchive.pw/patreon/user/2339026
 
 Public posts and their files need no account. The native client uses `[proxy]` and the shared HTTP client. It stores only images and videos; attachments such as PSD, ZIP, PDF and audio files are skipped. Metadata comes from the API: creator name and public id, title and description, tags, publication time, and the canonical post URL.
 
-Some paid media is served through temporary links (`preview_only` files). The native import fetches fresh links from post detail and downloads them immediately. If a link has expired and no other image or video remains, the import reports that the post has no downloadable media.
+Some paid media is served through temporary links (`preview_only` files). The native import fetches fresh links from post detail and downloads them immediately. If the site has not imported a full file yet (the API reports `has_full: false`), image media falls back to Pawchive's preview thumbnail and the post note says **thumbnail only (full media missing)**. Re-import the post later to replace the preview if the full file appears; a watch may have already archived the preview version. If no image, video, or thumbnail remains, the import reports that the post has no downloadable media.
 
 ## Watch
 

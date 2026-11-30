@@ -90,7 +90,8 @@ async fn respond(State(fixture): State<Arc<Mutex<Fixture>>>, uri: Uri) -> Respon
             .find(|post| post["id"].as_str() == Some(*id))
             .map(|post| Json(post.clone()).into_response())
             .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response()),
-        ["data", ..] | ["f", ..] => {
+        ["data", "missing", ..] => StatusCode::NOT_FOUND.into_response(),
+        ["data", ..] | ["f", ..] | ["thumbnail", "data", ..] => {
             if fixture.fail_media {
                 StatusCode::BAD_GATEWAY.into_response()
             } else {
@@ -295,6 +296,66 @@ async fn native_pawchive_watch_imports_initial_batch_then_only_new_posts() {
     assert_eq!(
         stored_post(&state, "patreon_176800000").rating,
         Rating::Questionable
+    );
+}
+
+#[tokio::test]
+async fn native_pawchive_uses_the_thumbnail_when_the_full_file_is_missing() {
+    let mut fixture = Fixture::from_api();
+    fixture.profile = json!({
+        "id": "94870823",
+        "service": "fanbox",
+        "name": "クカラチョ",
+        "public_id": "kukaracho"
+    });
+    fixture.posts = vec![json!({
+        "id": "10580414",
+        "service": "fanbox",
+        "user": "94870823",
+        "title": "スイレン (free)",
+        "content": "",
+        "published": "2025-09-16T09:23:22",
+        "added": "2026-06-11T00:00:00",
+        "tags": "{free}",
+        "has_full": false,
+        "file": {
+            "name": "page.jpeg",
+            "path": "/missing/file.jpg",
+            "server": "https://n3.pawchive.pw"
+        },
+        "attachments": []
+    })];
+    let server = TestServer::start(fixture).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    let outcome = crate::jobs::import_target(
+        &state,
+        "https://pawchive.pw/fanbox/user/94870823/post/10580414",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.created, 1);
+    let post = stored_post(&state, "fanbox_10580414");
+    assert_eq!(
+        post.notes.as_deref(),
+        Some("thumbnail only (full media missing)")
+    );
+    assert_eq!(post.media.len(), 1);
+    assert_eq!(post.media[0].ext, "jpeg");
+    assert_eq!(post.title.as_deref(), Some("スイレン (free)"));
+    let requests = server.fixture.lock().unwrap().requests.clone();
+    assert!(
+        requests
+            .iter()
+            .any(|uri| uri.path() == "/thumbnail/data/missing/file.jpg"),
+        "{requests:?}"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|uri| uri.path() == "/data/missing/file.jpg"),
+        "{requests:?}"
     );
 }
 

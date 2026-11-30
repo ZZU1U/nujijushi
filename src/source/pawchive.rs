@@ -76,7 +76,10 @@ pub(crate) async fn discover_watch(
                 if since_cutoff.is_some_and(|cutoff| published_at < cutoff) {
                     continue;
                 }
-                if !post.media().any(|media| resolve_media(media, now).is_some()) {
+                if !post
+                    .media()
+                    .any(|media| resolve_media(media, now, !post.has_full).is_some())
+                {
                     continue;
                 }
                 let source_id = pawchive::post_source_id(&post.service, &post.id);
@@ -127,9 +130,10 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
         Err(error) => return Err(map_error(error)),
     };
     let now = Utc::now();
+    let prefer_thumbnail = !post.has_full;
     let media: Vec<_> = post
         .media()
-        .filter_map(|media| resolve_media(media, now))
+        .filter_map(|media| resolve_media(media, now, prefer_thumbnail))
         .collect();
     if media.is_empty() {
         return Err(Error::other(
@@ -139,7 +143,9 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
     let url = pawchive::post_url(&post.service, &post.user, &post.id);
     let staging = staging::StagingDir::new(cfg, STAGING_PREFIX)?;
     let mut files = Vec::with_capacity(media.len());
+    let mut thumbnail_only = false;
     for (index, item) in media.iter().enumerate() {
+        thumbnail_only |= item.degraded;
         let path = staging
             .path()
             .join(format!("{:04}.{}", index + 1, item.extension));
@@ -173,12 +179,16 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
                     "num": index + 1,
                     "file": item.name,
                     "preview_only": item.preview_only,
+                    "degraded": item.degraded,
                 })
                 .to_string(),
             ),
         });
     }
-    let post = normalize_post(post, profile, url, files);
+    let mut post = normalize_post(post, profile, url, files);
+    if thumbnail_only {
+        post.notes = Some("thumbnail only (full media missing)".into());
+    }
     staging.finish();
     Ok(post)
 }
@@ -251,37 +261,44 @@ struct Resolved {
     extension: String,
     is_video: bool,
     preview_only: bool,
+    degraded: bool,
     name: Option<String>,
 }
 
-fn resolve_media(media: &Media, now: DateTime<Utc>) -> Option<Resolved> {
+fn resolve_media(media: &Media, now: DateTime<Utc>, prefer_thumbnail: bool) -> Option<Resolved> {
     let extension = media.extension()?;
     let is_video = crate::blob::is_video_ext(&extension);
     if !is_video && !crate::blob::is_image_ext(&extension) {
         return None;
     }
-    let url = if media.preview_only {
+    let thumbnail = media.path.as_deref().and_then(thumbnail_url);
+    let (url, degraded) = if media.preview_only {
         let temp = media.temp_url.as_ref()?;
         if media.temp_expires.is_some_and(|expires| expires <= now) {
             return None;
         }
-        validate_media_url(temp)?
+        (validate_media_url(temp)?, false)
+    } else if prefer_thumbnail
+        && !is_video
+        && let Some(thumbnail) = thumbnail.clone()
+    {
+        (thumbnail, true)
     } else if let Some(server) = &media.server
         && let Some(path) = media.path.as_deref()
     {
-        validate_media_url(&join_data(server, path)?)?
+        (validate_media_url(&join_data(server, path)?)?, false)
     } else if let Some(path) = media.path.as_deref() {
         let fallback = Url::parse(&format!(
             "https://file.pawchive.pw/data{}",
             path_with_slash(path)
         ))
         .ok()?;
-        validate_media_url(&fallback)?
+        (validate_media_url(&fallback)?, false)
     } else if let Some(temp) = &media.temp_url {
         if media.temp_expires.is_some_and(|expires| expires <= now) {
             return None;
         }
-        validate_media_url(temp)?
+        (validate_media_url(temp)?, false)
     } else {
         return None;
     };
@@ -290,8 +307,21 @@ fn resolve_media(media: &Media, now: DateTime<Utc>) -> Option<Resolved> {
         extension,
         is_video,
         preview_only: media.preview_only,
+        degraded,
         name: media.name.clone(),
     })
+}
+
+/// The public preview image for a media path. Pawchive returns the full file
+/// placeholder even when it has not imported one yet; the thumbnail is the only
+/// usable image for those posts.
+fn thumbnail_url(path: &str) -> Option<Url> {
+    let url = Url::parse(&format!(
+        "https://img.pawchive.pw/thumbnail/data{}",
+        path_with_slash(path)
+    ))
+    .ok()?;
+    validate_media_url(&url)
 }
 
 fn join_data(server: &Url, path: &str) -> Option<Url> {
@@ -390,7 +420,7 @@ mod tests {
             Some(future()),
             true,
         );
-        let resolved = resolve_media(&temp, now).unwrap();
+        let resolved = resolve_media(&temp, now, false).unwrap();
         assert_eq!(resolved.extension, "png");
         assert!(!resolved.is_video);
         assert!(resolved.preview_only);
@@ -409,7 +439,7 @@ mod tests {
             Some(past()),
             true,
         );
-        assert!(resolve_media(&expired, now).is_none());
+        assert!(resolve_media(&expired, now, false).is_none());
 
         let public = media(
             Some("clip.mp4"),
@@ -419,7 +449,7 @@ mod tests {
             None,
             false,
         );
-        let resolved = resolve_media(&public, now).unwrap();
+        let resolved = resolve_media(&public, now, false).unwrap();
         assert_eq!(
             resolved.url.as_str(),
             "https://n3.pawchive.pw/data/aa/bb/clip.mp4"
@@ -435,7 +465,7 @@ mod tests {
             false,
         );
         assert_eq!(
-            resolve_media(&fallback, now).unwrap().url.as_str(),
+            resolve_media(&fallback, now, false).unwrap().url.as_str(),
             "https://file.pawchive.pw/data/aa/bb/image.jpg"
         );
 
@@ -447,7 +477,7 @@ mod tests {
             None,
             true,
         );
-        assert!(resolve_media(&no_url, now).is_none());
+        assert!(resolve_media(&no_url, now, false).is_none());
 
         for (name, path) in [
             ("archive.zip", "/aa/bb/archive.zip"),
@@ -461,7 +491,7 @@ mod tests {
                 None,
                 false,
             );
-            assert!(resolve_media(&unsupported, now).is_none());
+            assert!(resolve_media(&unsupported, now, false).is_none());
         }
 
         let foreign = media(
@@ -472,7 +502,42 @@ mod tests {
             Some(future()),
             true,
         );
-        assert!(resolve_media(&foreign, now).is_none());
+        assert!(resolve_media(&foreign, now, false).is_none());
+    }
+
+    #[test]
+    fn falls_back_to_the_site_thumbnail_when_the_full_file_is_missing() {
+        let now = at(0);
+        let missing = media(
+            Some("page.jpg"),
+            Some("/aa/bb/page.jpg"),
+            Some("https://n3.pawchive.pw"),
+            None,
+            None,
+            false,
+        );
+        let full = resolve_media(&missing, now, false).unwrap();
+        assert!(!full.degraded);
+        assert_eq!(
+            full.url.as_str(),
+            "https://n3.pawchive.pw/data/aa/bb/page.jpg"
+        );
+        let thumbnail = resolve_media(&missing, now, true).unwrap();
+        assert!(thumbnail.degraded);
+        assert_eq!(
+            thumbnail.url.as_str(),
+            "https://img.pawchive.pw/thumbnail/data/aa/bb/page.jpg"
+        );
+
+        let video = media(
+            Some("clip.mp4"),
+            Some("/aa/bb/clip.mp4"),
+            Some("https://n3.pawchive.pw"),
+            None,
+            None,
+            false,
+        );
+        assert!(!resolve_media(&video, now, true).unwrap().degraded);
     }
 
     #[test]
