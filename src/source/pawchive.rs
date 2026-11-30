@@ -698,17 +698,15 @@ mod tests {
         );
         assert!(resolve_media(&no_url, now, false).is_none());
 
-        for (name, path) in [("sound.mp3", "/aa/bb/sound.mp3")] {
-            let unsupported = media(
-                Some(name),
-                Some(path),
-                Some("https://n1.pawchive.pw"),
-                None,
-                None,
-                false,
-            );
-            assert!(resolve_media(&unsupported, now, false).is_none());
-        }
+        let unsupported = media(
+            Some("sound.mp3"),
+            Some("/aa/bb/sound.mp3"),
+            Some("https://n1.pawchive.pw"),
+            None,
+            None,
+            false,
+        );
+        assert!(resolve_media(&unsupported, now, false).is_none());
 
         let foreign = media(
             Some("page.png"),
