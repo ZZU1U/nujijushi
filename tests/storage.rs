@@ -546,3 +546,267 @@ fn object_blob(state: &AppState, ordinal: usize) -> String {
         })
         .unwrap()
 }
+
+/// Confirm a delivery long ago, as the retention rule needs it to be.
+async fn confirm_old_send(state: &AppState, post_id: i64, channel_id: i64, days_ago: i64) {
+    use nujijushi::db::fmt_ts;
+    state
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO channels (id, title, tg_id, created_at)
+                 VALUES (?1, 'test channel', '-100test', '2026-01-01')",
+                [channel_id],
+            )?;
+            let at = fmt_ts(chrono::Utc::now() - chrono::Duration::days(days_ago));
+            conn.execute(
+                "UPDATE posts SET imported_at = ?2 WHERE id = ?1",
+                rusqlite::params![post_id, at],
+            )?;
+            conn.execute(
+                "INSERT INTO queue (post_id, channel_id, state, sent_at, added_at)
+                 VALUES (?1, ?2, 'sent', ?3, ?3)",
+                rusqlite::params![post_id, channel_id, at],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// The blob paths of every media item of a post.
+async fn post_blobs(state: &AppState, post_id: i64) -> Vec<(String, String, std::path::PathBuf)> {
+    state
+        .db
+        .call(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT m.blob_hash, b.ext FROM media m
+                 JOIN blobs b ON b.hash = m.blob_hash
+                 WHERE m.post_id = ?1 ORDER BY m.ordinal",
+            )?;
+            let rows = stmt
+                .query_map([post_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(hash, ext)| {
+            let path = state.blobs.path_for(&hash, &ext);
+            (hash, ext, path)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn sent_posts_lose_their_local_copy_once_every_sink_holds_it() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, true));
+    let source = fixture(harness._dir.path());
+    let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+        .await
+        .unwrap();
+    let post_id = outcome.post_ids[0];
+    confirm_old_send(&harness.state, post_id, 1, 5).await;
+
+    let uploaded = storage::drain(&harness.state, 10).await.unwrap();
+    assert_eq!(uploaded, 1);
+    let blobs = post_blobs(&harness.state, post_id).await;
+    assert_eq!(blobs.len(), 2);
+    assert!(blobs.iter().all(|(_, _, path)| path.is_file()));
+
+    // preview describes exactly what would go
+    let preview = storage::prune::preview(&harness.state, 1, 50)
+        .await
+        .unwrap();
+    // the fixture's two identical images are one content-addressed blob
+    assert_eq!(preview.files, 1, "{}", preview.describe());
+    assert_eq!(preview.posts, 1);
+    assert!(preview.bytes > 0);
+    // the preview removed nothing
+    assert!(blobs.iter().all(|(_, _, path)| path.is_file()));
+
+    // the real pass reclaims the local copies and marks the ledger
+    let report = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(report.files, 1, "{}", report.describe());
+    for (_, _, path) in &blobs {
+        assert!(!path.is_file(), "the local copy {} is gone", path.display());
+    }
+    // the sink folder keeps the files
+    let remote = drive.join("nujijushi/pixiv/nightjar/set-1");
+    assert!(remote.join("00.png").is_file());
+    assert!(remote.join("01.png").is_file());
+    let rows = harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::mirrors::files(conn, post_id, "local"))
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|row| row.archived_at.is_some()));
+
+    // an idempotent second pass has nothing new to do
+    let again = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(again.files, 0, "{}", again.describe());
+
+    // restore brings the files back, hash-verified, and keeps them local
+    let (sink, report) = storage::prune::restore(&harness.state, post_id, None, None, 14)
+        .await
+        .unwrap();
+    assert_eq!(sink, "local", "the only restorable sink");
+    assert_eq!(report.restored, 2, "{}", report.describe());
+    for (_, _, path) in &blobs {
+        assert!(path.is_file(), "the local copy {} is back", path.display());
+    }
+    let rows = harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::mirrors::files(conn, post_id, "local"))
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|row| row.archived_at.is_none()));
+    let kept: Option<String> = harness
+        .state
+        .db
+        .call(move |conn| {
+            let value: Option<String> = conn.query_row(
+                "SELECT keep_local_until FROM posts WHERE id = ?1",
+                [post_id],
+                |row| row.get(0),
+            )?;
+            Ok(value)
+        })
+        .await
+        .unwrap();
+    assert!(kept.is_some(), "the restore set a keep window");
+
+    // the keep window holds the sweep back
+    let preview = storage::prune::preview(&harness.state, 1, 50)
+        .await
+        .unwrap();
+    assert_eq!(preview.files, 0, "{}", preview.describe());
+}
+
+/// A fixture importing the same images under a different post id, so the two
+/// posts share blob hashes.
+fn second_fixture(dir: &std::path::Path) -> String {
+    let set = dir.join("set-2");
+    std::fs::create_dir_all(&set).unwrap();
+    for name in ["a.png", "b.png"] {
+        let img = image::RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9]));
+        img.save(set.join(name)).unwrap();
+    }
+    std::fs::write(
+        set.join("post.json"),
+        serde_json::json!({
+            "id": "set-2",
+            "artist": "Nightjar",
+            "caption": "two panels",
+            "tags": ["original"],
+            "source": "pixiv",
+            "source_url": "https://www.pixiv.net/artworks/2"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    set.to_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_blob_shared_with_an_unsent_post_stays_local() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, true));
+    let source_a = fixture(harness._dir.path());
+    let source_b = second_fixture(harness._dir.path());
+
+    // both posts import; both are mirrored to the sink
+    let mut ids = Vec::new();
+    for source in [source_a, source_b] {
+        let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+            .await
+            .unwrap();
+        ids.push(outcome.post_ids[0]);
+    }
+    confirm_old_send(&harness.state, ids[0], 1, 5).await;
+    assert_eq!(storage::drain(&harness.state, 10).await.unwrap(), 2);
+
+    // the two posts share the same content-addressed blobs
+    let blobs_a = post_blobs(&harness.state, ids[0]).await;
+    let blobs_b = post_blobs(&harness.state, ids[1]).await;
+    assert_eq!(
+        blobs_a[0].0, blobs_b[0].0,
+        "the fixtures stage identical bytes"
+    );
+
+    // only the sent post is a candidate, so the shared files must stay
+    let report = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(report.kept_shared, 2, "{}", report.describe());
+    assert_eq!(report.files, 0);
+    assert!(blobs_a.iter().all(|(_, _, path)| path.is_file()));
+
+    // once the second post is sent too, the copies can go
+    confirm_old_send(&harness.state, ids[1], 1, 5).await;
+    let report = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(report.files, 1, "{}", report.describe());
+    assert!(
+        blobs_a.iter().all(|(_, _, path)| !path.is_file()),
+        "the only copies are in the sink folder now"
+    );
+    assert!(
+        drive
+            .join("nujijushi/pixiv/nightjar/set-1/00.png")
+            .is_file()
+    );
+    assert!(
+        drive
+            .join("nujijushi/pixiv/nightjar/set-2/00.png")
+            .is_file()
+    );
+}
+
+#[tokio::test]
+async fn a_post_without_every_sink_copy_is_not_pruned() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    // two sinks are enabled, but only the local one will ever upload
+    let config = format!(
+        r#"
+[storage]
+on_import = true
+root = "nujijushi"
+
+[storage.local]
+enabled = true
+path = "{}"
+
+[storage.s3]
+enabled = true
+bucket = "art"
+endpoint = "http://127.0.0.1:9"
+access_key = "k"
+secret_key = "s"
+"#,
+        drive.display()
+    );
+    let harness = harness(&config);
+    let source = fixture(harness._dir.path());
+    let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+        .await
+        .unwrap();
+    let post_id = outcome.post_ids[0];
+    confirm_old_send(&harness.state, post_id, 1, 5).await;
+
+    // the s3 drain fails (nothing listens there), so the ledger for s3 is
+    // incomplete and nothing may be reclaimed
+    let uploaded = storage::drain(&harness.state, 10).await.unwrap();
+    assert_eq!(uploaded, 1, "the local upload still succeeds");
+    let blobs = post_blobs(&harness.state, post_id).await;
+    let report = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(report.files, 0, "{}", report.describe());
+    assert_eq!(report.kept_mirroring, 2);
+    assert!(blobs.iter().all(|(_, _, path)| path.is_file()));
+}

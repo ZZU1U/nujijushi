@@ -78,6 +78,15 @@ impl Sink for LocalSink {
         true
     }
 
+    async fn fetch(&self, relative: &str) -> Result<Vec<u8>> {
+        tokio::fs::read(self.target(relative)).await.map_err(|err| {
+            Error::other(format!(
+                "reading {}: {err}",
+                self.target(relative).display()
+            ))
+        })
+    }
+
     async fn check(&self) -> Result<String> {
         tokio::fs::create_dir_all(&self.root)
             .await

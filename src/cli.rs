@@ -418,6 +418,33 @@ pub enum StorageCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Preview or apply local media reclamation for confirmed sent posts
+    Prune {
+        /// Age of the latest confirmed send (default: [storage] prune_sent_after_days)
+        #[arg(long)]
+        older_than_days: Option<u32>,
+        /// How many posts to consider
+        #[arg(long, default_value_t = 500)]
+        limit: i64,
+        /// Apply the reclamation; without it the command only previews
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Bring a post's archived media back from a sink
+    Restore {
+        /// The post whose files should come back
+        #[arg(long)]
+        post: i64,
+        /// Only this role: published, originals or edits
+        #[arg(long)]
+        role: Option<String>,
+        /// Fetch from this sink (default: s3, then webdav, then local)
+        #[arg(long)]
+        sink: Option<String>,
+        /// Keep the post local for this many days (default 14)
+        #[arg(long, default_value_t = 14)]
+        keep_days: i64,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1304,6 +1331,25 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
             )
         },
     });
+    if cfg.storage.prune_sent_after_days > 0 {
+        let restorable = [cfg.storage.local.is_some(), cfg.storage.webdav.is_some()]
+            .iter()
+            .any(|&on| on)
+            || cfg.storage.s3.is_some();
+        checks.push(Check {
+            level: if restorable { Level::Ok } else { Level::Warn },
+            label: "media retention".into(),
+            detail: format!(
+                "local media reclaimed {} day(s) after a confirmed send{}",
+                cfg.storage.prune_sent_after_days,
+                if restorable {
+                    String::new()
+                } else {
+                    " (no restorable sink enabled; nothing is reclaimed)".to_string()
+                }
+            ),
+        });
+    }
     if cfg.storage.telegram.is_some() && cfg.bot_token.is_none() {
         checks.push(Check {
             level: Level::Fail,
@@ -3269,6 +3315,53 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
             }
             Ok(())
         }
+        StorageCmd::Prune {
+            older_than_days,
+            limit,
+            yes,
+        } => {
+            let days = match older_than_days {
+                Some(days) => days,
+                // zero means "not configured": there is nothing to preview
+                None => state.cfg.storage.prune_sent_after_days,
+            };
+            if days == 0 {
+                println!("no retention configured - set [storage] prune_sent_after_days");
+                println!("or pass --older-than-days to preview a reclamation");
+                return Ok(());
+            }
+            if !yes {
+                let report = crate::storage::prune::preview(state, days, limit).await?;
+                println!("{}", report.describe());
+                println!("preview only - pass --yes to apply");
+                return Ok(());
+            }
+            let report = crate::storage::prune::run(state, days, limit).await?;
+            println!("{}", report.describe());
+            if report.failed > 0 {
+                return Err(Error::other(
+                    "Some files could not be removed. Run prune again to retry.",
+                ));
+            }
+            Ok(())
+        }
+        StorageCmd::Restore {
+            post,
+            role,
+            sink,
+            keep_days,
+        } => {
+            let (sink_name, report) = crate::storage::prune::restore(
+                state,
+                post,
+                role.as_deref(),
+                sink.as_deref(),
+                keep_days,
+            )
+            .await?;
+            println!("from {sink_name}: {}", report.describe());
+            Ok(())
+        }
     }
 }
 
@@ -3556,6 +3649,66 @@ mod parse_tests {
                 assert_eq!(post, None);
                 assert_eq!(limit, 10);
                 assert!(!dry_run);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn storage_prune_and_restore_parse() {
+        match parse(&[
+            "storage",
+            "prune",
+            "--older-than-days",
+            "1",
+            "--limit",
+            "9",
+            "--yes",
+        ])
+        .cmd
+        {
+            Command::Storage {
+                cmd:
+                    StorageCmd::Prune {
+                        older_than_days,
+                        limit,
+                        yes,
+                    },
+            } => {
+                assert_eq!(older_than_days, Some(1));
+                assert_eq!(limit, 9);
+                assert!(yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        match parse(&[
+            "storage",
+            "restore",
+            "--post",
+            "7",
+            "--role",
+            "originals",
+            "--sink",
+            "s3",
+        ])
+        .cmd
+        {
+            Command::Storage {
+                cmd:
+                    StorageCmd::Restore {
+                        post,
+                        role,
+                        sink,
+                        keep_days,
+                    },
+            } => {
+                assert_eq!(post, 7);
+                assert_eq!(role.as_deref(), Some("originals"));
+                assert_eq!(sink.as_deref(), Some("s3"));
+                assert_eq!(
+                    keep_days, 14,
+                    "the default keeps a restored post local for two weeks"
+                );
             }
             other => panic!("unexpected command: {other:?}"),
         }

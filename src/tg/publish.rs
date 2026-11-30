@@ -124,6 +124,20 @@ pub fn build_plan(
     let groups = plan_messages(&flags);
     let spoiler = decision.spoiler();
 
+    // a media retention pass may have reclaimed the local files of an old
+    // sent post; publishing must fail here, before the lease, instead of
+    // sending half an album and leaving an unknown send behind
+    for media in &post.media {
+        let path = state.blobs.path_for(&media.blob_hash, &media.ext);
+        if !path.is_file() {
+            return Err(Error::invalid(format!(
+                "post #{} media is not on this machine. \
+                 Restore it first: nujijushi storage restore --post {}",
+                post.id, post.id
+            )));
+        }
+    }
+
     let messages = groups
         .iter()
         .map(|group| PlannedMessage {

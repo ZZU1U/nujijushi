@@ -11,6 +11,7 @@
 
 pub mod cleanup;
 pub mod local;
+pub mod prune;
 pub mod s3;
 pub mod telegram;
 pub mod webdav;
@@ -219,6 +220,15 @@ pub trait Sink: Send + Sync {
     /// files, so it is not restorable and never blocks local reclamation.
     fn restorable(&self) -> bool {
         false
+    }
+    /// Fetch one file back from the sink, given the plan's relative path.
+    /// Only restorable sinks implement it.
+    async fn fetch(&self, relative: &str) -> Result<Vec<u8>> {
+        let _ = relative;
+        Err(Error::invalid(format!(
+            "the {} sink cannot restore files",
+            self.name()
+        )))
     }
     /// How many bytes of the plan this sink stores, for the mirror row.
     fn mirror_bytes(&self, item: &MirrorPost) -> i64 {

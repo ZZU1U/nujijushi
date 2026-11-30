@@ -81,12 +81,18 @@ nujijushi storage sync --refresh [--sink NAME] [--limit N]
 
 * `[storage] on_import = true` queues a mirror as soon as a post is imported; the
   background worker uploads it (failures are recorded per post/sink and retried).
+* `[storage] prune_sent_after_days` reclaims the local copy of mirrored media
+  that many days after the post's latest confirmed send (see below).
 * `nujijushi storage ls` — sinks, target, and done/pending/failed counts.
 * `nujijushi storage test` — reachability + credentials (writable folder, WebDAV
   `PROPFIND`/`MKCOL`, S3 write probe, Telegram `getChat`).
 * `nujijushi storage sync [--sink NAME] [--post ID] [--limit N] [--dry-run]` backfills
   posts that still need a mirror. The default limit is 500 posts per invocation.
   `--refresh` also re-uploads completed mirrors within the limit.
+* `nujijushi storage prune [--older-than-days N] [--limit N] [--yes]` previews or
+  applies local media reclamation (see below).
+* `nujijushi storage restore --post ID [--role NAME] [--sink NAME]` brings a
+  post's archived files back from a sink.
 * The dashboard shows mirror counts per sink and has an **upload pending** button.
 
 Mirrors run independently of the publishing queue. New mirror uploads use the
@@ -96,6 +102,57 @@ The layout is a storage contract: `<root>/<source>/<artist>/<source_id>/NN.ext` 
 `post.json` for the published gallery, and the `originals/` and `edits/` role folders
 for the rest of the archive. Changing it silently orphans existing uploads, so it only
 changes with a migration path.
+
+## Local media retention
+
+With a restorable sink (local, WebDAV, S3) configured, the archive can live remotely
+and the blob store becomes a working set:
+
+```toml
+[storage]
+prune_sent_after_days = 1
+```
+
+The worker sweeps every 6 hours. A file's local copy is removed only when all of
+the following hold:
+
+* the post's latest confirmed send is at least that many days old;
+* nothing is in flight: no queued, sending, failed or unknown delivery, and no
+  pending or running job for the post;
+* every enabled restorable sink's ledger holds exactly this file — same role,
+  same hash, same key — so a post with a fresh edit keeps the files its sinks
+  do not have yet;
+* no other post still needs the blob locally, and it is not a video poster
+  (posters and thumbnails are derived locally and are never reclaimed or
+  archived).
+
+The database rows, thumbnails, tags, captions and send history always stay. A
+pruned post still lists and previews in the UI; opening the full-resolution
+file needs a restore first, and publishing it again fails with a restore hint
+instead of sending half an album.
+
+Manual use, preview first:
+
+```
+nujijushi storage prune --older-than-days 1            # preview
+nujijushi storage prune --older-than-days 1 --yes     # apply
+nujijushi storage restore --post 123                  # bring the files back
+```
+
+`restore` fetches the post's archived files from one sink (default order: s3,
+then webdav, then local; `--sink` overrides, `--role` limits to one role),
+verifies every file's BLAKE3 hash, regenerates missing thumbnails, and keeps
+the post local for 14 days (`--keep-days N`) so the sweep does not reclaim it
+right back.
+
+Operational notes for a small server:
+
+* The remote copy becomes the only copy of old originals. Keep bucket versioning
+  (or an equivalent) on, or run a second sink.
+* Enable every sink you intend to keep **before** pruning: a post pruned while
+  a sink was not enabled cannot be mirrored to that sink without a restore.
+* The sweep refuses to run while imports or uploads are active and retries on
+  its next pass.
 
 ## S3-compatible providers
 

@@ -374,6 +374,15 @@ and records per-group
 message ids after each chunk, so a crash or retry resumes at the next group instead
 of duplicating the ones already delivered. `post.json` carries `"schema": 2` so
 future layout changes stay detectable.
+
+With `[storage] prune_sent_after_days`, the worker also runs a retention sweep
+every 6 hours (`storage::prune`): a file whose post was confirmed sent that long
+ago, and which every enabled restorable sink's ledger holds exactly, loses its
+local copy (`mirror_files.archived_at`). Blobs another post still needs, and
+every poster, stay. `storage restore` fetches the archived files back from one
+sink, hash-verified, and the publish plan refuses to send a post whose media is
+remote-only, so an un-restored post fails before the lease instead of half
+sending an album.
 New mirror uploads use the current outgoing gallery, as does `export --share`.
 Completed mirrors keep the media from their original upload. `export --with-media`
 backs up the database and full blob store, including source images used for undo.

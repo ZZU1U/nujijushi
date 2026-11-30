@@ -102,13 +102,17 @@ impl Harness {
             handle: Some("tester".into()),
             url: None,
         });
+        // the publish plan checks that every file exists on disk, so the
+        // fixture stages a real blob like an import would
+        let bytes = format!("{label}-0").into_bytes();
+        let ingested = self.state.blobs.ingest_bytes(&bytes, "png").unwrap();
         let media = vec![NewMedia {
-            blob_hash: format!("{label}-0").repeat(4),
+            blob_hash: ingested.hash,
             ext: "png".into(),
             mime: None,
             width: Some(800),
             height: Some(600),
-            bytes: 1024,
+            bytes: ingested.bytes,
             is_video: false,
             poster_hash: None,
             sensitive: false,

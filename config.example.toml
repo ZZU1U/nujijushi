@@ -99,6 +99,9 @@ max_upload_bytes = 52428800
 [storage]
 # Queue new imports for the enabled sinks. `nujijushi storage sync` backfills the archive.
 on_import = true
+# Reclaim the local copy of mirrored media this many days after the latest
+# confirmed send (the worker sweeps every 6 hours). 0 keeps local media forever.
+prune_sent_after_days = 0
 # Optional subfolder for local, WebDAV and S3 mirrors.
 root = ""
 

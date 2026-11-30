@@ -39,6 +39,12 @@ impl AppState {
             )
         })
     }
+
+    /// The exclusive storage lock without waiting, for the background prune
+    /// pass: a busy archive simply skips that pass.
+    pub(crate) async fn try_storage_exclusive(&self) -> Result<Option<File>> {
+        self.try_staging_lock(STORAGE_LOCK).await
+    }
     pub fn open(cfg: Config, transport: Option<Arc<dyn Transport>>) -> Result<Self> {
         cfg.ensure_layout()?;
         let db = Db::open(cfg.db_path())?;

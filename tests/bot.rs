@@ -180,17 +180,23 @@ impl Harness {
             url: None,
         });
         let media: Vec<NewMedia> = (0..media)
-            .map(|index| NewMedia {
-                blob_hash: format!("{label}-{index}").repeat(8),
-                ext: "png".into(),
-                mime: None,
-                width: Some(800),
-                height: Some(600),
-                bytes: 1024,
-                is_video: false,
-                poster_hash: None,
-                sensitive: false,
-                meta_json: None,
+            .map(|index| {
+                // the publish plan checks that every file exists on disk, so
+                // the fixture stages real blobs like an import would
+                let bytes = format!("{label}-{index}").into_bytes();
+                let ingested = self.state.blobs.ingest_bytes(&bytes, "png").unwrap();
+                NewMedia {
+                    blob_hash: ingested.hash,
+                    ext: "png".into(),
+                    mime: None,
+                    width: Some(800),
+                    height: Some(600),
+                    bytes: ingested.bytes,
+                    is_video: false,
+                    poster_hash: None,
+                    sensitive: false,
+                    meta_json: None,
+                }
             })
             .collect();
         let (post_id, _) = self

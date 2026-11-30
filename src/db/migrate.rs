@@ -31,6 +31,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0024_pixiv_watch_state.sql"),
     include_str!("../../migrations/0025_post_caption_url.sql"),
     include_str!("../../migrations/0026_mirror_files.sql"),
+    include_str!("../../migrations/0027_post_keep_local.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -161,6 +162,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(edit_columns, 3);
+        // 0027 added the post-local keep window used by storage restore
+        let posts_columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('posts')")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(
+            posts_columns
+                .iter()
+                .any(|column| column == "keep_local_until"),
+            "posts.keep_local_until is missing: {posts_columns:?}"
+        );
         let delivery_columns: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('sends')

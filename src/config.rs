@@ -143,6 +143,9 @@ impl BotMode {
 pub struct StorageConfig {
     /// Mirror posts right after they are imported.
     pub on_import: bool,
+    /// Remove the local copy of mirrored media this many days after the
+    /// latest confirmed send. 0 keeps local media forever.
+    pub prune_sent_after_days: u32,
     /// Optional subfolder inside every sink (e.g. `nujijushi`).
     pub root: String,
     pub local: Option<LocalSinkConfig>,
@@ -295,6 +298,7 @@ struct ImportSection {
 #[derive(Debug, Default, Deserialize)]
 struct StorageSection {
     on_import: Option<bool>,
+    prune_sent_after_days: Option<u32>,
     root: Option<String>,
     #[serde(default)]
     local: Option<StorageLocalSection>,
@@ -653,6 +657,9 @@ max_upload_bytes = 52428800
 [storage]
 # Mirror every imported post to the sinks below (`nujijushi storage sync` backfills).
 on_import = true
+# Reclaim the local copy of mirrored media this many days after the latest
+# confirmed send (the worker sweeps every 6 hours). 0 keeps local media forever.
+prune_sent_after_days = 0
 # Optional subfolder inside each sink, e.g. "nujijushi".
 root = ""
 
@@ -893,6 +900,7 @@ fn parse_storage(section: &StorageSection) -> Result<StorageConfig> {
 
     Ok(StorageConfig {
         on_import: section.on_import.unwrap_or(true),
+        prune_sent_after_days: section.prune_sent_after_days.unwrap_or(0).min(3650),
         root: section
             .root
             .as_deref()
@@ -1201,6 +1209,22 @@ mod tests {
         // a typo must not silently fall back to polling
         std::fs::write(dir.path().join("config.toml"), "[bot]\nmode = \"webhok\"\n").unwrap();
         assert!(Config::load_from_home(dir.path().to_path_buf()).is_err());
+    }
+
+    #[test]
+    fn prune_retention_is_opt_in_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // without the key, local media is kept forever
+        let defaults = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(defaults.storage.prune_sent_after_days, 0);
+        std::fs::write(&path, "[storage]\nprune_sent_after_days = 1\n").unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.storage.prune_sent_after_days, 1);
+        // an absurd age is clamped rather than trusted
+        std::fs::write(&path, "[storage]\nprune_sent_after_days = 99999\n").unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.storage.prune_sent_after_days, 3650);
     }
 
     #[test]

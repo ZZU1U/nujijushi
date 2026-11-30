@@ -28,6 +28,8 @@ const TAG_SUGGESTIONS_LOCK: &str = "suggest-tags.lock";
 const QUICK_JOBS: i64 = 4;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// Local media reclamation runs a bounded pass a few times a day.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub struct JobWorker {
     state: AppState,
@@ -188,6 +190,33 @@ impl JobWorker {
         }
     }
 
+    /// Reclaim local media for confirmed sent posts, when a retention period
+    /// is configured. A busy archive (imports, uploads) skips that pass: the
+    /// exclusive lock is what makes trusting the mirror ledger safe.
+    async fn poll_prune(&self) {
+        let days = self.state.cfg.storage.prune_sent_after_days;
+        if days == 0 {
+            // nothing configured; park this lane forever
+            std::future::pending::<()>().await;
+        }
+        loop {
+            match crate::storage::prune::run_pass(
+                &self.state,
+                days,
+                crate::storage::prune::PASS_LIMIT,
+            )
+            .await
+            {
+                Ok(report) if report.posts > 0 => {
+                    tracing::info!("storage prune: {}", report.describe())
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!("storage prune failed: {err}"),
+            }
+            tokio::time::sleep(PRUNE_INTERVAL).await;
+        }
+    }
+
     /// Poll each lane independently so slow source checks and CPU indexing
     /// cannot delay claiming a quick publish job.
     pub async fn run<F>(&self, shutdown: F) -> Result<()>
@@ -207,6 +236,7 @@ impl JobWorker {
             _ = self.poll_suggestions() => {},
             _ = self.poll_duplicates() => {},
             _ = self.poll_watches() => {},
+            _ = self.poll_prune() => {},
         }
         Ok(())
     }

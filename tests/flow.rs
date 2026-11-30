@@ -80,17 +80,24 @@ impl Harness {
             url: Some("https://www.pixiv.net/users/1".into()),
         });
         let media: Vec<NewMedia> = (0..media)
-            .map(|index| NewMedia {
-                blob_hash: format!("{label}-{index}").repeat(4),
-                ext: if is_video { "mp4".into() } else { "png".into() },
-                mime: None,
-                width: Some(800),
-                height: Some(600),
-                bytes: 1024,
-                is_video,
-                poster_hash: None,
-                sensitive: false,
-                meta_json: None,
+            .map(|index| {
+                // the publish plan checks that every file exists on disk, so
+                // the fixture stages real blobs like an import would
+                let ext = if is_video { "mp4" } else { "png" };
+                let bytes = format!("{label}-{index}").into_bytes();
+                let ingested = self.state.blobs.ingest_bytes(&bytes, ext).unwrap();
+                NewMedia {
+                    blob_hash: ingested.hash,
+                    ext: ext.into(),
+                    mime: None,
+                    width: Some(800),
+                    height: Some(600),
+                    bytes: ingested.bytes,
+                    is_video,
+                    poster_hash: None,
+                    sensitive: false,
+                    meta_json: None,
+                }
             })
             .collect();
         let created = label.to_string();
@@ -950,13 +957,18 @@ async fn flush_publishes_queued_posts_in_order_and_keeps_policy_and_held_items()
     let sends = h.mock.sends();
     assert_eq!(sends.len(), 3);
     for (send, label) in sends.iter().zip(["pinned", "priority", "first"]) {
+        // the fixture stages each post's first media as blake3("{label}-0")
+        let hash = blake3::hash(format!("{label}-0").as_bytes())
+            .to_hex()
+            .to_string();
         assert!(
             send.media[0]
                 .path
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with(label)
+                .starts_with(&hash),
+            "expected the blob of {label}"
         );
     }
     let states: Vec<_> = h

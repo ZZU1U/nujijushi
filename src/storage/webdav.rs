@@ -174,6 +174,32 @@ impl Sink for WebdavSink {
         true
     }
 
+    async fn fetch(&self, relative: &str) -> Result<Vec<u8>> {
+        let url = self.url(relative);
+        let response = self
+            .auth(self.client.get(&url))
+            .send()
+            .await
+            .map_err(|err| Error::Other(format!("GET {url}: {err}")))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response
+                .bytes()
+                .await
+                .map_err(|err| Error::Other(format!("GET {url}: cannot read the body: {err}")))?
+                .to_vec());
+        }
+        Err(Error::Other(format!(
+            "GET {url} returned {status}{}",
+            match status {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN =>
+                    " (check the webdav username/password)",
+                StatusCode::NOT_FOUND => " (the file was never mirrored there)",
+                _ => "",
+            }
+        )))
+    }
+
     async fn check(&self) -> Result<String> {
         let url = self.url("");
         let status = self
