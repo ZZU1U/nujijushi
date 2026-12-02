@@ -4,5 +4,6 @@ pub mod compress;
 pub mod grouping;
 pub mod merge;
 pub mod video;
+pub mod video_compress;
 
 pub use grouping::{MessageGroup, MessageShape, plan_messages};
