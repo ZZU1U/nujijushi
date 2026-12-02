@@ -148,7 +148,7 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn oversized_video_is_rejected_before_any_send_and_local_api_can_send_originals() {
+async fn explicit_publish_of_an_oversized_video_reports_the_limit_before_any_send() {
     let mut harness = harness(MockTransport::new());
     let channel = harness.add_channel(NsfwPolicy::Allow).await;
     let post_id = harness
@@ -170,7 +170,8 @@ async fn oversized_video_is_rejected_before_any_send_and_local_api_can_send_orig
         .set_len(300 * 1024 * 1024)
         .unwrap();
     Arc::make_mut(&mut harness.state.cfg).max_upload_bytes = 500_000_000;
-    let error = publish_channel(&harness.state, &channel, false, true)
+    let queue_id = queue_id_for(&harness, &channel, post_id).await;
+    let error = nujijushi::tg::publish::publish_item(&harness.state, queue_id, false)
         .await
         .unwrap_err();
     assert!(
@@ -182,11 +183,179 @@ async fn oversized_video_is_rejected_before_any_send_and_local_api_can_send_orig
 
     Arc::make_mut(&mut harness.state.cfg).telegram_api_url =
         Some("http://127.0.0.1:8081".parse().unwrap());
-    let outcome = publish_channel(&harness.state, &channel, false, true)
+    let outcome = nujijushi::tg::publish::publish_item(&harness.state, queue_id, false)
         .await
         .unwrap();
     assert!(matches!(outcome, PublishOutcome::Published { .. }));
     assert_eq!(harness.mock.send_count(), 2);
+}
+
+#[tokio::test]
+async fn scheduled_publish_skips_an_oversized_video_and_publishes_the_next_post() {
+    let mut harness = harness(MockTransport::new());
+    let channel = harness.add_channel(NsfwPolicy::Allow).await;
+    let large = harness
+        .add_post("large-video", 2, true, &[], Rating::Sfw)
+        .await;
+    harness.queue(large, &channel).await;
+    let post = harness
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, large))
+        .unwrap();
+    let video = &post.media[1];
+    let video_path = harness.state.blobs.path_for(&video.blob_hash, &video.ext);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&video_path)
+        .unwrap()
+        .set_len(300 * 1024 * 1024)
+        .unwrap();
+    Arc::make_mut(&mut harness.state.cfg).max_upload_bytes = 500_000_000;
+    let normal = harness.add_post("normal", 1, false, &[], Rating::Sfw).await;
+    harness.queue(normal, &channel).await;
+
+    let outcome = publish_channel(&harness.state, &channel, false, true)
+        .await
+        .unwrap();
+    match outcome {
+        PublishOutcome::Published { post_id, .. } => assert_eq!(post_id, normal),
+        other => panic!("expected the normal post to publish, got {other:?}"),
+    }
+    assert_eq!(
+        harness.mock.send_count(),
+        1,
+        "the oversized video must not send anything"
+    );
+    let states = harness.queue_state(&channel).await;
+    assert_eq!(states[0].0, QueueState::Queued);
+    assert!(
+        states[0]
+            .1
+            .as_deref()
+            .unwrap()
+            .contains("Fit video to Telegram"),
+        "the queue row carries the visible reason: {:?}",
+        states[0].1
+    );
+    assert_eq!(states[1].0, QueueState::Sent);
+
+    // Fitting the video later makes the still-queued row eligible.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&video_path)
+        .unwrap()
+        .set_len(1024)
+        .unwrap();
+    let outcome = publish_channel(&harness.state, &channel, false, true)
+        .await
+        .unwrap();
+    match outcome {
+        PublishOutcome::Published { post_id, .. } => assert_eq!(post_id, large),
+        other => panic!("expected the fitted post to publish, got {other:?}"),
+    }
+    assert_eq!(harness.mock.send_count(), 3, "one video message per item");
+}
+
+#[tokio::test]
+async fn scheduled_publish_advances_past_a_full_page_of_unready_videos() {
+    let h = harness(MockTransport::new());
+    let channel = h.add_channel(NsfwPolicy::Allow).await;
+    for index in 0..65 {
+        let post_id = h
+            .add_post(&format!("unready-{index}"), 1, true, &[], Rating::Sfw)
+            .await;
+        h.queue(post_id, &channel).await;
+        let post = h
+            .state
+            .db
+            .with(|conn| nujijushi::db::posts::get(conn, post_id))
+            .unwrap();
+        let video = &post.media[0];
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(h.state.blobs.path_for(&video.blob_hash, &video.ext))
+            .unwrap()
+            .set_len(50_000_001)
+            .unwrap();
+    }
+    let ready = h
+        .add_post("ready-after-videos", 1, false, &[], Rating::Sfw)
+        .await;
+    h.queue(ready, &channel).await;
+    let outcome = publish_channel(&h.state, &channel, false, true)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, PublishOutcome::Published { post_id, .. } if post_id == ready));
+    assert_eq!(h.mock.send_count(), 1);
+    let queued = h.queue_state(&channel).await;
+    assert_eq!(
+        queued
+            .iter()
+            .filter(|(state, _)| *state == QueueState::Queued)
+            .count(),
+        65
+    );
+}
+
+#[tokio::test]
+async fn a_scheduled_pass_with_only_oversized_media_is_a_normal_skip() {
+    let mut harness = harness(MockTransport::new());
+    let channel = harness.add_channel(NsfwPolicy::Allow).await;
+    let post_id = harness
+        .add_post("large-video", 2, true, &[], Rating::Sfw)
+        .await;
+    harness.queue(post_id, &channel).await;
+    let post = harness
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    let video = &post.media[1];
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(harness.state.blobs.path_for(&video.blob_hash, &video.ext))
+        .unwrap()
+        .set_len(300 * 1024 * 1024)
+        .unwrap();
+    Arc::make_mut(&mut harness.state.cfg).max_upload_bytes = 500_000_000;
+
+    let outcome = publish_channel(&harness.state, &channel, false, true)
+        .await
+        .unwrap();
+    match outcome {
+        PublishOutcome::AllSkipped(reasons) => {
+            assert_eq!(reasons.len(), 1);
+            assert!(
+                reasons[0].contains("Fit video to Telegram"),
+                "the skip reason is actionable: {reasons:?}"
+            );
+        }
+        other => panic!("expected a normal skip, got {other:?}"),
+    }
+    assert_eq!(harness.mock.send_count(), 0);
+    let states = harness.queue_state(&channel).await;
+    assert_eq!(
+        states[0].0,
+        QueueState::Queued,
+        "unpublishable media stays queued for a later fit"
+    );
+    assert!(
+        states[0]
+            .1
+            .as_deref()
+            .unwrap()
+            .contains("Fit video to Telegram")
+    );
+    let audits = harness
+        .state
+        .db
+        .call(|conn| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM sends", [], |row| row.get::<_, i64>(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(audits, 0, "a skip is not a send and is not unknown");
 }
 
 #[tokio::test]
@@ -212,12 +381,22 @@ async fn local_bot_api_does_not_bypass_photo_limits() {
         .unwrap()
         .set_len(10_000_001)
         .unwrap();
-    let error = publish_channel(&harness.state, &channel, false, true)
+    let outcome = publish_channel(&harness.state, &channel, false, true)
         .await
-        .unwrap_err();
-    assert!(error.to_string().contains("Fit to Telegram"), "{error}");
+        .unwrap();
+    match outcome {
+        PublishOutcome::AllSkipped(reasons) => {
+            assert!(
+                reasons[0].contains("Fit to Telegram"),
+                "the skip reason is actionable: {reasons:?}"
+            );
+        }
+        other => panic!("expected a normal skip, got {other:?}"),
+    }
     assert_eq!(harness.mock.send_count(), 0);
-    assert_eq!(harness.queue_state(&channel).await[0].0, QueueState::Queued);
+    let states = harness.queue_state(&channel).await;
+    assert_eq!(states[0].0, QueueState::Queued);
+    assert!(states[0].1.as_deref().unwrap().contains("Fit to Telegram"));
 }
 
 #[tokio::test]
@@ -1091,6 +1270,69 @@ async fn flush_stops_after_a_partial_delivery_and_never_resends_it() {
     assert_eq!(report.describe(), "1 published · 0 skipped");
     assert_eq!(h.mock.send_count(), 3);
     assert_eq!(h.queue_state(&channel).await[1].0, QueueState::Unknown);
+}
+
+#[tokio::test]
+async fn flush_skips_a_post_with_an_active_gallery_edit_and_publishes_the_next() {
+    let h = harness(MockTransport::new());
+    let channel = h.add_channel(NsfwPolicy::Allow).await;
+    let edited = h.add_post("edited", 1, true, &[], Rating::Sfw).await;
+    h.queue(edited, &channel).await;
+    let normal = h.add_post("normal", 1, false, &[], Rating::Sfw).await;
+    h.queue(normal, &channel).await;
+
+    let (media_id, version) = h
+        .state
+        .db
+        .with(|conn| -> nujijushi::error::Result<(i64, String)> {
+            let post = nujijushi::db::posts::get(conn, edited)?;
+            let version = nujijushi::db::media_merges::current_revision(conn, edited)?;
+            Ok((post.media[0].id, version))
+        })
+        .unwrap();
+    let job_id = nujijushi::jobs::create_compress_video_job(&h.state, edited, media_id, version)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let report = nujijushi::tg::publish::flush_channel(&h.state, channel.id, None)
+        .await
+        .unwrap();
+    assert_eq!(report.describe(), "1 published · 1 skipped");
+    assert_eq!(h.mock.send_count(), 1);
+    let states = h.queue_state(&channel).await;
+    assert_eq!(
+        states[0].0,
+        QueueState::Queued,
+        "the edited post keeps its queue seat and lease state"
+    );
+    assert_eq!(states[1].0, QueueState::Sent);
+
+    // An explicit publish treats the same active edit as a normal skip.
+    let queue_id = queue_id_for(&h, &channel, edited).await;
+    let outcome = nujijushi::tg::publish::publish_item(&h.state, queue_id, false)
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, PublishOutcome::AllSkipped(_)),
+        "the active edit is not a flush-stopping error: {outcome:?}"
+    );
+    assert_eq!(h.mock.send_count(), 1);
+
+    // Once the gallery edit finishes, the still-queued post publishes normally.
+    h.state
+        .db
+        .call(move |conn| nujijushi::db::jobs::set_state(conn, job_id, "done", Some("fitted")))
+        .await
+        .unwrap();
+    let outcome = nujijushi::tg::publish::publish_item(&h.state, queue_id, false)
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, PublishOutcome::Published { .. }),
+        "the edit no longer blocks publishing: {outcome:?}"
+    );
+    assert_eq!(h.mock.send_count(), 2);
 }
 
 #[tokio::test]

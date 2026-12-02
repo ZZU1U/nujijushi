@@ -4081,6 +4081,200 @@ async fn invalid_and_stale_merge_jobs_leave_the_current_gallery_intact() {
     assert_eq!(get().media, replaced.media);
 }
 
+#[cfg(unix)]
+fn video_fitting_fixture(h: &mut Harness, label: &str) -> i64 {
+    use std::os::unix::fs::PermissionsExt;
+    let ffmpeg = h._dir.path().join("ffmpeg");
+    let ffprobe = h._dir.path().join("ffprobe");
+    std::fs::write(
+        &ffmpeg,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\nfor arg do output=$arg; done\nif [ \"$output\" != /dev/null ] && [ \"$output\" != - ]; then printf 'fitted-mp4-data' > \"$output\"; fi\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &ffprobe,
+        "#!/bin/sh\nprintf '%s\\n' '{\"format\":{\"duration\":\"10\",\"format_name\":\"mp4\"},\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1280,\"height\":720,\"duration\":\"10\"}]}'\n",
+    )
+    .unwrap();
+    for path in [&ffmpeg, &ffprobe] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let cfg = Arc::make_mut(&mut h.state.cfg);
+    cfg.ffmpeg = ffmpeg.display().to_string();
+    cfg.max_upload_bytes = 1_000_000;
+    h.ws = WebState::new(h.state.clone()).unwrap();
+    let blob = h
+        .state
+        .blobs
+        .ingest_bytes(&vec![42; 2_000_000], "mp4")
+        .unwrap();
+    let post = NormalizedPost::new("pawchive", label);
+    let media = NewMedia {
+        blob_hash: blob.hash,
+        ext: "mp4".into(),
+        mime: Some("video/mp4".into()),
+        width: Some(1280),
+        height: Some(720),
+        bytes: blob.bytes,
+        is_video: true,
+        poster_hash: None,
+        sensitive: true,
+        meta_json: Some("{\"source\":\"original-video\"}".into()),
+    };
+    h.state
+        .db
+        .with(|conn| nujijushi::db::posts::upsert(conn, &post, &[media]))
+        .unwrap()
+        .0
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn video_fitting_is_a_csrf_checked_reversible_background_job() {
+    use nujijushi::db::{media_merges, posts};
+    use nujijushi::jobs::worker::JobWorker;
+
+    let mut h = harness();
+    let post_id = video_fitting_fixture(&mut h, "fitted-video");
+    let post_url = format!("/posts/{post_id}");
+    let action_url = format!("{post_url}/media");
+    let original = h.state.db.with(|conn| posts::get(conn, post_id)).unwrap();
+    let first = &original.media[0];
+    let page = h.page(&post_url).await;
+    assert_eq!(page["media"][0]["can_compress"], false);
+    assert_eq!(page["media"][0]["can_compress_video"], true);
+    assert_eq!(page["media"][0]["over_upload_limit"], true);
+    let version = page["gallery_version"].as_str().unwrap();
+    let form = format!(
+        "action=compress_video&media_id={}&gallery_version={version}",
+        first.id
+    );
+    assert_eq!(
+        h.send(h.post(&action_url, &format!("csrf=wrong&{form}")))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let form = format!("csrf={}&{form}", h.ws.csrf);
+    assert_eq!(
+        h.send(h.post(&action_url, &form)).await.status(),
+        StatusCode::ACCEPTED
+    );
+    assert!(
+        !h._dir.path().join("ffmpeg.calls").exists(),
+        "request must not run ffmpeg"
+    );
+    let job = h
+        .state
+        .db
+        .with(|conn| media_merges::latest_job(conn, post_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.kind, "compress_video");
+    assert_eq!(job.state, "pending");
+    assert_eq!(
+        h.send(h.post(&action_url, &form)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| media_merges::latest_job(conn, post_id))
+            .unwrap()
+            .unwrap()
+            .id,
+        job.id,
+        "duplicate clicks must not start a second edit"
+    );
+    let worker = JobWorker::new(h.state.clone());
+    assert_eq!(worker.drain().await.unwrap(), 1);
+    let job = h
+        .state
+        .db
+        .with(|conn| job_db::get(conn, job.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, "done", "{:?}", job.message);
+    let fitted = h.state.db.with(|conn| posts::get(conn, post_id)).unwrap();
+    let video = &fitted.media[0];
+    assert!(video.is_video);
+    assert_eq!(video.ext, "mp4");
+    assert!(video.bytes < first.bytes);
+    assert!(video.bytes <= h.state.cfg.max_upload_bytes as i64);
+    assert!(video.sensitive);
+    assert_eq!(video.meta_json, first.meta_json);
+    assert!(
+        h.state
+            .blobs
+            .path_for(&first.blob_hash, &first.ext)
+            .is_file()
+    );
+    let page = h.page(&post_url).await;
+    assert_eq!(page["media"][0]["compressed"], true);
+    assert_eq!(page["media"][0]["over_upload_limit"], false);
+    let version = page["gallery_version"].as_str().unwrap();
+    let undo = format!(
+        "csrf={}&action=undo_compression&media_id={}&gallery_version={version}",
+        h.ws.csrf, video.id
+    );
+    assert_eq!(
+        h.send(h.post(&action_url, &undo)).await.status(),
+        StatusCode::OK
+    );
+    let restored = h.state.db.with(|conn| posts::get(conn, post_id)).unwrap();
+    assert_eq!(restored.media[0].blob_hash, first.blob_hash);
+    assert!(restored.media[0].is_video);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_video_encoding_failure_keeps_the_original_gallery() {
+    let mut h = harness();
+    let post_id = video_fitting_fixture(&mut h, "failed-video");
+    std::fs::write(h._dir.path().join("ffmpeg"), "#!/bin/sh\nexit 1\n").unwrap();
+    let original = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    let version = nujijushi::db::media_merges::gallery_version(&original.media);
+    let id = nujijushi::jobs::create_compress_video_job(
+        &h.state,
+        post_id,
+        original.media[0].id,
+        version,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let worker = nujijushi::jobs::worker::JobWorker::new(h.state.clone());
+    assert_eq!(worker.drain().await.unwrap(), 1);
+    let job = h
+        .state
+        .db
+        .with(|conn| job_db::get(conn, id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, "failed");
+    let current = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    assert_eq!(current.media, original.media);
+    assert!(
+        !std::fs::read_dir(h.state.cfg.staging_dir())
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("fit-video-")
+            })
+    );
+}
+
 #[tokio::test]
 async fn fit_photo_is_reversible_and_merge_output_can_use_the_same_settings() {
     use nujijushi::db::{media_merges, posts};

@@ -24,7 +24,7 @@ A Rust-only build works with `cargo install --path . --locked`. If the Vite bund
 
 ## External tools
 
-Install `gallery-dl` for gallery-site imports and `ffmpeg` if you want video thumbnails. Importing a folder of images only needs nujijushi. The native FANBOX backend needs `curl` on `PATH`; the container image includes it.
+Install `gallery-dl` for gallery-site imports and `ffmpeg` if you want video thumbnails. **Fit video to Telegram** also needs `ffprobe` beside the configured `ffmpeg` executable and an ffmpeg build with H.264/AAC encoding support; normal ffmpeg packages include these. Importing a folder of images only needs nujijushi. The native FANBOX backend needs `curl` on `PATH`; the container image includes it.
 
 ## Native backends
 

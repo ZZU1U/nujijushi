@@ -582,6 +582,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .admin-shell .squish-switch__track { box-shadow: inset 0 0 0 1px var(--line); }
 .admin-shell .squish-switch__label { margin: 0; color: var(--text); }
 .artwork-popover .spring-check { padding: 0 .55rem; }
+.artwork-popover > .hint { margin: 0 .55rem .2rem; }
 .admin-shell .scrub-field {
   --sf-accent: var(--accent);
   --sf-chip: var(--panel-2);

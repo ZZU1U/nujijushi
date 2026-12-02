@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0025_post_caption_url.sql"),
     include_str!("../../migrations/0026_mirror_files.sql"),
     include_str!("../../migrations/0027_post_keep_local.sql"),
+    include_str!("../../migrations/0028_media_compression_poster.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -185,6 +186,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(delivery_columns, 3);
+        let poster_column: (String, i64) = conn
+            .query_row(
+                "SELECT type, \"notnull\" FROM pragma_table_info('media_compressions')
+                 WHERE name = 'poster_hash'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(poster_column, ("TEXT".into(), 0));
     }
 
     #[test]

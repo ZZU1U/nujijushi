@@ -188,7 +188,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
             }
             return job
           }
-          await sleep(['merge_media', 'compress_media'].includes(job.kind) ? 400 : 1800)
+          await sleep(['merge_media', 'compress_media', 'compress_video'].includes(job.kind) ? 400 : 1800)
         }
       } catch (error) {
         if (mounted.current) {

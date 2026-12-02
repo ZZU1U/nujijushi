@@ -148,6 +148,43 @@ pub fn list(
     Ok(out)
 }
 
+/// Continue a queued-only scan in publish order, including when earlier rows
+/// remain queued because their media is temporarily unready. The cursor row may
+/// have become skipped, so its ordering key is read without filtering its state.
+pub fn queued_after(
+    conn: &Connection,
+    channel_id: i64,
+    after: Option<i64>,
+    limit: i64,
+) -> Result<Vec<QueueItem>> {
+    let Some(after) = after else {
+        return list(conn, channel_id, &[QueueState::Queued], limit);
+    };
+    let key: Option<(i64, i64, String)> = conn
+        .query_row(
+            "SELECT pinned, priority, added_at FROM queue WHERE id = ?1 AND channel_id = ?2",
+            params![after, channel_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((pinned, priority, added_at)) = key else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "SELECT {COLUMNS} FROM queue WHERE channel_id = ?1 AND state = 'queued'
+         AND (pinned < ?2 OR (pinned = ?2 AND
+             (priority < ?3 OR (priority = ?3 AND
+                 (added_at > ?4 OR (added_at = ?4 AND id > ?5))))))
+         ORDER BY pinned DESC, priority DESC, added_at ASC, id ASC LIMIT ?6"
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map(
+        params![channel_id, pinned, priority, added_at, after, limit.max(1)],
+        from_row,
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Queue items joined with their post cards, in publish order.
 pub fn entries(
     conn: &Connection,
@@ -795,6 +832,19 @@ pub fn skip_with_reason(conn: &Connection, id: i64, reason: &str) -> Result<()> 
         "UPDATE queue SET state = 'skipped', last_error = ?1, lease_token = NULL, lease_at = NULL
          WHERE id = ?2 AND state = 'queued'",
         params![reason, id],
+    )?;
+    Ok(())
+}
+
+/// Record why a queued item is not publishable yet without changing its state.
+///
+/// The scheduler keeps the row queued so fitting or restoring its media can
+/// make it eligible in a later pass; the note makes the reason visible on the
+/// queue page instead of logging the same failure every tick.
+pub fn note_unready(conn: &Connection, id: i64, note: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE queue SET last_error = ?1 WHERE id = ?2 AND state = 'queued'",
+        params![note, id],
     )?;
     Ok(())
 }

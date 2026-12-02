@@ -2,7 +2,7 @@
 
 | symptom | cause / fix |
 |---|---|
-| `nujijushi doctor` reports a missing tool | install `gallery-dl`, `ffmpeg`, or `curl` on the `PATH` the service uses; `--offline` skips the network checks |
+| `nujijushi doctor` reports a missing tool | install `gallery-dl`, `ffmpeg` (including `ffprobe` for video fitting), or `curl` on the `PATH` the service uses; `--offline` skips the network checks |
 | `gallery-dl produced no media` | wrong URL form, `Cloudflare challenge`, or login required → add `cookies/<site>.txt` and retry |
 | `This Pawchive post has no downloadable image or video` | only an archive with no image/video entries, an audio attachment, or an expired preview-only link was available. Re-import from post detail while the temporary link is fresh. [Pawchive](../importing/pawchive.md) |
 | `Pawchive refused the request` or Pawchive timeouts | check `[proxy]` and retry; if the native client keeps failing, set `pawchive_backend = "gallery-dl"` and upgrade gallery-dl to 1.32.16 or newer |
@@ -11,6 +11,7 @@
 | `[danbooru][error] ChallengeError` | Cloudflare challenged the request. Try a fresh cookie export for the site |
 | `not enough rights to send photos` | bot is not an admin with "post messages" in that channel |
 | `chat not found` | wrong id; use the numeric `-100…` id for private channels |
+| a video exceeds the upload limit | choose **Fit video to Telegram** to create a smaller publishing copy, or configure a [local Bot API server](local-bot-api.md) to send the original. Raising `max_upload_bytes` alone does not bypass the cloud limit. [Telegram limits](../using/telegram-limits.md) |
 | `curl: tlsv1 unrecognized name` when testing your own domain | a local proxy (Clash/sing-box TUN, fake-IP) is intercepting it: the handshake never reaches your server. Test from the VPS, or add `DOMAIN-SUFFIX,<your-domain>,DIRECT` + a `fake-ip-filter` entry and reload the profile |
 | an older X import shows the wrong artist name or handle | re-import the URL with `nujijushi import <url>` to refresh the stored author fields. The importer handles both gallery-dl user metadata formats and can recover the handle from the post URL |
 | bot refuses `/publish` | publishing from Telegram is admin-only *and* opt-in: your effective role must be admin and `[access] allow_publish` must be `true`. `/whoami` shows the id and the role the bot actually uses; `nujijushi doctor` prints the effective switches and the config file it read |

@@ -23,6 +23,7 @@ const CLEANUP_KINDS: &[&str] = &[crate::jobs::KIND_STORAGE_CLEANUP];
 const MEDIA_KINDS: &[&str] = &[
     crate::jobs::KIND_MERGE_MEDIA,
     crate::jobs::KIND_COMPRESS_MEDIA,
+    crate::jobs::KIND_COMPRESS_VIDEO,
 ];
 const TAG_SUGGESTIONS_LOCK: &str = "suggest-tags.lock";
 const QUICK_JOBS: i64 = 4;

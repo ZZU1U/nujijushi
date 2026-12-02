@@ -166,6 +166,11 @@ impl BotTransport {
                 TgError::Transient(format!("cannot write {}: {err}", dest.display()))
             })?;
         }
+        // Tokio files buffer writes on a blocking worker. A caller may ingest
+        // the path immediately, so wait until the last write actually finishes.
+        out.flush()
+            .await
+            .map_err(|err| TgError::Transient(format!("cannot finish Bot API download: {err}")))?;
         Ok(written)
     }
 
@@ -204,6 +209,9 @@ impl BotTransport {
                 "file exceeds the {limit}-byte Bot API download limit"
             )));
         }
+        out.flush().await.map_err(|err| {
+            TgError::Transient(format!("cannot finish local Bot API download: {err}"))
+        })?;
         Ok(written)
     }
 

@@ -2,6 +2,7 @@
 
 mod media_merge;
 pub mod tag_suggestions;
+mod video_compress;
 mod watch;
 pub mod worker;
 
@@ -396,9 +397,13 @@ pub const KIND_WATCH_CHECK: &str = "watch_check";
 pub const KIND_TAG_SUGGESTIONS: &str = "suggest_tags";
 pub const KIND_MERGE_MEDIA: &str = "merge_media";
 pub const KIND_COMPRESS_MEDIA: &str = "compress_media";
+pub const KIND_COMPRESS_VIDEO: &str = "compress_video";
 
 pub fn is_gallery_edit(kind: &str) -> bool {
-    matches!(kind, KIND_MERGE_MEDIA | KIND_COMPRESS_MEDIA)
+    matches!(
+        kind,
+        KIND_MERGE_MEDIA | KIND_COMPRESS_MEDIA | KIND_COMPRESS_VIDEO
+    )
 }
 
 /// Create the job row for a target (CLI / web UI).
@@ -567,6 +572,24 @@ pub async fn create_compress_media_job(
     Ok(job)
 }
 
+pub async fn create_compress_video_job(
+    state: &AppState,
+    post_id: i64,
+    media_id: i64,
+    version: String,
+) -> Result<Option<i64>> {
+    let job = state
+        .db
+        .call(move |conn| {
+            crate::db::media_merges::enqueue_video_compression(conn, post_id, media_id, &version)
+        })
+        .await?;
+    if job.is_some() {
+        state.media_jobs.notify_one();
+    }
+    Ok(job)
+}
+
 /// Create a job unless the same kind + payload is already pending or running.
 async fn enqueue_unique(
     state: &AppState,
@@ -666,6 +689,7 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         KIND_TAG_SUGGESTIONS => "analyzing artwork",
         KIND_MERGE_MEDIA => "merging images",
         KIND_COMPRESS_MEDIA => "compressing image",
+        KIND_COMPRESS_VIDEO => "compressing video",
         KIND_PUBLISH_CHANNEL | KIND_PUBLISH_ITEM => "publishing",
         KIND_FLUSH_CHANNEL => "Flushing queue",
         KIND_STORAGE_DRAIN => "uploading mirrors",
@@ -764,6 +788,7 @@ async fn run_kind(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         KIND_TAG_SUGGESTIONS => tag_suggestions::run(state, payload_i64(job)?, job.id).await,
         KIND_MERGE_MEDIA => media_merge::run(state, job).await,
         KIND_COMPRESS_MEDIA => media_merge::compress(state, job).await,
+        KIND_COMPRESS_VIDEO => video_compress::run(state, job).await,
         KIND_STORAGE_CLEANUP => {
             let confirmation: crate::storage::cleanup::Confirmation =
                 serde_json::from_str(job.payload.as_deref().unwrap_or_default())?;

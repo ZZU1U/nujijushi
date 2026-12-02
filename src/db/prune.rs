@@ -83,6 +83,8 @@ pub fn protected_hashes(
                     WHERE g.post_id NOT IN (SELECT value FROM json_each(?1))
                  UNION SELECT DISTINCT c.blob_hash FROM media_compressions c
                     WHERE c.post_id NOT IN (SELECT value FROM json_each(?1))
+                 UNION SELECT DISTINCT c.poster_hash FROM media_compressions c
+                    WHERE c.poster_hash IS NOT NULL
                  UNION SELECT DISTINCT m.poster_hash FROM media m WHERE m.poster_hash IS NOT NULL
                  UNION SELECT DISTINCT s.poster_hash FROM media_merge_sources s
                     WHERE s.poster_hash IS NOT NULL";

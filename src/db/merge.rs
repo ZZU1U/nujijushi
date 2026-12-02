@@ -61,6 +61,7 @@ pub fn referenced_blobs(conn: &Connection) -> Result<BTreeSet<String>> {
             UNION SELECT poster_hash FROM media_merge_sources WHERE poster_hash IS NOT NULL
             UNION SELECT blob_hash FROM media_merges
             UNION SELECT blob_hash FROM media_compressions
+            UNION SELECT poster_hash FROM media_compressions WHERE poster_hash IS NOT NULL
             UNION SELECT blob_hash FROM media_gallery_order
             UNION SELECT blob_hash FROM media_hidden_sources
         )",
@@ -280,8 +281,8 @@ fn merge_tables(tx: &Connection) -> Result<MergeReport> {
     report.gallery_rows += step(
         tx,
         "INSERT OR IGNORE INTO main.media_compressions
-             (post_id, first_ordinal, blob_hash, width, height)
-         SELECT pm.new, s.first_ordinal, s.blob_hash, s.width, s.height
+             (post_id, first_ordinal, blob_hash, width, height, poster_hash)
+         SELECT pm.new, s.first_ordinal, s.blob_hash, s.width, s.height, s.poster_hash
          FROM src.media_compressions s JOIN temp.map_post pm ON pm.old = s.post_id",
     )?;
     report.gallery_rows += step(
@@ -666,6 +667,48 @@ mod tests {
             .unwrap();
         drop(bundle);
         path
+    }
+
+    #[test]
+    fn progress_bundles_keep_video_compression_posters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut source = conn();
+        seed(&source);
+        source
+            .execute_batch(
+                "INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                     ('fitted-video', 'mp4', 12, '2026-11-01T00:00:00Z'),
+                     ('video-poster', 'jpg', 4, '2026-11-01T00:00:00Z');
+                 UPDATE media SET blob_hash = 'fitted-video', is_video = 1,
+                     poster_hash = 'video-poster' WHERE post_id = 2;
+                 INSERT INTO media_compressions
+                     (post_id, first_ordinal, blob_hash, width, height, poster_hash)
+                 VALUES (2, 0, 'fitted-video', 1280, 720, 'video-poster');",
+            )
+            .unwrap();
+        let path = bundle(&mut source, tmp.path(), "video-poster-bundle");
+        let mut target = conn();
+        seed_target(&target);
+        merge_progress(&mut target, &path, false).unwrap();
+        assert_eq!(
+            text(
+                &target,
+                "SELECT c.poster_hash FROM media_compressions c
+                 JOIN posts p ON p.id = c.post_id WHERE p.source_id = '2'"
+            ),
+            "video-poster"
+        );
+        assert_eq!(
+            text(&target, "SELECT ext FROM blobs WHERE hash = 'fitted-video'"),
+            "mp4"
+        );
+        assert_eq!(
+            count(
+                &target,
+                "SELECT COUNT(*) FROM blobs WHERE hash = 'video-poster'"
+            ),
+            1
+        );
     }
 
     #[test]

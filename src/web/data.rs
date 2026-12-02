@@ -430,8 +430,10 @@ pub(super) struct MediaView {
     pub hidden: bool,
     pub can_select: bool,
     pub can_compress: bool,
+    pub can_compress_video: bool,
     pub compressed: bool,
     pub over_photo_limit: bool,
+    pub over_upload_limit: bool,
     pub undo_id: Option<i64>,
     /// The full-resolution file was reclaimed locally and lives only in the
     /// storage sinks (`nujijushi storage restore` brings it back).

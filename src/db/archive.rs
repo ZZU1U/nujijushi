@@ -210,6 +210,30 @@ mod tests {
         }
     }
 
+    fn new_video(hash: &str, poster: Option<&str>) -> NewMedia {
+        NewMedia {
+            blob_hash: hash.into(),
+            ext: "mp4".into(),
+            mime: Some("video/mp4".into()),
+            width: Some(1280),
+            height: Some(720),
+            bytes: 500,
+            is_video: true,
+            poster_hash: poster.map(Into::into),
+            sensitive: false,
+            meta_json: None,
+        }
+    }
+
+    fn post_media(db: &Db, media: &[NewMedia]) -> i64 {
+        db.with(|conn| {
+            let post = NormalizedPost::new("pixiv", "p1");
+            let (id, _) = crate::db::posts::upsert(conn, &post, media)?;
+            Ok(id)
+        })
+        .unwrap()
+    }
+
     /// A post whose media items use the given (fresh) blob hashes.
     fn post(db: &Db, hashes: &[&str]) -> i64 {
         db.with(|conn| {
@@ -307,6 +331,62 @@ mod tests {
         // the compression output is a derivative, so it is an edit
         assert_eq!(by_hash["squeezed"].role, EDITS);
         assert_eq!(by_hash["squeezed"].file_name(), "edits/squeezed.png");
+    }
+
+    #[test]
+    fn a_video_derivative_is_an_edit_and_the_source_video_is_an_original() {
+        let db = db();
+        // the outgoing gallery holds the compressed MP4 at ordinal 0
+        let id = post_media(&db, &[new_video("encoded", Some("poster"))]);
+        db.with(|conn| {
+            blob(conn, "source", "mp4", 2_000);
+            // the source video is retained for undo; the compression row links
+            // the published MP4 and its locally derived poster frame
+            conn.execute(
+                "INSERT INTO media_merge_sources
+                 (post_id, ordinal, blob_hash, mime, width, height, is_video, poster_hash,
+                  sensitive, meta_json)
+                 VALUES (?1, 0, 'source', 'video/mp4', 1920, 1080, 1, 'poster', 0, NULL)",
+                params![id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO media_compressions
+                 (post_id, first_ordinal, blob_hash, width, height, poster_hash)
+                 VALUES (?1, 0, 'encoded', 1280, 720, 'poster')",
+                params![id],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        let archived = archive_of(&db, id);
+        let by_hash: std::collections::HashMap<&str, &ArchivedBlob> = archived
+            .iter()
+            .map(|blob| (blob.hash.as_str(), blob))
+            .collect();
+        assert_eq!(
+            archived.len(),
+            2,
+            "posters never leave the machine: {archived:?}"
+        );
+        assert_eq!(by_hash["encoded"].role, PUBLISHED);
+        assert_eq!(by_hash["encoded"].file_name(), "00.mp4");
+        assert_eq!(by_hash["source"].role, ORIGINALS);
+        assert_eq!(by_hash["source"].file_name(), "originals/source.mp4");
+        assert!(!by_hash.contains_key("poster"));
+
+        // hiding the derivative keeps its derivative role and still archives
+        // the original source video
+        let hidden = archive_without(&db, id, &["encoded"]);
+        let by_hash: std::collections::HashMap<&str, &ArchivedBlob> = hidden
+            .iter()
+            .map(|blob| (blob.hash.as_str(), blob))
+            .collect();
+        assert_eq!(by_hash["encoded"].role, EDITS);
+        assert_eq!(by_hash["encoded"].file_name(), "edits/encoded.mp4");
+        assert_eq!(by_hash["source"].role, ORIGINALS);
     }
 
     #[test]

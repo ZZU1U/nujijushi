@@ -81,6 +81,16 @@ pub(super) async fn action(
                 "A gallery edit is already queued for this post"
             }
         }
+        Some("compress_video") => {
+            job_id =
+                crate::jobs::create_compress_video_job(&ws.app, post_id, media_id(&form)?, version)
+                    .await?;
+            if job_id.is_some() {
+                "Video compression queued"
+            } else {
+                "A gallery edit is already queued for this post"
+            }
+        }
         Some(action @ ("hide" | "restore")) => {
             let media_id = media_id(&form)?;
             let hidden = action == "hide";
@@ -104,7 +114,7 @@ pub(super) async fn action(
                     crate::db::media_merges::undo_compression(conn, post_id, media_id, &version)
                 })
                 .await?;
-            "Image restored"
+            "Media restored"
         }
         Some("undo") => {
             let id = forms::field(&form, "merge_id")

@@ -38,7 +38,7 @@ pub struct AppState {
 See [.env.example](.env.example) for environment overrides. `AppState::open` creates
 the home layout, opens and migrates the DB, and builds the blob store and renderer.
 
-## Data model (SQLite, schema v25 via `PRAGMA user_version`)
+## Data model (SQLite, schema v28 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -61,6 +61,9 @@ the home layout, opens and migrates the DB, and builds the blob store and render
 | `0023_daily_watches.sql` | `watched_sources` | record the start of the last check and backfill older watch activity |
 | `0024_pixiv_watch_state.sql` | `watched_pixiv_seen`, `watched_sources`, `watched_items` | native Pixiv watch baseline, seen artwork IDs, and pending artwork absence counts |
 | `0025_post_caption_url.sql` | `posts` | optional attribution URL for outgoing captions |
+| `0026_mirror_files.sql` | `mirror_files` | exact per-sink file ledger and local reclamation state |
+| `0027_post_keep_local.sql` | `posts` | local retention window after restoring an archived post |
+| `0028_media_compression_poster.sql` | `media_compressions` | optional poster hash for reversible MP4 publishing derivatives |
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. SQLite
@@ -309,7 +312,11 @@ ID cursor. The card badge identifies Telegram submissions from guests.
 * `jobs/tag_suggestions/` sends still images to FoidFinder on loopback. The optional
   Danbooru fallback resolves character names and franchise metadata. Reviews,
   supporting image positions, and catalog mappings are stored in SQLite.
-* `jobs/media_merge.rs` creates a merged image or compressed derivative. The gallery
+* `jobs/media_merge.rs` creates a merged image or compressed image derivative;
+  `jobs/video_compress.rs` prepares a verified, size-bounded H.264/AAC MP4 with
+  `ffmpeg` and `ffprobe`. Video fitting is an explicit background gallery edit,
+  not part of import or a publishing request. It retains the original video in
+  the same undo-source model as still-image compression. The gallery
   edit and job success commit together. `db::media_merges::outgoing_post` applies
   hidden items and active derivatives for publishing, mirrors, and share exports.
   The archive retains source blobs for undo and full backups. Re-imports preserve

@@ -29,6 +29,8 @@ Admins from `[access] admins` or the database get the admin app. Listed guests a
 
 Use **Save changes** in **Details** to update the post and its manual tags. **Captions** refreshes on the same page using the saved details and tags.
 
+The artwork strip is a viewer. Gallery fixes such as **Fit video to Telegram** and **Undo compression** stay in the desktop post gallery, where the corner menu also shows when a video exceeds the upload limit.
+
 ## Notes
 
 Reopening the app generates fresh `initData`; rotating the UI token invalidates outstanding app sessions and tickets. Sessions and tickets are stateless and last up to 12 hours, so removing an admin takes effect for new sign-ins immediately but an already-issued session can remain valid until it expires.

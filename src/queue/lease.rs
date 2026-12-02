@@ -42,6 +42,7 @@ pub async fn acquire_for_gallery(
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             if !queue_db::matches_target(&tx, queue_id, post_id, &target)?
                 || crate::db::media_merges::current_revision(&tx, post_id)? != revision
+                || crate::db::media_merges::active_gallery_edit(&tx, post_id)?
             {
                 return Ok(false);
             }

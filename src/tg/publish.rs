@@ -104,6 +104,78 @@ impl PublishPlan {
     }
 }
 
+/// Why the archive cannot upload a post's artwork as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaBlocker {
+    Missing {
+        index: usize,
+    },
+    TooLarge {
+        index: usize,
+        bytes: u64,
+        limit: u64,
+        is_video: bool,
+    },
+}
+
+impl MediaBlocker {
+    /// The actionable sentence shown in CLI output, queue errors and the web UI.
+    pub fn message(&self, post_id: i64) -> String {
+        match self {
+            MediaBlocker::Missing { .. } => format!(
+                "post #{post_id} media is not on this machine. \
+                 Restore it first: nujijushi storage restore --post {post_id}"
+            ),
+            MediaBlocker::TooLarge {
+                index,
+                bytes,
+                limit,
+                is_video,
+            } => {
+                let remedy = if *is_video {
+                    "Use Fit video to Telegram, hide the video, or configure a local Bot API server for large originals."
+                } else {
+                    "Use Fit to Telegram or hide the image."
+                };
+                format!(
+                    "Post #{post_id} artwork {} is {bytes} bytes; the upload limit is {limit} bytes. {remedy}",
+                    index + 1
+                )
+            }
+        }
+    }
+}
+
+/// Check every outgoing artwork against the local archive and the configured
+/// upload limits, without touching Telegram.
+///
+/// This is the single media-preflight decision: `build_plan` turns a blocker
+/// into the actionable error an explicit publish returns, while the scheduler
+/// uses it to skip and note a queued row so the rest of the queue can publish.
+pub fn media_blocker(state: &AppState, post: &Post) -> Result<Option<MediaBlocker>> {
+    for (index, media) in post.media.iter().enumerate() {
+        let path = state.blobs.path_for(&media.blob_hash, &media.ext);
+        if !path.is_file() {
+            return Ok(Some(MediaBlocker::Missing { index }));
+        }
+        let bytes = std::fs::metadata(&path)?.len();
+        let limit = if media.is_video {
+            state.cfg.telegram_upload_limit()
+        } else {
+            crate::media::compress::photo_limit(state.cfg.max_upload_bytes)
+        };
+        if bytes > limit {
+            return Ok(Some(MediaBlocker::TooLarge {
+                index,
+                bytes,
+                limit,
+                is_video: media.is_video,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 /// Build everything needed to publish a post, without touching Telegram.
 pub fn build_plan(
     state: &AppState,
@@ -127,34 +199,8 @@ pub fn build_plan(
     // a media retention pass may have reclaimed the local files of an old
     // sent post; publishing must fail here, before the lease, instead of
     // sending half an album and leaving an unknown send behind
-    for (index, media) in post.media.iter().enumerate() {
-        let path = state.blobs.path_for(&media.blob_hash, &media.ext);
-        if !path.is_file() {
-            return Err(Error::invalid(format!(
-                "post #{} media is not on this machine. \
-                 Restore it first: nujijushi storage restore --post {}",
-                post.id, post.id
-            )));
-        }
-        let bytes = std::fs::metadata(&path)?.len();
-        let limit = if media.is_video {
-            state.cfg.telegram_upload_limit()
-        } else {
-            crate::media::compress::photo_limit(state.cfg.max_upload_bytes)
-        };
-        if bytes > limit {
-            let remedy = if media.is_video {
-                "Use Fit video to Telegram, hide the video, or configure a local Bot API server for large originals."
-            } else {
-                "Use Fit to Telegram or hide the image."
-            };
-            return Err(Error::invalid(format!(
-                "Post #{} artwork {} is {} bytes; the upload limit is {limit} bytes. {remedy}",
-                post.id,
-                index + 1,
-                bytes,
-            )));
-        }
+    if let Some(blocker) = media_blocker(state, post)? {
+        return Err(Error::invalid(blocker.message(post.id)));
     }
 
     let messages = groups
@@ -287,6 +333,29 @@ fn channel_lock_name(channel_id: i64) -> String {
     format!("publish-channel-{channel_id}.lock")
 }
 
+/// Snapshot the outgoing gallery, or `None` while a gallery edit is pending.
+///
+/// `publish_snapshot` refuses an active merge/compression. The publisher treats
+/// that as a normal "not now" instead of a flush-stopping error; re-reading the
+/// typed job state after any failure also covers an edit that started while the
+/// snapshot was being taken.
+async fn outgoing_snapshot(state: &AppState, post_id: i64) -> Result<Option<(Post, String)>> {
+    let snapshot = state
+        .db
+        .call(move |conn| crate::db::media_merges::publish_snapshot(conn, post_id))
+        .await;
+    match snapshot {
+        Ok(snapshot) => Ok(Some(snapshot)),
+        Err(error) => {
+            let editing = state
+                .db
+                .call(move |conn| crate::db::media_merges::active_gallery_edit(conn, post_id))
+                .await?;
+            if editing { Ok(None) } else { Err(error) }
+        }
+    }
+}
+
 /// Publish the next post for a channel (dry run still selects and renders).
 pub async fn publish_channel(
     state: &AppState,
@@ -328,24 +397,23 @@ pub async fn publish_channel(
     let mut candidates: Vec<(crate::model::QueueItem, Post, Decision, String)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut saw_queued = false;
+    let mut after = None;
     // The page query is repeated until the slot is full; without this, a small
     // queue would be added several times and bias the weighted selection.
     let mut seen: HashSet<i64> = HashSet::new();
 
-    // Fill the *slot*, not just the first page: a veto marks the row `skipped`,
-    // which removes it from the queued set, so the next pass sees fresh rows
-    // instead of the run giving up after one page of unusable candidates.
+    // Fill the slot across pages. Unready items remain queued, so a keyset
+    // cursor must advance past them instead of repeatedly loading page one.
     while candidates.len() < want {
         let channel_id = channel.id;
         let page = state
             .db
-            .call(move |conn| {
-                queue_db::list(conn, channel_id, &[QueueState::Queued], CANDIDATE_PAGE)
-            })
+            .call(move |conn| queue_db::queued_after(conn, channel_id, after, CANDIDATE_PAGE))
             .await?;
         if page.is_empty() {
             break;
         }
+        after = page.last().map(|item| item.id);
         saw_queued = true;
         let mut progressed = false;
         for item in page {
@@ -353,12 +421,16 @@ pub async fn publish_channel(
                 continue;
             }
             let post_id = item.post_id;
-            let (post, revision) = match state
-                .db
-                .call(move |conn| crate::db::media_merges::publish_snapshot(conn, post_id))
-                .await
-            {
-                Ok(snapshot) => snapshot,
+            let (post, revision) = match outgoing_snapshot(state, post_id).await {
+                Ok(Some(snapshot)) => snapshot,
+                Ok(None) => {
+                    skipped.push(format!(
+                        "queue #{}: a gallery edit is still in progress",
+                        item.id
+                    ));
+                    progressed = true;
+                    continue;
+                }
                 Err(err) => {
                     tracing::warn!(post = post_id, "cannot load queued post: {err}");
                     continue;
@@ -383,6 +455,23 @@ pub async fn publish_channel(
                     .call(move |conn| queue_db::skip_with_reason(conn, queue_id, &reason_owned))
                     .await?;
                 skipped.push(format!("queue #{queue_id}: {reason}"));
+                progressed = true;
+                continue;
+            }
+            // Unpublishable media stays queued: fitting or restoring it must be
+            // able to make the row eligible later. Note the reason and let the
+            // rest of the page (and later pages) provide a publishable candidate.
+            if let Some(blocker) = media_blocker(state, &post)? {
+                let queue_id = item.id;
+                let note = blocker.message(post.id);
+                if !dry_run {
+                    let stored = note.clone();
+                    state
+                        .db
+                        .call(move |conn| queue_db::note_unready(conn, queue_id, &stored))
+                        .await?;
+                }
+                skipped.push(format!("queue #{queue_id}: {note}"));
                 progressed = true;
                 continue;
             }
@@ -498,12 +587,11 @@ async fn publish_queued_item(
     dry_run: bool,
 ) -> Result<PublishOutcome> {
     let queue_id = item.id;
-    let (post, revision) = {
-        let id = item.post_id;
-        state
-            .db
-            .call(move |conn| crate::db::media_merges::publish_snapshot(conn, id))
-            .await?
+    let Some((post, revision)) = outgoing_snapshot(state, item.post_id).await? else {
+        return Ok(PublishOutcome::AllSkipped(vec![format!(
+            "queue #{queue_id}: a gallery edit is still in progress for post #{}",
+            item.post_id
+        )]));
     };
     let rules = state.db.call(|conn| tag_db::TagRules::load(conn)).await?;
     let decision = nsfw::evaluate(&post, channel, &rules);
@@ -621,7 +709,9 @@ async fn flush_item(state: &AppState, target: &str, queued: QueueItem) -> Result
     };
     match publish_queued_item(state, &channel, &item, false).await? {
         PublishOutcome::Published { .. } => Ok(true),
-        PublishOutcome::AllSkipped(_) => Ok(false),
+        // A policy veto, an active gallery edit, or a lease/revision race is a
+        // normal skip; only a real send failure stops the flush.
+        PublishOutcome::AllSkipped(_) | PublishOutcome::NotDue(_) => Ok(false),
         outcome => Err(Error::other(outcome.describe())),
     }
 }

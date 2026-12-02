@@ -36,7 +36,7 @@ pub(crate) fn candidates(conn: &Connection, cutoff: DateTime<Utc>) -> Result<Vec
                     AND q.state NOT IN ('sent', 'skipped'))
                 AND NOT EXISTS(SELECT 1 FROM mirrors m WHERE m.post_id = p.id AND m.state <> 'done')
                 AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.post_id = p.id
-                    AND j.kind IN ('merge_media', 'compress_media', 'suggest_tags')
+                    AND j.kind IN ('merge_media', 'compress_media', 'compress_video', 'suggest_tags')
                     AND j.state IN ('pending', 'running'))
          )
          SELECT id, has_edits, suggestions, job_id, latest, updated_at FROM candidates

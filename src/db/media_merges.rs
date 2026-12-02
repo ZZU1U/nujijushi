@@ -13,6 +13,10 @@ use crate::error::{Error, Result};
 use crate::media::compress::Compression;
 use crate::model::MediaItem;
 
+/// The gallery-edit job kind for replacing one outgoing video with an MP4
+/// derivative. The source video stays in [`media_merge_sources`] for undo.
+pub const KIND_COMPRESS_VIDEO: &str = "compress_video";
+
 struct Merge {
     id: i64,
     members: Vec<usize>,
@@ -148,11 +152,12 @@ fn layout(
 
 fn compressions(conn: &Connection, post_id: i64) -> Result<HashMap<usize, NewMedia>> {
     let mut statement = conn.prepare(
-        "SELECT c.first_ordinal, c.blob_hash, c.width, c.height, b.bytes
+        "SELECT c.first_ordinal, c.blob_hash, c.width, c.height, b.bytes, b.ext, c.poster_hash
          FROM media_compressions c JOIN blobs b ON b.hash = c.blob_hash WHERE c.post_id = ?1",
     )?;
     Ok(statement
         .query_map([post_id], |row| {
+            let ext: String = row.get(5)?;
             Ok((
                 row.get::<_, u32>(0)? as usize,
                 NewMedia {
@@ -160,10 +165,10 @@ fn compressions(conn: &Connection, post_id: i64) -> Result<HashMap<usize, NewMed
                     width: row.get(2)?,
                     height: row.get(3)?,
                     bytes: row.get(4)?,
-                    ext: "jpg".into(),
-                    mime: Some("image/jpeg".into()),
-                    is_video: false,
-                    poster_hash: None,
+                    mime: crate::blob::mime_for(&ext).map(str::to_owned),
+                    is_video: crate::blob::is_video_ext(&ext),
+                    ext,
+                    poster_hash: row.get(6)?,
                     sensitive: false,
                     meta_json: None,
                 },
@@ -189,7 +194,12 @@ fn rebuild(conn: &Connection, post_id: i64, sources: &[NewMedia]) -> Result<()> 
         item.sensitive = members.iter().any(|&index| sources[index].sensitive);
         if let Some(mut replacement) = compressed.remove(&start) {
             replacement.sensitive = item.sensitive;
-            replacement.meta_json = item.meta_json;
+            replacement.meta_json = item.meta_json.clone();
+            // An image derivative has no poster of its own; a video keeps the
+            // frame that was captured from its source unless the edit supplied one.
+            if replacement.is_video && replacement.poster_hash.is_none() {
+                replacement.poster_hash = item.poster_hash.clone();
+            }
             item = replacement;
         }
         active.push(item);
@@ -298,6 +308,7 @@ pub(super) fn refresh(conn: &Connection, post_id: i64, imported: &[NewMedia]) ->
                 &item.blob_hash,
                 item.width,
                 item.height,
+                item.poster_hash.as_deref(),
             )?;
         }
         rebuild(conn, post_id, imported)?;
@@ -496,6 +507,13 @@ pub fn publish_snapshot(
     post_id: i64,
 ) -> Result<(crate::model::Post, String)> {
     let tx = conn.transaction()?;
+    // A queued merge/compression must finish before a lease can snapshot the
+    // gallery; the edit and the send would otherwise race on the same media.
+    if active_gallery_edit(&tx, post_id)? {
+        return Err(Error::invalid(
+            "Wait for the gallery edit to finish before publishing",
+        ));
+    }
     let post = posts::get(&tx, post_id)?;
     let revision = edit_version(&tx, post_id, &post.media)?;
     let outgoing = outgoing(&tx, post)?;
@@ -627,6 +645,19 @@ fn update_mirror_visibility(conn: &Connection, post_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Gallery edits must not replace media that a lease is already sending.
+fn ensure_not_sending(conn: &Connection, post_id: i64, action: &str) -> Result<()> {
+    if super::queue::for_post(conn, post_id)?
+        .iter()
+        .any(|(_, _, state)| *state == crate::model::QueueState::Sending)
+    {
+        return Err(Error::invalid(format!(
+            "Wait for the current send to finish before {action}"
+        )));
+    }
+    Ok(())
+}
+
 pub fn undo(conn: &mut Connection, post_id: i64, merge_id: i64, version: &str) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     verify_gallery(&tx, post_id, &posts::media(&tx, post_id)?, version)?;
@@ -683,6 +714,10 @@ fn media_position(media: &[MediaItem], media_id: i64) -> Result<usize> {
         .iter()
         .position(|item| item.id == media_id)
         .ok_or_else(|| Error::invalid("The image is no longer in the gallery"))
+}
+
+fn editable_video(item: &MediaItem) -> bool {
+    item.is_video && crate::blob::is_video_ext(&item.ext)
 }
 
 fn source_position(
@@ -865,6 +900,7 @@ pub(crate) fn apply_batch_compression(
             &output.hash,
             output.width,
             output.height,
+            None,
         )?;
         saved += 1;
     }
@@ -904,6 +940,7 @@ pub fn finish_compression(
         &output.hash,
         output.width,
         output.height,
+        None,
     )?;
     rebuild(&tx, intent.post_id, &sources)?;
     let message = format!(
@@ -916,6 +953,143 @@ pub fn finish_compression(
     jobs::progress(&tx, job_id, 1, 1)?;
     jobs::set_state(&tx, job_id, "done", Some(&message))?;
     requeue_mirrors(&tx, intent.post_id);
+    tx.commit()?;
+    Ok(message)
+}
+
+/// Queue the replacement of one outgoing video with an MP4 derivative.
+///
+/// The job payload is `"{media_id}:{version}"`; the source video is retained
+/// for undo, exactly like a still-image compression. Returns `None` when a
+/// gallery edit is already pending or running for this post.
+pub fn enqueue_video_compression(
+    conn: &mut Connection,
+    post_id: i64,
+    media_id: i64,
+    version: &str,
+) -> Result<Option<i64>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let media = posts::media(&tx, post_id)?;
+    verify_gallery(&tx, post_id, &media, version)?;
+    let index = media_position(&media, media_id)?;
+    if !editable_video(&media[index]) {
+        return Err(Error::invalid("Select a video to compress"));
+    }
+    ensure_not_sending(&tx, post_id, "compressing the video")?;
+    if active_gallery_edit(&tx, post_id)? {
+        return Ok(None);
+    }
+    let payload = format!("{media_id}:{version}");
+    let job_id = jobs::create(&tx, KIND_COMPRESS_VIDEO, &payload, 1)?;
+    jobs::attach_post(&tx, job_id, post_id)?;
+    tx.commit()?;
+    Ok(Some(job_id))
+}
+
+/// The retained source video for an outgoing position.
+///
+/// A second compression feeds the original video again, never the current
+/// derivative, so quality does not degrade across repeated edits.
+pub fn video_compression_input(
+    conn: &Connection,
+    post_id: i64,
+    media_id: i64,
+    version: &str,
+) -> Result<NewMedia> {
+    let media = posts::media(conn, post_id)?;
+    verify_gallery(conn, post_id, &media, version)?;
+    let index = media_position(&media, media_id)?;
+    if !editable_video(&media[index]) {
+        return Err(Error::invalid("Select a video to compress"));
+    }
+    let source = compression_sources(conn, post_id, &media)?
+        .into_iter()
+        .nth(index)
+        .ok_or_else(|| Error::invalid("Invalid gallery layout"))?;
+    if !(source.is_video && crate::blob::is_video_ext(&source.ext)) {
+        return Err(Error::invalid(
+            "The original video is no longer in the archive",
+        ));
+    }
+    Ok(source)
+}
+
+/// A staged MP4 rendition of one outgoing video.
+pub struct VideoRendition<'a> {
+    /// The encoded MP4 on disk. It is ingested inside the completion
+    /// transaction, so the blob and its gallery row commit together.
+    pub path: &'a std::path::Path,
+    /// Encoded display dimensions. Zero falls back to the source dimensions.
+    pub width: u32,
+    pub height: u32,
+    /// A JPEG poster frame already recorded in the blob store. `None` keeps the
+    /// source video's poster, which still represents the compressed video.
+    pub poster_hash: Option<&'a str>,
+}
+
+/// Commit an encoded MP4 as the outgoing item at the intent's position.
+///
+/// The source video remains in [`media_merge_sources`], so [`undo_compression`]
+/// restores it. The queue, gallery revision and job state are checked in the
+/// same transaction as the replacement.
+pub fn finish_video_compression(
+    conn: &mut Connection,
+    store: &BlobStore,
+    job_id: i64,
+    intent: &Intent<'_>,
+    rendition: VideoRendition<'_>,
+) -> Result<String> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    verify_running(&tx, job_id)?;
+    let media = posts::media(&tx, intent.post_id)?;
+    verify_gallery(&tx, intent.post_id, &media, intent.version)?;
+    let index = media_position(&media, intent.first_id)?;
+    if !editable_video(&media[index]) {
+        return Err(Error::invalid("Select a video to compress"));
+    }
+    ensure_not_sending(&tx, intent.post_id, "compressing the video")?;
+    let output = store.ingest_file(rendition.path, Some("mp4"))?;
+    let message = if output.hash == media[index].blob_hash {
+        "The gallery already has this compressed video".to_string()
+    } else {
+        let sources = retain_sources(&tx, intent.post_id, &media)?;
+        let first = source_position(&tx, intent.post_id, &sources, index)?;
+        let original = &sources[first];
+        // A new poster only survives repeated rebuilds when it is stored with
+        // the compression row; without one the source poster keeps working.
+        let poster = rendition
+            .poster_hash
+            .filter(|hash| !hash.is_empty())
+            .map(str::to_owned)
+            .or_else(|| original.poster_hash.clone());
+        let width = (rendition.width != 0)
+            .then_some(rendition.width)
+            .or(original.width);
+        let height = (rendition.height != 0)
+            .then_some(rendition.height)
+            .or(original.height);
+        store.record(&tx, &output)?;
+        save_compression(
+            &tx,
+            intent.post_id,
+            first,
+            &output.hash,
+            width,
+            height,
+            poster.as_deref(),
+        )?;
+        rebuild(&tx, intent.post_id, &sources)?;
+        requeue_mirrors(&tx, intent.post_id);
+        format!(
+            "Saved {}×{} MP4 · {:.1} → {:.1} MiB",
+            width.unwrap_or_default(),
+            height.unwrap_or_default(),
+            media[index].bytes as f64 / 1_048_576.0,
+            output.bytes as f64 / 1_048_576.0,
+        )
+    };
+    jobs::progress(&tx, job_id, 1, 1)?;
+    jobs::set_state(&tx, job_id, "done", Some(&message))?;
     tx.commit()?;
     Ok(message)
 }
@@ -1058,11 +1232,20 @@ pub fn latest_job(conn: &Connection, post_id: i64) -> Result<Option<jobs::Job>> 
     let compression = last_of_kind(
         "SELECT id FROM jobs WHERE post_id = ?1 AND kind = 'compress_media' ORDER BY id DESC LIMIT 1",
     )?;
+    let video = last_of_kind(
+        "SELECT id FROM jobs WHERE post_id = ?1 AND kind = 'compress_video' ORDER BY id DESC LIMIT 1",
+    )?;
     merge
         .max(compression)
+        .max(video)
         .map(|id| jobs::get(conn, id))
         .transpose()
         .map(Option::flatten)
+}
+
+/// Whether a merge or compression (including video) is pending or running.
+pub fn active_gallery_edit(conn: &Connection, post_id: i64) -> Result<bool> {
+    Ok(latest_job(conn, post_id)?.is_some_and(|job| job.is_active()))
 }
 
 pub fn enqueue(
@@ -1214,13 +1397,16 @@ fn save_compression(
     hash: &str,
     width: Option<u32>,
     height: Option<u32>,
+    poster_hash: Option<&str>,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO media_compressions (post_id, first_ordinal, blob_hash, width, height)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO media_compressions
+             (post_id, first_ordinal, blob_hash, width, height, poster_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (post_id, first_ordinal) DO UPDATE SET
-            blob_hash = excluded.blob_hash, width = excluded.width, height = excluded.height",
-        params![post_id, first as i64, hash, width, height],
+            blob_hash = excluded.blob_hash, width = excluded.width,
+            height = excluded.height, poster_hash = excluded.poster_hash",
+        params![post_id, first as i64, hash, width, height, poster_hash],
     )?;
     Ok(())
 }
@@ -1235,6 +1421,8 @@ const ORPHAN_BLOBS: &str = "FROM blobs b
            AND NOT EXISTS (SELECT 1 FROM media_merges m WHERE m.blob_hash = b.hash
                AND m.post_id NOT IN (SELECT value FROM json_each(?1)))
            AND NOT EXISTS (SELECT 1 FROM media_compressions c WHERE c.blob_hash = b.hash
+               AND c.post_id NOT IN (SELECT value FROM json_each(?1)))
+           AND NOT EXISTS (SELECT 1 FROM media_compressions c WHERE c.poster_hash = b.hash
                AND c.post_id NOT IN (SELECT value FROM json_each(?1)))";
 
 pub(crate) fn projected_orphan_blobs(
@@ -1268,4 +1456,374 @@ pub(crate) fn known_blob_hashes(conn: &Connection) -> Result<HashSet<String>> {
 pub(crate) fn forget_blob(conn: &Connection, hash: &str) -> Result<()> {
     conn.execute("DELETE FROM blobs WHERE hash = ?1", [hash])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use crate::source::NormalizedPost;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        db: Db,
+        store: BlobStore,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("t.sqlite3")).unwrap();
+        let store = BlobStore::new(dir.path().join("blobs"), dir.path().join("thumbs")).unwrap();
+        Fixture { dir, db, store }
+    }
+
+    fn still(hash: &str) -> NewMedia {
+        NewMedia {
+            blob_hash: hash.into(),
+            ext: "png".into(),
+            mime: Some("image/png".into()),
+            width: Some(8),
+            height: Some(8),
+            bytes: 10,
+            is_video: false,
+            poster_hash: None,
+            sensitive: false,
+            meta_json: None,
+        }
+    }
+
+    fn video(hash: &str, poster: Option<&str>, sensitive: bool) -> NewMedia {
+        NewMedia {
+            blob_hash: hash.into(),
+            ext: "mp4".into(),
+            mime: Some("video/mp4".into()),
+            width: Some(1920),
+            height: Some(1080),
+            bytes: 2_000_000,
+            is_video: true,
+            poster_hash: poster.map(Into::into),
+            sensitive,
+            meta_json: Some(r#"{"source":"pawchive"}"#.into()),
+        }
+    }
+
+    struct VideoEdit<'a> {
+        job: i64,
+        post_id: i64,
+        media_id: i64,
+        version: &'a str,
+        path: &'a std::path::Path,
+        width: u32,
+        height: u32,
+        poster_hash: Option<&'a str>,
+    }
+
+    impl Fixture {
+        fn post(&self, media: &[NewMedia]) -> i64 {
+            self.db
+                .with(|conn| {
+                    let source_id = media
+                        .first()
+                        .map(|item| item.blob_hash.clone())
+                        .unwrap_or_default();
+                    let post = NormalizedPost::new("pixiv", source_id);
+                    let (id, created) = posts::upsert(conn, &post, media)?;
+                    assert!(created);
+                    Ok(id)
+                })
+                .unwrap()
+        }
+
+        fn media(&self, post_id: i64) -> Vec<MediaItem> {
+            self.db.with(|conn| posts::media(conn, post_id)).unwrap()
+        }
+
+        fn version(&self, post_id: i64) -> String {
+            self.db
+                .with(|conn| current_revision(conn, post_id))
+                .unwrap()
+        }
+
+        fn blob(&self, hash: &str, ext: &str, bytes: i64) {
+            self.db
+                .with(|conn| {
+                    conn.execute(
+                        "INSERT INTO blobs (hash, ext, bytes, created_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![hash, ext, bytes, crate::db::fmt_ts(chrono::Utc::now())],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        fn running_job(&self, post_id: i64, media_id: i64, version: &str) -> i64 {
+            let job = self
+                .db
+                .with(|conn| enqueue_video_compression(conn, post_id, media_id, version))
+                .unwrap()
+                .expect("job queued");
+            self.db
+                .with(|conn| jobs::set_state(conn, job, "running", None))
+                .unwrap();
+            job
+        }
+
+        fn finish(&self, edit: VideoEdit<'_>) -> String {
+            self.db
+                .with(|conn| {
+                    finish_video_compression(
+                        conn,
+                        &self.store,
+                        edit.job,
+                        &Intent {
+                            post_id: edit.post_id,
+                            first_id: edit.media_id,
+                            last_id: edit.media_id,
+                            version: edit.version,
+                            selected: None,
+                        },
+                        VideoRendition {
+                            path: edit.path,
+                            width: edit.width,
+                            height: edit.height,
+                            poster_hash: edit.poster_hash,
+                        },
+                    )
+                })
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn video_compression_replaces_the_outgoing_item_and_keeps_the_source() {
+        let f = fixture();
+        let post_id = f.post(&[
+            video("source-video", Some("source-poster"), true),
+            still("still"),
+        ]);
+        let original = f.media(post_id);
+        let version = f.version(post_id);
+        let job = f.running_job(post_id, original[0].id, &version);
+
+        // A send cannot snapshot the gallery while the edit is in flight.
+        let error =
+            f.db.with(|conn| publish_snapshot(conn, post_id))
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("gallery edit to finish"),
+            "{error}"
+        );
+
+        // a second request for the same post is refused while the edit is active
+        assert!(
+            f.db.with(|conn| enqueue_video_compression(conn, post_id, original[0].id, &version))
+                .unwrap()
+                .is_none()
+        );
+
+        let path = f.dir.path().join("encoded.mp4");
+        std::fs::write(&path, b"encoded video bytes").unwrap();
+        let message = f.finish(VideoEdit {
+            job,
+            post_id,
+            media_id: original[0].id,
+            version: &version,
+            path: &path,
+            width: 1280,
+            height: 720,
+            poster_hash: None,
+        });
+        assert!(message.contains("MP4"), "got {message}");
+        assert_eq!(
+            message,
+            format!(
+                "Saved 1280×720 MP4 · {:.1} → {:.1} MiB",
+                2_000_000.0 / 1_048_576.0,
+                b"encoded video bytes".len() as f64 / 1_048_576.0,
+            )
+        );
+
+        let outgoing = f.media(post_id);
+        let expected = blake3::hash(b"encoded video bytes").to_hex().to_string();
+        assert_eq!(outgoing[0].blob_hash, expected);
+        assert_eq!(outgoing[0].ext, "mp4");
+        assert_eq!(outgoing[0].mime.as_deref(), Some("video/mp4"));
+        assert!(outgoing[0].is_video);
+        assert_eq!(outgoing[0].width, Some(1280));
+        assert_eq!(outgoing[0].height, Some(720));
+        assert_eq!(outgoing[0].poster_hash.as_deref(), Some("source-poster"));
+        assert!(outgoing[0].sensitive);
+        assert_eq!(
+            outgoing[0].meta_json.as_deref(),
+            Some(r#"{"source":"pawchive"}"#)
+        );
+        // the second artwork item is untouched
+        assert_eq!(outgoing[1].blob_hash, "still");
+
+        // A second compression reads the retained original, not the derivative.
+        let version = f.version(post_id);
+        let again =
+            f.db.with(|conn| video_compression_input(conn, post_id, outgoing[0].id, &version))
+                .unwrap();
+        assert_eq!(again.blob_hash, "source-video");
+        assert_eq!(again.ext, "mp4");
+        assert_eq!(again.poster_hash.as_deref(), Some("source-poster"));
+
+        // the original video is retained for undo with its metadata intact
+        let sources = f.db.with(|conn| sources(conn, post_id)).unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].blob_hash, "source-video");
+        assert_eq!(sources[0].bytes, 2_000_000);
+        assert_eq!(sources[0].poster_hash.as_deref(), Some("source-poster"));
+
+        let stored = f.db.with(|conn| compressions(conn, post_id)).unwrap();
+        assert_eq!(stored[&0].ext, "mp4");
+        assert!(stored[&0].is_video);
+        assert_eq!(stored[&0].poster_hash.as_deref(), Some("source-poster"));
+
+        let job = f.db.with(|conn| jobs::get(conn, job)).unwrap().unwrap();
+        assert_eq!(job.state, "done");
+        assert_eq!(job.progress, 1);
+        assert_eq!(job.total, 1);
+        assert!(f.db.with(|conn| publish_snapshot(conn, post_id)).is_ok());
+    }
+
+    #[test]
+    fn a_supplied_poster_survives_a_reimport_rebuild() {
+        let f = fixture();
+        let post_id = f.post(&[
+            video("source-video", Some("source-poster"), false),
+            still("still"),
+        ]);
+        let original = f.media(post_id);
+        let version = f.version(post_id);
+        let job = f.running_job(post_id, original[0].id, &version);
+        f.blob("encoded-poster", "jpg", 128);
+
+        let path = f.dir.path().join("encoded.mp4");
+        std::fs::write(&path, b"another encoded video").unwrap();
+        f.finish(VideoEdit {
+            job,
+            post_id,
+            media_id: original[0].id,
+            version: &version,
+            path: &path,
+            width: 640,
+            height: 360,
+            poster_hash: Some("encoded-poster"),
+        });
+        assert_eq!(
+            f.media(post_id)[0].poster_hash.as_deref(),
+            Some("encoded-poster")
+        );
+
+        // Re-importing the same source hashes with refreshed metadata rebuilds
+        // the gallery; the derivative and its poster stay in place.
+        let mut imported = vec![
+            video("source-video", Some("source-poster"), false),
+            still("still"),
+        ];
+        imported[0].width = Some(1080);
+        imported[0].height = Some(608);
+        f.db.with(|conn| refresh(conn, post_id, &imported)).unwrap();
+
+        let outgoing = f.media(post_id);
+        assert!(outgoing[0].is_video);
+        assert_eq!(outgoing[0].width, Some(640));
+        assert_eq!(outgoing[0].height, Some(360));
+        assert_eq!(outgoing[0].poster_hash.as_deref(), Some("encoded-poster"));
+        let sources = f.db.with(|conn| sources(conn, post_id)).unwrap();
+        assert_eq!(sources[0].blob_hash, "source-video");
+        assert_eq!(sources[0].width, Some(1080));
+    }
+
+    #[test]
+    fn undo_restores_the_original_video_and_its_poster() {
+        let f = fixture();
+        let post_id = f.post(&[
+            video("source-video", Some("source-poster"), true),
+            still("still"),
+        ]);
+        let original = f.media(post_id);
+        let version = f.version(post_id);
+        let job = f.running_job(post_id, original[0].id, &version);
+        let path = f.dir.path().join("encoded.mp4");
+        std::fs::write(&path, b"encoded video for undo").unwrap();
+        f.finish(VideoEdit {
+            job,
+            post_id,
+            media_id: original[0].id,
+            version: &version,
+            path: &path,
+            width: 1024,
+            height: 576,
+            poster_hash: None,
+        });
+
+        let derivative = f.media(post_id);
+        let derivative_id = derivative[0].id;
+        let version = f.version(post_id);
+        f.db.with(|conn| undo_compression(conn, post_id, derivative_id, &version))
+            .unwrap();
+
+        let restored = f.media(post_id);
+        assert_eq!(restored[0].blob_hash, "source-video");
+        assert_eq!(restored[0].ext, "mp4");
+        assert_eq!(restored[0].mime.as_deref(), Some("video/mp4"));
+        assert!(restored[0].is_video);
+        assert_eq!(restored[0].width, Some(1920));
+        assert_eq!(restored[0].height, Some(1080));
+        assert_eq!(restored[0].poster_hash.as_deref(), Some("source-poster"));
+        assert!(restored[0].sensitive);
+        assert_eq!(restored[1].blob_hash, "still");
+        assert!(
+            f.db.with(|conn| compressions(conn, post_id))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(f.db.with(|conn| sources(conn, post_id)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn video_compression_rejects_stills_stale_versions_and_live_sends() {
+        let f = fixture();
+        let still_post = f.post(&[still("still")]);
+        let still_media = f.media(still_post);
+        let version = f.version(still_post);
+        let error = f
+            .db
+            .with(|conn| enqueue_video_compression(conn, still_post, still_media[0].id, &version))
+            .unwrap_err();
+        assert!(error.to_string().contains("Select a video"), "{error}");
+
+        let post_id = f.post(&[video("source-video", None, false)]);
+        let media = f.media(post_id);
+        let stale = "0".repeat(64);
+        let error =
+            f.db.with(|conn| enqueue_video_compression(conn, post_id, media[0].id, &stale))
+                .unwrap_err();
+        assert!(error.to_string().contains("gallery changed"), "{error}");
+
+        f.db.with(|conn| {
+            conn.execute(
+                "INSERT INTO channels (title, tg_id, created_at) VALUES ('c', '-1', ?1)",
+                [crate::db::fmt_ts(chrono::Utc::now())],
+            )?;
+            conn.execute(
+                "INSERT INTO queue (post_id, channel_id, state, added_at)
+                 VALUES (?1, last_insert_rowid(), 'sending', ?2)",
+                params![post_id, crate::db::fmt_ts(chrono::Utc::now())],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let version = f.version(post_id);
+        let error =
+            f.db.with(|conn| enqueue_video_compression(conn, post_id, media[0].id, &version))
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("current send to finish"),
+            "{error}"
+        );
+    }
 }

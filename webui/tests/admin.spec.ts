@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import type { Job } from '../src/api'
+import type { Job, Media, PostDetailPage } from '../src/api'
 
 const token = 'local-browser-test-token'
 const binary = resolve(process.env.NUJIJUSHI_TEST_BIN || '../target/debug/nujijushi')
@@ -143,6 +143,23 @@ async function browserPost(name: string, heights: number[]) {
 async function browserPostWithSource(name: string, meta: Record<string, unknown>) {
   const artwork = await gallery(name, [19])
   await writeFile(join(artwork, 'post.json'), JSON.stringify({ id: name, title: name, ...meta }))
+  cli('import', artwork)
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    return Number(db.prepare('SELECT id FROM posts WHERE title = ?').get(name)?.id)
+  } finally {
+    db.close()
+  }
+}
+
+async function browserVideoPost(name: string) {
+  const artwork = join(directory, name)
+  await mkdir(artwork)
+  await writeFile(join(artwork, 'post.json'), JSON.stringify({ id: name, title: name }))
+  await writeFile(join(artwork, '001.png'), png(19, 30))
+  // The browser test only needs the import to mark the second item as a video;
+  // staging and transcoding are covered by the Rust tests.
+  await writeFile(join(artwork, '002.mp4'), Buffer.from('browser video fixture'))
   cli('import', artwork)
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
   try {
@@ -1738,6 +1755,123 @@ test('single image compression submits native JPEG quality and reveals only the 
   await expect(tile.getByRole('alert')).toHaveText('Compression fixture failed')
   await expect(page.locator('#media-tools .post-job-status')).toContainText('Compression fixture failed')
   expect(await artworkReveals(page)).toEqual(['media-2'])
+})
+
+test('an oversized video can be fitted to Telegram and undone', async ({ page }) => {
+  const postId = await browserVideoPost('Video fit test')
+  const path = '/posts/' + postId
+  const jobId = 100007
+  let base: PostDetailPage | undefined
+  let video: Media | undefined
+  let phase: 'initial' | 'compressing' | 'compressed' | 'restored' = 'initial'
+  const job = (changes: Partial<Job>) => browserJob(jobId, {
+    kind: 'compress_video', kind_label: 'compress video', post_id: postId, ...changes,
+  })
+  const data = () => {
+    const next = structuredClone(base!)
+    if (phase === 'compressing') {
+      next.merge_job = job({ state: 'running', progress: 1, total: 2, percent: 50, message: 'Fitting video to Telegram' })
+    }
+    if (phase === 'compressed') {
+      const item = next.media.find((entry) => entry.id === video!.id)!
+      item.compressed = true
+      item.can_compress_video = false
+      item.over_upload_limit = false
+      next.merge_job = job({ state: 'done', active: false, progress: 2, total: 2, percent: 100, message: 'Video fitted to Telegram' })
+    }
+    if (phase === 'restored') {
+      const item = next.media.find((entry) => entry.id === video!.id)!
+      item.compressed = false
+      item.can_compress_video = true
+      item.over_upload_limit = true
+      next.merge_job = null
+    }
+    return next
+  }
+
+  await page.route(`**/api/v1/posts/${postId}`, async (route) => {
+    if (route.request().method() === 'POST') return route.fallback()
+    const response = await route.fetch()
+    const fetched = await response.json() as PostDetailPage
+    if (!base) {
+      base = fetched
+      video = base.media.find((item) => item.is_video)
+      expect(video, 'imported video media').toBeTruthy()
+      video!.can_compress = false
+      video!.can_compress_video = true
+      video!.over_upload_limit = true
+    }
+    await route.fulfill({ response, json: data() })
+  })
+  await page.route(`**/api/v1/posts/${postId}/media`, (route) => {
+    const body = new URLSearchParams(route.request().postData() ?? '')
+    if (body.get('action') === 'compress_video') {
+      phase = 'compressing'
+      return route.fulfill({ status: 202, json: { location: path, message: 'Video compression queued', job_ids: [jobId] } })
+    }
+    if (body.get('action') === 'undo_compression') {
+      phase = 'restored'
+      return route.fulfill({ json: { location: path, message: 'Media restored', job_ids: [] } })
+    }
+    return route.fallback()
+  })
+  let finish = false
+  await page.route(`**/api/v1/jobs/${jobId}/status`, (route) => {
+    if (!finish) {
+      return route.fulfill({ json: job({ state: 'running', progress: 1, total: 2, percent: 50, message: 'Fitting video to Telegram' }) })
+    }
+    phase = 'compressed'
+    return route.fulfill({
+      json: job({ state: 'done', active: false, progress: 2, total: 2, percent: 100, message: 'Video fitted to Telegram' }),
+    })
+  })
+
+  await signIn(page, path)
+  const imageTile = page.locator('#media-1')
+  const videoTile = page.locator('#media-2')
+  const videoOptions = async () => {
+    const button = page.getByRole('button', { name: 'Video 2 options', exact: true })
+    if (await button.getAttribute('aria-expanded') === 'false') await button.click()
+    return page.getByRole('group', { name: 'Video 2 options', exact: true })
+  }
+
+  await expect(videoTile.getByText('Exceeds the upload limit')).toBeVisible()
+  // JPEG controls remain on still images only.
+  await imageTile.getByRole('button', { name: 'Image 1 options', exact: true }).click()
+  const imagePanel = page.getByRole('group', { name: 'Image 1 options', exact: true })
+  await expect(imagePanel.getByText('Compress image', { exact: true })).toBeVisible()
+  await expect(imagePanel.getByRole('button', { name: 'Fit video to Telegram', exact: true })).toHaveCount(0)
+
+  let options = await videoOptions()
+  await expect(options.getByText('Creates an H.264/AAC MP4', { exact: false })).toBeVisible()
+  await expect(options.getByLabel('JPEG quality')).toHaveCount(0)
+  await expect(options.getByText('Compress image', { exact: true })).toHaveCount(0)
+  const submitted = page.waitForRequest((request) => request.url().endsWith(`/api/v1/posts/${postId}/media`)
+    && request.method() === 'POST')
+  await options.getByRole('button', { name: 'Fit video to Telegram', exact: true }).click()
+  const compressBody = new URLSearchParams((await submitted).postData() ?? '')
+  expect(compressBody.get('action')).toBe('compress_video')
+  expect(compressBody.get('media_id')).toBe(String(video!.id))
+  expect(compressBody.get('gallery_version')).toBe(base!.gallery_version)
+  expect(compressBody.get('csrf')).toBeTruthy()
+
+  const status = page.locator('#media-tools .post-job-status')
+  await expect(status).toContainText('Fitting video to Telegram')
+  await expect(status).toContainText('1/2')
+  await expect(options.getByRole('button', { name: 'Fit video to Telegram', exact: true })).toBeDisabled()
+  finish = true
+  await expect(status).toContainText('Video fitted to Telegram', { timeout: 5000 })
+  options = await videoOptions()
+  await expect(videoTile.getByText('Exceeds the upload limit')).toHaveCount(0)
+  const undone = page.waitForRequest((request) => request.url().endsWith(`/api/v1/posts/${postId}/media`)
+    && request.method() === 'POST')
+  await options.getByRole('button', { name: 'Undo compression', exact: true }).click()
+  const undoBody = new URLSearchParams((await undone).postData() ?? '')
+  expect(undoBody.get('action')).toBe('undo_compression')
+  expect(undoBody.get('media_id')).toBe(String(video!.id))
+  expect(undoBody.get('gallery_version')).toBe(base!.gallery_version)
+  await expect(videoTile.getByRole('button', { name: 'Undo compression', exact: true })).toHaveCount(0)
+  await expect(videoTile.getByText('Exceeds the upload limit')).toBeVisible()
 })
 
 

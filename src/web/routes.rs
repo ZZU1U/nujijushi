@@ -1395,6 +1395,7 @@ async fn post_page(
         .enumerate()
         .map(|(position, item)| {
             let editable = crate::media::merge::supports(item);
+            let local = app.blobs.path_for(&item.blob_hash, &item.ext).is_file();
             MediaView {
                 id: item.id,
                 hash: item.blob_hash.clone(),
@@ -1410,14 +1411,21 @@ async fn post_page(
                 hidden: hidden.binary_search(&position).is_ok(),
                 can_select: can_merge && editable && hidden.binary_search(&position).is_err(),
                 can_compress: editable,
+                can_compress_video: item.is_video && local,
                 compressed: compressed.contains(&position),
                 over_photo_limit: editable
                     && (item.bytes > photo_limit as i64
                         || item.width.zip(item.height).is_some_and(|(w, h)| {
                             crate::media::compress::geometry_error(w, h).is_some()
                         })),
+                over_upload_limit: item.bytes.max(0) as u64
+                    > if item.is_video {
+                        app.cfg.telegram_upload_limit()
+                    } else {
+                        photo_limit
+                    },
                 undo_id: merge_undo.get(&position).copied(),
-                remote_only: !app.blobs.path_for(&item.blob_hash, &item.ext).is_file(),
+                remote_only: !local,
             }
         })
         .collect();
@@ -2635,6 +2643,7 @@ fn kind_label(kind: &str) -> &str {
         crate::jobs::KIND_TAG_SUGGESTIONS => "suggest tags",
         crate::jobs::KIND_MERGE_MEDIA => "merge images",
         crate::jobs::KIND_COMPRESS_MEDIA => "compress image",
+        crate::jobs::KIND_COMPRESS_VIDEO => "compress video",
         other => other,
     }
 }
@@ -2702,6 +2711,7 @@ fn job_kinds() -> Vec<JobKindView> {
         crate::jobs::KIND_WATCH_CHECK,
         crate::jobs::KIND_MERGE_MEDIA,
         crate::jobs::KIND_COMPRESS_MEDIA,
+        crate::jobs::KIND_COMPRESS_VIDEO,
         crate::jobs::KIND_TAG_SUGGESTIONS,
         crate::jobs::KIND_PUBLISH_CHANNEL,
         crate::jobs::KIND_PUBLISH_ITEM,

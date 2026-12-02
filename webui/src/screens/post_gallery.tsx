@@ -177,6 +177,10 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
                   if (desktopMotion && jobId && slot >= 0) setCompression({ jobId, slot, hashes: media.map(({ hash }) => hash) })
                 })}
               </details>}
+              {item.is_video && item.can_compress_video && !item.compressed && !item.remote_only && <>
+                <p className="hint">Creates an H.264/AAC MP4 up to 50 MB (or a lower configured limit), keeps the original, and may lower the quality of long videos.</p>
+                {command('compress_video', 'Fit video to Telegram', { media_id: item.id })}
+              </>}
               {item.compressed
                 ? command('undo_compression', 'Undo compression', { media_id: item.id })
                 : item.undo_id != null && command('undo', 'Undo merge', { merge_id: item.undo_id })}
@@ -196,7 +200,9 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
               </button>
             </ActionForm>
           </figcaption>
-          {item.over_photo_limit && <p className="hint">Exceeds the photo upload limits</p>}
+          {item.is_video
+            ? item.over_upload_limit && <p className="hint">Exceeds the upload limit</p>
+            : item.over_photo_limit && <p className="hint">Exceeds the photo upload limits</p>}
           {item.remote_only && <p className="hint">Remote only · restore: nujijushi storage restore --post {post.id}</p>}
         </figure>)}
       </div>}

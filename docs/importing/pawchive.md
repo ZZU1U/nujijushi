@@ -25,6 +25,8 @@ Public posts and their files need no account. The native client uses `[proxy]` a
 
 ZIP archives are unpacked in archive order; nested ZIPs are not unpacked again. Encrypted or corrupt archives are skipped with a post note, and oversized or unsupported entries inside an archive are ignored. The gallery-dl fallback does not unpack ZIP attachments; use native for archive posts. Some paid media is served through temporary links (`preview_only` files). The native import fetches fresh links from post detail and downloads them immediately. If the site has not imported a full file yet (the API reports `has_full: false`), image media falls back to Pawchive's preview thumbnail and the post note says **thumbnail only (full media missing)**. Re-import the post later to replace the preview if the full file appears; a watch may have already archived the preview version. If no image, video, thumbnail, or extractable archive entry remains, the import reports that the post has no downloadable media.
 
+Large originals are retained even when they are too big for Telegram. For a 300–500 MiB video, use **Fit video to Telegram** in the post gallery to create a smaller publishing MP4 without replacing the original, or configure a local Bot API server to send the original. See [Telegram limits](../using/telegram-limits.md#fitting-a-video).
+
 ## Server etiquette
 
 Pawchive's owner asks downloader tools to identify themselves rather than pretend to be a browser, start no more than one file request per second, and keep at most five downloads active. Native requests and gallery-dl's API and HTTP file requests identify nujijushi with its version and the [project contact URL](https://github.com/ZZU1U/nujijushi).

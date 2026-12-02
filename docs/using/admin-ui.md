@@ -76,6 +76,8 @@ Drag artwork tiles to reorder them, or use the left and right arrows in a tile's
 
 Use **Include in merge** in the corner menu to select still images of the same height, then choose **Merge side by side** above the gallery. **Undo merge** restores the source panels. Re-imports preserve the order and visibility of matching images and retain a merge when every source panel is still present.
 
+A local video's corner menu offers **Fit video to Telegram**; a video larger than the upload limit is also marked **Exceeds the upload limit**. It creates an H.264/AAC MP4 within the 50 MB upload limit (or a lower `[limits] max_upload_bytes`), keeps the original in the archive, and can lower the quality of long videos. The image JPEG controls are not offered for videos. **Undo compression** restores the original video as well as a compressed image or merged PNG.
+
 ## Caption presets
 
 Channel caption presets include **Default**, **Compact**, and **Detailed**. Compact shows title, credit, tags, and source attribution in fewer lines. Detailed includes an available description and artist handle. Both use the channel's tag and attribution settings. Templates and variables are covered under [Captions](captions.md).
@@ -110,6 +112,8 @@ The flush stops on a send failure after the usual Telegram retries. The queue re
 In **Settings**, use **Preview cleanup** to see the number of eligible posts, unsaved tag suggestions, and estimated disk space. The default is 30 days since the latest confirmed send. Cleanup skips posts with outstanding deliveries, mirrors, gallery edits, or tag suggestion jobs.
 
 **Apply cleanup** keeps the gallery you see, including hidden images, and removes the original files and intermediate versions kept only for undo. Saved tags, send history, and files shared with other posts are retained. Re-import from the source to download the originals and replace the compacted gallery. Plain `gc` can retry failed file removals.
+
+This also removes the full-size originals retained by video fitting, not just temporary image versions. Cleanup does not create a backup: keep a full archive export or a restorable filesystem/WebDAV/S3 mirror if those originals must survive. A Telegram backup contains only the outgoing publishing copy.
 
 The CLI equivalents are `nujijushi gc --sent --older-than-days 30` to preview and `nujijushi gc --sent --older-than-days 30 --yes` to apply. Set the age to `0` to include recently confirmed sends.
 
