@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 
+use crate::config::Config;
 use crate::db::tags;
 use crate::error::{Error, Result};
 use crate::model::Rating;
@@ -18,10 +19,25 @@ use crate::state::AppState;
 use crate::tg::Transport;
 use crate::tg::botapi::{BotFile, BotMessage, CopiedMessage, ForwardOrigin};
 
-/// Bot API download limit per file.
-pub const MAX_DOWNLOAD_BYTES: u64 = 20 * 1024 * 1024;
+/// Bot API download limit per file on the official cloud endpoint (20 MiB).
+pub const MAX_DOWNLOAD_BYTES: u64 = crate::tg::transport::CLOUD_DOWNLOAD_BYTES;
+/// Download limit for a self-hosted Bot API server in `--local` mode.
+pub const LOCAL_DOWNLOAD_BYTES: u64 = crate::tg::transport::LOCAL_DOWNLOAD_BYTES;
 /// How far around the linked message id to look for album siblings.
 pub const ALBUM_WINDOW: i32 = 5;
+
+/// Largest file the configured Bot API endpoint allows downloading.
+///
+/// The cloud endpoint refuses files above 20 MiB; a local server in `--local`
+/// mode allows up to 2 GB. Both the advertised size and the number of bytes
+/// actually written are checked against this limit.
+pub fn download_limit(cfg: &Config) -> u64 {
+    if cfg.uses_custom_telegram_api() {
+        LOCAL_DOWNLOAD_BYTES
+    } else {
+        MAX_DOWNLOAD_BYTES
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelegramLink {
@@ -218,6 +234,18 @@ async fn download_files(
     transport: &dyn Transport,
     files: &[BotFile],
 ) -> Result<Vec<PostFile>> {
+    let limit = download_limit(&state.cfg);
+    download_files_with_limit(state, transport, files, limit).await
+}
+
+/// The endpoint-specific cap is a parameter so tests can exercise both bounds
+/// without a 2 GB fixture.
+async fn download_files_with_limit(
+    state: &AppState,
+    transport: &dyn Transport,
+    files: &[BotFile],
+    limit: u64,
+) -> Result<Vec<PostFile>> {
     let dir = state
         .cfg
         .staging_dir()
@@ -231,10 +259,11 @@ async fn download_files(
             continue;
         }
         seen.push(file.file_id.as_str());
-        if file.size > MAX_DOWNLOAD_BYTES {
+        if file.size > limit {
             tracing::warn!(
                 size = file.size,
-                "skipping a file above the 20 MB bot download limit"
+                limit,
+                "skipping a file above the Bot API download limit"
             );
             continue;
         }
@@ -250,9 +279,9 @@ async fn download_files(
         if written == 0 {
             continue;
         }
-        if written > MAX_DOWNLOAD_BYTES {
+        if written > limit {
             let _ = std::fs::remove_file(&dest);
-            tracing::warn!(file_id = %file.file_id, "downloaded file exceeds the bot limit, dropped");
+            tracing::warn!(file_id = %file.file_id, limit, "downloaded file exceeds the Bot API download limit, dropped");
             continue;
         }
         staged.push(PostFile {
@@ -520,6 +549,92 @@ pub fn cleanup(paths: &[PostFile]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tg::botapi::FileKind;
+    use crate::tg::mock::MockTransport;
+    use std::sync::Arc;
+
+    fn bot_file(file_id: &str, size: u64) -> BotFile {
+        BotFile {
+            file_id: file_id.to_string(),
+            size,
+            kind: FileKind::Document,
+            mime: None,
+        }
+    }
+
+    #[test]
+    fn download_limit_follows_the_bot_api_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(download_limit(&cfg), MAX_DOWNLOAD_BYTES);
+
+        cfg.telegram_api_url = Some("http://127.0.0.1:8081".parse().unwrap());
+        assert!(cfg.uses_custom_telegram_api());
+        assert_eq!(download_limit(&cfg), LOCAL_DOWNLOAD_BYTES);
+        assert_eq!(LOCAL_DOWNLOAD_BYTES, 2_000_000_000);
+    }
+
+    #[tokio::test]
+    async fn the_advertised_size_is_checked_before_downloading() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = Config::load_from_home(home.path().to_path_buf()).unwrap();
+        let mock = MockTransport::new();
+        mock.with_file("big", vec![0u8; 16]);
+        let state = AppState::open(cfg, Some(Arc::new(mock.clone()))).unwrap();
+
+        let staged = download_files_with_limit(&state, &mock, &[bot_file("big", 17)], 16)
+            .await
+            .unwrap();
+        assert!(staged.is_empty(), "the advertised size is over the limit");
+        assert!(
+            mock.downloads().is_empty(),
+            "an oversized file must not be downloaded at all"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_written_size_is_checked_after_downloading() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = Config::load_from_home(home.path().to_path_buf()).unwrap();
+        let mock = MockTransport::new();
+        mock.with_file("big", vec![0u8; 17]);
+        let state = AppState::open(cfg, Some(Arc::new(mock.clone()))).unwrap();
+
+        // size 0 means the endpoint did not advertise a size.
+        let staged = download_files_with_limit(&state, &mock, &[bot_file("big", 0)], 16)
+            .await
+            .unwrap();
+        assert!(staged.is_empty(), "the written bytes are over the limit");
+        let downloads = mock.downloads();
+        assert_eq!(downloads.len(), 1);
+        assert!(
+            !downloads[0].1.exists(),
+            "a dropped oversized download must be removed from staging"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_custom_endpoint_lifts_the_advertised_download_cap() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = Config::load_from_home(home.path().to_path_buf()).unwrap();
+        let mock = MockTransport::new();
+        mock.with_file("video", vec![0u8; 8]);
+        // One byte over the cloud cap, far below the local-server cap.
+        let file = bot_file("video", MAX_DOWNLOAD_BYTES + 1);
+
+        let cloud = AppState::open(cfg.clone(), Some(Arc::new(mock.clone()))).unwrap();
+        let staged = download_files(&cloud, &mock, std::slice::from_ref(&file))
+            .await
+            .unwrap();
+        assert!(staged.is_empty(), "the cloud endpoint refuses this file");
+        assert!(mock.downloads().is_empty());
+
+        cfg.telegram_api_url = Some("http://127.0.0.1:8081".parse().unwrap());
+        let local = AppState::open(cfg, Some(Arc::new(mock.clone()))).unwrap();
+        let staged = download_files(&local, &mock, &[file]).await.unwrap();
+        assert_eq!(staged.len(), 1, "the local server accepts the same file");
+        assert_eq!(mock.downloads().len(), 1);
+    }
 
     #[test]
     fn parses_public_links() {

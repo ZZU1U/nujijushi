@@ -127,13 +127,32 @@ pub fn build_plan(
     // a media retention pass may have reclaimed the local files of an old
     // sent post; publishing must fail here, before the lease, instead of
     // sending half an album and leaving an unknown send behind
-    for media in &post.media {
+    for (index, media) in post.media.iter().enumerate() {
         let path = state.blobs.path_for(&media.blob_hash, &media.ext);
         if !path.is_file() {
             return Err(Error::invalid(format!(
                 "post #{} media is not on this machine. \
                  Restore it first: nujijushi storage restore --post {}",
                 post.id, post.id
+            )));
+        }
+        let bytes = std::fs::metadata(&path)?.len();
+        let limit = if media.is_video {
+            state.cfg.telegram_upload_limit()
+        } else {
+            crate::media::compress::photo_limit(state.cfg.max_upload_bytes)
+        };
+        if bytes > limit {
+            let remedy = if media.is_video {
+                "Use Fit video to Telegram, hide the video, or configure a local Bot API server for large originals."
+            } else {
+                "Use Fit to Telegram or hide the image."
+            };
+            return Err(Error::invalid(format!(
+                "Post #{} artwork {} is {} bytes; the upload limit is {limit} bytes. {remedy}",
+                post.id,
+                index + 1,
+                bytes,
             )));
         }
     }

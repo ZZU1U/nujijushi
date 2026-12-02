@@ -976,6 +976,15 @@ impl Check {
     }
 }
 
+fn endpoint_is_loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
     let mut checks: Vec<Check> = Vec::new();
 
@@ -1060,6 +1069,9 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
 
     checks.push(tool_check("gallery-dl", &cfg.gallery_dl, &["--version"]).await);
     checks.push(tool_check("ffmpeg", &cfg.ffmpeg, &["-version"]).await);
+    // The video compressor probes with ffprobe next to the configured ffmpeg.
+    let ffprobe = crate::media::video_compress::ffprobe_program(&cfg.ffmpeg);
+    checks.push(tool_check("ffprobe", &ffprobe, &["-version"]).await);
     if cfg.fanbox_backend == crate::config::FanboxBackend::Native {
         checks.push(tool_check("curl", "curl", &["--version"]).await);
     }
@@ -1257,6 +1269,25 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
             label: "bot token".into(),
             detail: "missing - publishing is disabled (TG_BOT_TOKEN)".into(),
         },
+    });
+    checks.push(match cfg.custom_telegram_api() {
+        None => Check {
+            level: Level::Ok,
+            label: "telegram endpoint".into(),
+            detail: "official cloud API (https://api.telegram.org)".into(),
+        },
+        Some(url) => {
+            let insecure = url.scheme() == "http" && !endpoint_is_loopback(url);
+            Check {
+                level: if insecure { Level::Warn } else { Level::Ok },
+                label: "telegram endpoint".into(),
+                detail: if insecure {
+                    format!("custom {url} over plain http - put a TLS proxy in front")
+                } else {
+                    format!("custom {url}")
+                },
+            }
+        }
     });
     checks.push(Check {
         level: if cfg.ui_token.is_some() {
@@ -1498,10 +1529,17 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
         checks.push(Check {
             level: Level::Warn,
             label: "webhook reachability".into(),
-            detail: format!(
-                "Telegram must reach that URL over HTTPS: put a TLS proxy in front of [web] bind {}",
-                cfg.bind
-            ),
+            detail: if cfg.uses_custom_telegram_api() {
+                format!(
+                    "the Bot API server must reach that URL; a local --local server accepts plain http, so [web] bind {} can be the target",
+                    cfg.bind
+                )
+            } else {
+                format!(
+                    "Telegram must reach that URL over HTTPS: put a TLS proxy in front of [web] bind {}",
+                    cfg.bind
+                )
+            },
         });
     }
 

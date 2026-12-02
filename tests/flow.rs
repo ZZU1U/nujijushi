@@ -148,6 +148,79 @@ impl Harness {
 }
 
 #[tokio::test]
+async fn oversized_video_is_rejected_before_any_send_and_local_api_can_send_originals() {
+    let mut harness = harness(MockTransport::new());
+    let channel = harness.add_channel(NsfwPolicy::Allow).await;
+    let post_id = harness
+        .add_post("large-video", 2, true, &[], Rating::Sfw)
+        .await;
+    harness.queue(post_id, &channel).await;
+    let post = harness
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    let video = &post.media[1];
+    let path = harness.state.blobs.path_for(&video.blob_hash, &video.ext);
+    // Sparse fixture: prove that preflight checks actual files, not stale DB sizes.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(300 * 1024 * 1024)
+        .unwrap();
+    Arc::make_mut(&mut harness.state.cfg).max_upload_bytes = 500_000_000;
+    let error = publish_channel(&harness.state, &channel, false, true)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Fit video to Telegram"),
+        "{error}"
+    );
+    assert_eq!(harness.mock.send_count(), 0, "no partial post must be sent");
+    assert_eq!(harness.queue_state(&channel).await[0].0, QueueState::Queued);
+
+    Arc::make_mut(&mut harness.state.cfg).telegram_api_url =
+        Some("http://127.0.0.1:8081".parse().unwrap());
+    let outcome = publish_channel(&harness.state, &channel, false, true)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, PublishOutcome::Published { .. }));
+    assert_eq!(harness.mock.send_count(), 2);
+}
+
+#[tokio::test]
+async fn local_bot_api_does_not_bypass_photo_limits() {
+    let mut harness = harness(MockTransport::new());
+    let cfg = Arc::make_mut(&mut harness.state.cfg);
+    cfg.telegram_api_url = Some("http://127.0.0.1:8081".parse().unwrap());
+    cfg.max_upload_bytes = 2_000_000_000;
+    let channel = harness.add_channel(NsfwPolicy::Allow).await;
+    let post_id = harness
+        .add_post("large-photo", 2, false, &[], Rating::Sfw)
+        .await;
+    harness.queue(post_id, &channel).await;
+    let post = harness
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    let photo = &post.media[1];
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(harness.state.blobs.path_for(&photo.blob_hash, &photo.ext))
+        .unwrap()
+        .set_len(10_000_001)
+        .unwrap();
+    let error = publish_channel(&harness.state, &channel, false, true)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Fit to Telegram"), "{error}");
+    assert_eq!(harness.mock.send_count(), 0);
+    assert_eq!(harness.queue_state(&channel).await[0].0, QueueState::Queued);
+}
+
+#[tokio::test]
 async fn publishes_an_album_with_a_rendered_caption() {
     let harness = harness(MockTransport::new());
     let channel = harness.add_channel(NsfwPolicy::Allow).await;

@@ -34,6 +34,7 @@
 
 - [Telegram bot](operating/bot.md)
 - [Webhooks](operating/webhook.md)
+- [Local Bot API](operating/local-bot-api.md)
 - [Outbound proxy](operating/proxy.md)
 - [Storage mirrors](operating/storage.md)
 - [Docker](operating/docker.md)

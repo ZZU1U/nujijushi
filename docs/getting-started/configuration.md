@@ -41,6 +41,7 @@ If the proxy terminates TLS, set `secure_cookies = true` under `[web]`. The [web
 Most keys are documented in the example config. A few appear where they belong:
 
 - cookies and native backends: [Importing](../importing/cookies.md)
+- `[telegram] api_url` (a self-hosted Bot API server): [Local Bot API](../operating/local-bot-api.md)
 - `[proxy]`: [Outbound proxy](../operating/proxy.md)
 - `[storage]`: [Storage mirrors](../operating/storage.md)
 - `[bot]`, `[access]`, and roles: [Telegram bot](../operating/bot.md)

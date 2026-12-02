@@ -4,6 +4,10 @@
 [telegram]
 # From @BotFather. The bot must be an administrator of every channel it posts to.
 bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
+# Optional Bot API endpoint. Unset uses the official cloud API. Point it at a
+# self-hosted telegram-bot-api server (run it with --local for 2 GB uploads and
+# downloads), optionally behind a reverse proxy with a base path.
+# api_url = "http://127.0.0.1:8081"
 
 [web]
 # The admin UI binds here. Keep it on loopback unless you know what you are doing.
@@ -86,7 +90,9 @@ queue_quota_per_day = 20
 [limits]
 # Telegram caption limit; nujijushi clips and closes tags to fit.
 caption_chars = 1024
-# General upload limit in bytes. Fit to Telegram uses at most 10,000,000 bytes for photos.
+# General upload limit in bytes. The official API caps videos/documents at
+# 50,000,000 bytes; a custom [telegram] api_url is capped at 2,000,000,000.
+# Photos always fit to at most 10,000,000 bytes.
 max_upload_bytes = 52428800
 
 [proxy]

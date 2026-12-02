@@ -299,13 +299,16 @@ chat_id = "-100123"
     ]));
     let transport: Arc<dyn Transport> = mock.clone();
     let state = AppState::open(cfg, Some(transport)).unwrap();
+    // Telegram preflight checks real local files before it sends any group.
+    let photo = state.blobs.ingest_bytes(b"a", "png").unwrap();
+    let video = state.blobs.ingest_bytes(b"b", "mp4").unwrap();
     let post_id = state
         .db
-        .call(|conn| {
+        .call(move |conn| {
             let post = NormalizedPost::new("pixiv", "backup-1");
             let media = vec![
                 NewMedia {
-                    blob_hash: "a".repeat(64),
+                    blob_hash: photo.hash,
                     ext: "png".into(),
                     mime: None,
                     width: Some(8),
@@ -317,7 +320,7 @@ chat_id = "-100123"
                     meta_json: None,
                 },
                 NewMedia {
-                    blob_hash: "b".repeat(64),
+                    blob_hash: video.hash,
                     ext: "mp4".into(),
                     mime: None,
                     width: None,

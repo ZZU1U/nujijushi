@@ -2,6 +2,8 @@
 
 By default, nujijushi uses long polling (`getUpdates`) over an outbound connection. Use webhook mode if your host can receive HTTPS from Telegram on port 443, 80, 88, or 8443. Behind CGNAT or a router that cannot forward those ports, keep `mode = "polling"`. Polling supports `[proxy]`.
 
+The public HTTPS/port requirements below apply to Telegram's cloud Bot API. A [self-hosted Bot API server](local-bot-api.md#webhook) running in `--local` mode can instead deliver updates to an HTTP URL and port that it can reach, including a private network address; nujijushi still checks the webhook secret.
+
 ```toml
 [bot]
 mode = "webhook"

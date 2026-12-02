@@ -287,10 +287,10 @@ pub fn sinks(state: &AppState) -> Vec<Box<dyn Sink>> {
     }
     if let Some(telegram_cfg) = &state.cfg.storage.telegram {
         match &state.transport {
-            Some(transport) => out.push(Box::new(telegram::TelegramSink::new(
-                transport.clone(),
-                telegram_cfg.chat_id.clone(),
-            ))),
+            Some(transport) => out.push(Box::new(
+                telegram::TelegramSink::new(transport.clone(), telegram_cfg.chat_id.clone())
+                    .with_upload_limit(state.cfg.telegram_upload_limit()),
+            )),
             None => tracing::warn!(
                 "telegram storage sink needs a bot token; it is disabled for this run"
             ),

@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use teloxide::net::Download;
 use teloxide::prelude::*;
 use teloxide::types as tt;
 use teloxide::types::{
@@ -12,6 +11,7 @@ use teloxide::types::{
     InputMediaPhoto, InputMediaVideo, Message, MessageId, ParseMode, Recipient, UserId,
 };
 use teloxide::{Bot, RequestError};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::botapi::{
     BotFile, BotMessage, BotUpdate, BotUser, ChatInfo, CopiedMessage, FileKind, ForwardOrigin,
@@ -21,6 +21,7 @@ use super::transport::{
     AdminStatus, BotCommands, MediaKind, OutgoingMedia, SendOptions, SentBatch, TgError, TgResult,
     Transport,
 };
+use super::transport::{CLOUD_DOWNLOAD_BYTES, LOCAL_DOWNLOAD_BYTES};
 use crate::error::Error;
 
 const BOT_UPDATES: [AllowedUpdate; 5] = [
@@ -33,6 +34,9 @@ const BOT_UPDATES: [AllowedUpdate; 5] = [
 
 pub struct BotTransport {
     bot: Bot,
+    /// `None` for the official cloud endpoint; `Some` for a self-hosted server
+    /// or a proxy in front of one.
+    api_url: Option<url::Url>,
     identity: tokio::sync::OnceCell<(String, UserId)>,
     command_menus: tokio::sync::Mutex<HashMap<Option<i64>, BotCommands>>,
 }
@@ -41,12 +45,28 @@ impl BotTransport {
     /// `client` carries the proxy configuration, so every Bot API call goes
     /// through it.
     pub fn new(token: &str, client: reqwest::Client) -> crate::error::Result<Self> {
+        Self::with_api_url(token, client, None)
+    }
+
+    /// Like [`BotTransport::new`], but talks to `api_url` instead of the
+    /// official cloud endpoint. The URL may carry a base path; teloxide
+    /// appends `/bot<token>/<method>` and `/file/bot<token>/<path>` to it.
+    pub fn with_api_url(
+        token: &str,
+        client: reqwest::Client,
+        api_url: Option<url::Url>,
+    ) -> crate::error::Result<Self> {
         let token = token.trim();
         if token.is_empty() {
             return Err(Error::config("empty bot token"));
         }
+        let mut bot = Bot::with_client(token, client);
+        if let Some(url) = api_url.clone() {
+            bot = bot.set_api_url(url);
+        }
         Ok(Self {
-            bot: Bot::with_client(token, client),
+            bot,
+            api_url,
             identity: tokio::sync::OnceCell::new(),
             command_menus: tokio::sync::Mutex::default(),
         })
@@ -65,6 +85,126 @@ impl BotTransport {
             })
             .await
             .cloned()
+    }
+
+    /// Per-file download cap of the configured endpoint.
+    fn download_limit(&self) -> u64 {
+        if self.api_url.is_some() {
+            LOCAL_DOWNLOAD_BYTES
+        } else {
+            CLOUD_DOWNLOAD_BYTES
+        }
+    }
+
+    /// `<base>/file/bot<token>/<file_path>`, with each path component pushed
+    /// separately so a relative path like `photos/file_1.jpg` keeps its slash.
+    fn file_url(&self, file_path: &str) -> TgResult<url::Url> {
+        if file_path.is_empty() {
+            return Err(TgError::Permanent("empty file path".to_string()));
+        }
+        let mut url = self.bot.api_url();
+        {
+            let mut segments = url
+                .path_segments_mut()
+                .map_err(|_| TgError::Permanent("invalid Bot API endpoint".to_string()))?;
+            // A base URL with an empty final segment would otherwise produce
+            // `//file`; harmless for most servers, but not all proxies.
+            segments.pop_if_empty();
+            segments.push("file");
+            segments.push(&format!("bot{}", self.bot.token()));
+            for segment in file_path.split('/').filter(|segment| !segment.is_empty()) {
+                segments.push(segment);
+            }
+        }
+        Ok(url)
+    }
+
+    /// Download a relative file path, bounding the bytes written to `dest`.
+    ///
+    /// The endpoint's token lives in the request path, so errors are stripped
+    /// of the URL before they reach a log or an operator reply.
+    async fn download_http(&self, file_path: &str, dest: &std::path::Path) -> TgResult<u64> {
+        let url = self.file_url(file_path)?;
+        let limit = self.download_limit();
+        let response = self
+            .bot
+            .client()
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| {
+                TgError::Transient(format!("download failed: {}", network_error_text(&err)))
+            })?
+            .error_for_status()
+            .map_err(|err| {
+                TgError::Transient(format!("download failed: {}", network_error_text(&err)))
+            })?;
+        let mut response = response;
+        if let Some(length) = response.content_length()
+            && length > limit
+        {
+            return Err(TgError::Permanent(format!(
+                "file is too large ({length} bytes) for the {limit}-byte Bot API download limit"
+            )));
+        }
+        let mut out = tokio::fs::File::create(dest)
+            .await
+            .map_err(|err| TgError::Transient(format!("cannot write {}: {err}", dest.display())))?;
+        let mut written = 0u64;
+        while let Some(chunk) = response.chunk().await.map_err(|err| {
+            TgError::Transient(format!("download failed: {}", network_error_text(&err)))
+        })? {
+            written += chunk.len() as u64;
+            if written > limit {
+                drop(out);
+                let _ = tokio::fs::remove_file(dest).await;
+                return Err(TgError::Permanent(format!(
+                    "file exceeds the {limit}-byte Bot API download limit"
+                )));
+            }
+            out.write_all(&chunk).await.map_err(|err| {
+                TgError::Transient(format!("cannot write {}: {err}", dest.display()))
+            })?;
+        }
+        Ok(written)
+    }
+
+    /// Copy a `--local` server's absolute `file_path` from the shared filesystem.
+    async fn download_local(&self, file_path: &str, dest: &std::path::Path) -> TgResult<u64> {
+        let limit = self.download_limit();
+        let metadata = tokio::fs::metadata(file_path)
+            .await
+            .map_err(|err| local_file_error(file_path, err))?;
+        if !metadata.is_file() {
+            return Err(TgError::Permanent(
+                "the local Bot API file_path is not a regular file".to_string(),
+            ));
+        }
+        if metadata.len() > limit {
+            return Err(TgError::Permanent(format!(
+                "file is too large ({} bytes) for the {limit}-byte Bot API download limit",
+                metadata.len()
+            )));
+        }
+        let source = tokio::fs::File::open(file_path)
+            .await
+            .map_err(|err| local_file_error(file_path, err))?;
+        // `take` bounds the copy even if the file grows while it is read.
+        let mut reader = tokio::io::BufReader::new(source).take(limit + 1);
+        let mut out = tokio::fs::File::create(dest)
+            .await
+            .map_err(|err| TgError::Transient(format!("cannot write {}: {err}", dest.display())))?;
+        let written = tokio::io::copy(&mut reader, &mut out)
+            .await
+            .map_err(|err| local_file_error(file_path, err))?;
+        if written > limit {
+            drop(out);
+            let _ = tokio::fs::remove_file(dest).await;
+            return Err(TgError::Permanent(format!(
+                "file exceeds the {limit}-byte Bot API download limit"
+            )));
+        }
+        Ok(written)
     }
 
     async fn send_one(
@@ -272,7 +412,8 @@ fn map_error(err: RequestError) -> TgError {
         RequestError::RetryAfter(secs) => {
             TgError::classify(&format!("retry after {}", secs.seconds()))
         }
-        RequestError::Network(_) | RequestError::Io(_) | RequestError::InvalidJson { .. } => {
+        RequestError::Network(err) => TgError::Transient(network_error_text(err)),
+        RequestError::Io(_) | RequestError::InvalidJson { .. } => {
             TgError::Transient(err.to_string())
         }
         RequestError::MigrateToChatId(_) => TgError::Permanent(err.to_string()),
@@ -280,12 +421,36 @@ fn map_error(err: RequestError) -> TgError {
     }
 }
 
+/// `reqwest`'s error text includes the request URL, and a Bot API URL carries
+/// the bot token in its path. Strip it before the message is logged or shown.
+fn network_error_text(err: &reqwest::Error) -> String {
+    let mut text = err.to_string();
+    if let Some(url) = err.url() {
+        text = text.replace(url.as_str(), "<telegram>");
+    }
+    text
+}
+
+/// A `--local` file path can contain the bot token in a directory, so errors
+/// name only the file itself.
+fn local_file_error(path: &str, err: std::io::Error) -> TgError {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("the local Bot API file");
+    TgError::Transient(format!(
+        "cannot read local Bot API file {name:?}: {err} \
+         (nujijushi and the server must share the filesystem; otherwise run the server without --local)"
+    ))
+}
+
 /// A send that fails at the network/IO level may already have been accepted by
 /// Telegram. Retrying it could duplicate the message, so it is *uncertain*, not
 /// transient. Read-only calls keep the retryable `map_error` classification.
 fn map_send_error(err: RequestError) -> TgError {
     match &err {
-        RequestError::Network(_) | RequestError::Io(_) | RequestError::InvalidJson { .. } => {
+        RequestError::Network(error) => TgError::Uncertain(network_error_text(error)),
+        RequestError::Io(_) | RequestError::InvalidJson { .. } => {
             TgError::Uncertain(err.to_string())
         }
         _ => map_error(err),
@@ -453,6 +618,15 @@ impl Transport for BotTransport {
             .get_file(FileId(file_id.to_string()))
             .await
             .map_err(map_error)?;
+        // `u32::MAX` is teloxide's "size missing" sentinel; the streamed bound
+        // below still applies in that case.
+        let advertised = file.size as u64;
+        let limit = self.download_limit();
+        if advertised != 0 && advertised != u32::MAX as u64 && advertised > limit {
+            return Err(TgError::Permanent(format!(
+                "file is too large ({advertised} bytes) for the {limit}-byte Bot API download limit"
+            )));
+        }
         if let Some(parent) = dest.parent()
             && let Err(err) = tokio::fs::create_dir_all(parent).await
         {
@@ -461,17 +635,12 @@ impl Transport for BotTransport {
                 parent.display()
             )));
         }
-        let mut out = tokio::fs::File::create(dest)
-            .await
-            .map_err(|err| TgError::Transient(format!("cannot write {}: {err}", dest.display())))?;
-        self.bot
-            .download_file(&file.path, &mut out)
-            .await
-            .map_err(|err| TgError::Transient(format!("download failed: {err}")))?;
-        Ok(tokio::fs::metadata(dest)
-            .await
-            .map(|meta| meta.len())
-            .unwrap_or(0))
+        // A self-hosted server in --local mode returns an absolute file_path
+        // instead of a relative one; read it from the shared filesystem.
+        if self.api_url.is_some() && std::path::Path::new(&file.path).is_absolute() {
+            return self.download_local(&file.path, dest).await;
+        }
+        self.download_http(&file.path, dest).await
     }
 
     async fn delete_message(&self, chat: &str, message_id: i32) -> TgResult<()> {
@@ -545,6 +714,24 @@ impl Transport for BotTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn uncertain_send_errors_do_not_expose_bot_tokens() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let error = crate::http::loopback_client()
+            .unwrap()
+            .get(format!(
+                "http://{address}/bot123:secret-test-token/sendVideo"
+            ))
+            .send()
+            .await
+            .unwrap_err();
+        let error = map_send_error(RequestError::Network(error.into()));
+        assert!(matches!(error, TgError::Uncertain(_)));
+        assert!(!error.to_string().contains("secret-test-token"), "{error}");
+    }
 
     #[test]
     fn parses_chat_targets() {
@@ -673,5 +860,200 @@ mod tests {
             .await
             .unwrap();
         server.abort();
+    }
+
+    #[derive(Clone)]
+    struct EndpointState {
+        absolute_file: String,
+        missing_file: String,
+        sparse_file: String,
+    }
+
+    async fn custom_endpoint(
+        axum::extract::State(state): axum::extract::State<EndpointState>,
+        axum::extract::Path(method): axum::extract::Path<String>,
+        body: axum::body::Bytes,
+    ) -> axum::Json<serde_json::Value> {
+        use serde_json::json;
+        match method.to_ascii_lowercase().as_str() {
+            "sendmessage" => axum::Json(json!({
+                "ok": true,
+                "result": {
+                    "message_id": 7,
+                    "date": 1_700_000_000,
+                    "chat": {"id": 99, "type": "private"},
+                    "text": "hello"
+                }
+            })),
+            "getfile" => {
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let file_id = body["file_id"].as_str().unwrap();
+                let (path, size) = match file_id {
+                    "absolute" => (state.absolute_file.clone(), 8),
+                    "missing" => (state.missing_file.clone(), 8),
+                    // Unknown size, so the cap has to be enforced while copying.
+                    "sparse" => (state.sparse_file.clone(), 0),
+                    "oversized" => (
+                        "photos/huge.jpg".to_string(),
+                        LOCAL_DOWNLOAD_BYTES as u32 + 1,
+                    ),
+                    _ => ("photos/file_1.jpg".to_string(), 8),
+                };
+                axum::Json(json!({
+                    "ok": true,
+                    "result": {
+                        "file_id": file_id,
+                        "file_unique_id": "unique",
+                        "file_size": size,
+                        "file_path": path
+                    }
+                }))
+            }
+            other => panic!("unexpected Telegram method {other}"),
+        }
+    }
+
+    async fn custom_endpoint_file() -> &'static [u8] {
+        b"relative"
+    }
+
+    #[tokio::test]
+    async fn custom_base_path_routes_methods_and_local_file_paths() {
+        use axum::routing::get;
+
+        let home = tempfile::tempdir().unwrap();
+        let absolute = home.path().join("absolute.bin");
+        std::fs::write(&absolute, b"absolute").unwrap();
+        let missing = home.path().join("secret-token-123").join("missing.mp4");
+        let sparse = home.path().join("sparse.bin");
+        std::fs::File::create(&sparse)
+            .unwrap()
+            .set_len(LOCAL_DOWNLOAD_BYTES + 1)
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let routes = axum::Router::new()
+            .route(
+                "/tba/bot1:test/{method}",
+                axum::routing::post(custom_endpoint),
+            )
+            .route(
+                "/tba/file/bot1:test/photos/file_1.jpg",
+                get(custom_endpoint_file),
+            )
+            // The same server at the root, for a base URL with no path.
+            .route("/bot1:test/{method}", axum::routing::post(custom_endpoint))
+            .route(
+                "/file/bot1:test/photos/file_1.jpg",
+                get(custom_endpoint_file),
+            )
+            .with_state(EndpointState {
+                absolute_file: absolute.display().to_string(),
+                missing_file: missing.display().to_string(),
+                sparse_file: sparse.display().to_string(),
+            });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, routes).await.unwrap();
+        });
+
+        let cfg = crate::config::Config::load_from_home(home.path().to_path_buf()).unwrap();
+        let transport = BotTransport::with_api_url(
+            "1:test",
+            crate::http::client(&cfg).unwrap(),
+            Some(format!("http://{address}/tba").parse().unwrap()),
+        )
+        .unwrap();
+
+        // A method call must go to <base>/bot<token>/<method>.
+        transport.send_text("99", "hello").await.unwrap();
+
+        // A relative file_path must download from <base>/file/bot<token>/<path>.
+        let relative = home.path().join("relative.jpg");
+        let written = transport
+            .download_file("relative", &relative)
+            .await
+            .unwrap();
+        assert_eq!(written, 8);
+        assert_eq!(std::fs::read(&relative).unwrap(), b"relative");
+
+        // A local server in --local mode returns an absolute path instead.
+        let copied = home.path().join("copied.bin");
+        let written = transport.download_file("absolute", &copied).await.unwrap();
+        assert_eq!(written, 8);
+        assert_eq!(std::fs::read(&copied).unwrap(), b"absolute");
+
+        // A root base URL must not produce `//file`.
+        let root = BotTransport::with_api_url(
+            "1:test",
+            crate::http::client(&cfg).unwrap(),
+            Some(format!("http://{address}").parse().unwrap()),
+        )
+        .unwrap();
+        root.send_text("99", "hello").await.unwrap();
+        let root_file = home.path().join("root.jpg");
+        assert_eq!(root.download_file("relative", &root_file).await.unwrap(), 8);
+        assert_eq!(std::fs::read(&root_file).unwrap(), b"relative");
+
+        // The advertised size is rejected before anything is written.
+        let huge = home.path().join("huge.bin");
+        let err = transport
+            .download_file("oversized", &huge)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TgError::Permanent(_)), "{err}");
+        assert!(err.to_string().contains("too large"), "{err}");
+        assert!(!huge.exists());
+
+        // An absolute path that does not exist must not leak the token directory.
+        let missing_dest = home.path().join("missing.bin");
+        let err = transport
+            .download_file("missing", &missing_dest)
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("secret-token-123"), "{err}");
+        assert!(err.to_string().contains("missing.mp4"), "{err}");
+
+        // Unknown metadata size: the copy itself is bounded and rejected.
+        let err = transport
+            .download_file("sparse", &home.path().join("sparse-copy.bin"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TgError::Permanent(_)), "{err}");
+        assert!(err.to_string().contains("too large"), "{err}");
+        assert!(!home.path().join("sparse-copy.bin").exists());
+
+        server.abort();
+    }
+
+    #[test]
+    fn file_urls_keep_root_paths_base_paths_and_cloud() {
+        let client = || reqwest::Client::new();
+        let cloud = BotTransport::new("1:test", client()).unwrap();
+        assert_eq!(cloud.download_limit(), CLOUD_DOWNLOAD_BYTES);
+        assert_eq!(
+            cloud.file_url("photos/file_1.jpg").unwrap().as_str(),
+            "https://api.telegram.org/file/bot1:test/photos/file_1.jpg"
+        );
+        for (base, expected) in [
+            (
+                "http://127.0.0.1:8081/",
+                "http://127.0.0.1:8081/file/bot1:test/photos/file_1.jpg",
+            ),
+            (
+                "http://127.0.0.1:8081/tba",
+                "http://127.0.0.1:8081/tba/file/bot1:test/photos/file_1.jpg",
+            ),
+        ] {
+            let transport =
+                BotTransport::with_api_url("1:test", client(), Some(base.parse().unwrap()))
+                    .unwrap();
+            assert_eq!(transport.download_limit(), LOCAL_DOWNLOAD_BYTES);
+            assert_eq!(
+                transport.file_url("photos/file_1.jpg").unwrap().as_str(),
+                expected
+            );
+        }
+        assert!(cloud.file_url("").is_err());
     }
 }

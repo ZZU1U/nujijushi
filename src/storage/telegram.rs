@@ -14,11 +14,21 @@ use crate::tg::{MediaKind, OutgoingMedia, SendOptions, TgError, Transport};
 pub struct TelegramSink {
     transport: Arc<dyn Transport>,
     chat_id: String,
+    upload_limit: u64,
 }
 
 impl TelegramSink {
     pub fn new(transport: Arc<dyn Transport>, chat_id: String) -> Self {
-        Self { transport, chat_id }
+        Self {
+            transport,
+            chat_id,
+            upload_limit: 50_000_000,
+        }
+    }
+
+    pub fn with_upload_limit(mut self, limit: u64) -> Self {
+        self.upload_limit = limit.min(2_000_000_000);
+        self
     }
 
     fn caption(&self, item: &MirrorPost) -> String {
@@ -94,6 +104,22 @@ impl Sink for TelegramSink {
             .iter()
             .filter(|file| file.role == crate::db::archive::PUBLISHED)
             .collect();
+        // Validate the entire outgoing gallery before the first group, just as
+        // the publisher does. A large video must not leave a partial backup.
+        for (index, file) in files.iter().enumerate() {
+            let limit = if file.is_video {
+                self.upload_limit
+            } else {
+                self.upload_limit.min(10_000_000)
+            };
+            let metadata = tokio::fs::metadata(&file.path).await?;
+            if !metadata.is_file() || metadata.len() > limit {
+                return Err(Error::invalid(format!(
+                    "Telegram backup artwork {} exceeds the {limit}-byte upload limit or is not a local file. Fit the media before mirroring it.",
+                    index + 1
+                )));
+            }
+        }
         let flags: Vec<bool> = files.iter().map(|file| file.is_video).collect();
         let groups = plan_messages(&flags);
         let plan = plan_key(&files);
@@ -198,6 +224,28 @@ mod tests {
     use crate::storage::tests_support::*;
     use crate::tg::ChatInfo;
     use crate::tg::mock::MockTransport;
+
+    #[tokio::test]
+    async fn oversized_video_is_checked_before_any_backup_group_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockTransport::new());
+        let item = sample_mirror(&dir);
+        let video = item.files.iter().find(|file| file.is_video).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&video.path)
+            .unwrap()
+            .set_len(300 * 1024 * 1024)
+            .unwrap();
+        let sink = TelegramSink::new(mock.clone(), "-100123".into());
+        let error = sink.put(&item).await.unwrap_err();
+        assert!(error.to_string().contains("upload limit"), "{error}");
+        assert_eq!(mock.send_count(), 0);
+
+        let sink = sink.with_upload_limit(500_000_000);
+        assert!(sink.put(&item).await.is_ok());
+        assert_eq!(mock.send_count(), 2);
+    }
 
     #[tokio::test]
     async fn sends_one_album_with_a_caption() {

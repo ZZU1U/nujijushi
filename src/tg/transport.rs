@@ -11,6 +11,11 @@ pub type TgResult<T> = std::result::Result<T, TgError>;
 
 pub type BotCommands = Vec<(&'static str, &'static str)>;
 
+/// Per-file download limit on the official cloud Bot API (20 MiB).
+pub const CLOUD_DOWNLOAD_BYTES: u64 = 20 * 1024 * 1024;
+/// Per-file download limit for a self-hosted server in `--local` mode (2 GB).
+pub const LOCAL_DOWNLOAD_BYTES: u64 = 2_000_000_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
     Photo,
@@ -177,6 +182,9 @@ pub trait Transport: Send + Sync {
     async fn copy_message(&self, to: &str, from: &str, message_id: i32) -> TgResult<CopiedMessage>;
 
     /// Download a file by id into `dest`, returning the number of bytes written.
+    ///
+    /// Implementations must refuse a file above the endpoint's download limit
+    /// (20 MiB cloud, 2 GB local server) before or while writing.
     async fn download_file(&self, file_id: &str, dest: &Path) -> TgResult<u64>;
 
     async fn delete_message(&self, chat: &str, message_id: i32) -> TgResult<()>;

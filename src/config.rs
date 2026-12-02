@@ -10,6 +10,9 @@ use crate::error::{Error, Result};
 pub struct Config {
     pub home: PathBuf,
     pub bot_token: Option<String>,
+    /// Custom Bot API endpoint (a self-hosted server or a proxy in front of one).
+    /// `None` means the official cloud API at `https://api.telegram.org`.
+    pub telegram_api_url: Option<url::Url>,
     /// Run the Telegram command interface.
     pub bot_enabled: bool,
     /// Notify configured admins about empty queues and unconfirmed sends.
@@ -266,6 +269,7 @@ struct FileConfig {
 #[derive(Debug, Default, Deserialize)]
 struct TelegramSection {
     bot_token: Option<String>,
+    api_url: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -414,6 +418,11 @@ impl Config {
         let env_str = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
 
         let bot_token = env_str("TG_BOT_TOKEN").or(file.telegram.bot_token);
+        let telegram_api_url = parse_telegram_api_url(
+            env_str("NUJIJUSHI_TG_API_URL")
+                .or(file.telegram.api_url)
+                .as_deref(),
+        )?;
         let bot_enabled = match env_str("NUJIJUSHI_BOT").as_deref() {
             Some("0" | "false" | "no" | "off") => false,
             Some("1" | "true" | "yes" | "on") => true,
@@ -466,6 +475,7 @@ impl Config {
         Ok(Config {
             home,
             bot_token,
+            telegram_api_url,
             bot_enabled,
             queue_alerts: file.bot.queue_alerts.unwrap_or(false),
             guest_reputation: file.bot.guest_reputation.unwrap_or(false),
@@ -533,6 +543,33 @@ impl Config {
 
     pub fn proxy_enabled(&self) -> bool {
         self.proxy_url.is_some()
+    }
+
+    /// The configured custom Bot API endpoint, if any.
+    pub fn custom_telegram_api(&self) -> Option<&url::Url> {
+        self.telegram_api_url
+            .as_ref()
+            .filter(|url| !is_official_telegram_origin(url))
+    }
+
+    /// True when a self-hosted Bot API server (or a proxy in front of one) is
+    /// configured instead of the official cloud endpoint.
+    pub fn uses_custom_telegram_api(&self) -> bool {
+        self.custom_telegram_api().is_some()
+    }
+
+    /// Largest file the configured Bot API endpoint accepts for upload.
+    ///
+    /// The official cloud API caps videos and documents at 50,000,000 bytes; a
+    /// self-hosted server in `--local` mode accepts up to 2,000,000,000 bytes.
+    /// `[limits] max_upload_bytes` remains the operator's own ceiling. The
+    /// 10,000,000-byte photo limit is separate and always applies.
+    pub fn telegram_upload_limit(&self) -> u64 {
+        if self.uses_custom_telegram_api() {
+            self.max_upload_bytes.min(2_000_000_000)
+        } else {
+            self.max_upload_bytes.min(50_000_000)
+        }
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -615,6 +652,9 @@ impl Config {
 
 [telegram]
 {token_line}
+# Optional Bot API endpoint for a self-hosted telegram-bot-api server.
+# Leave it unset for the official cloud API.
+# api_url = "http://127.0.0.1:8081"
 
 [web]
 bind = "{bind}"
@@ -748,6 +788,93 @@ queue_quota_per_day = 20
         restrict_permissions(&path)?;
         Ok(true)
     }
+}
+
+/// Validate and normalize `[telegram] api_url`.
+///
+/// Accepts an absolute `http://` or `https://` URL with an optional base path
+/// (a self-hosted Bot API server, or a reverse proxy in front of one). The
+/// official cloud origin normalizes to `None`, so configuring
+/// `https://api.telegram.org` explicitly does not opt into local-server limits.
+fn parse_telegram_api_url(raw: Option<&str>) -> Result<Option<url::Url>> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    // Do not echo the value: a pasted URL can contain the bot token or a
+    // password, and this error reaches stderr and `doctor`.
+    let mut url = url::Url::parse(raw).map_err(|_| {
+        Error::config(
+            "invalid [telegram] api_url: expected an absolute http:// or https:// URL such as http://127.0.0.1:8081",
+        )
+    })?;
+    match url.scheme() {
+        "http" | "https" => {}
+        scheme => {
+            return Err(Error::config(format!(
+                "invalid [telegram] api_url: expected http:// or https://, got {scheme}://"
+            )));
+        }
+    }
+    if url.host_str().is_none() {
+        return Err(Error::config(
+            "invalid [telegram] api_url: expected an absolute http:// or https:// URL with a host",
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(Error::config(
+            "invalid [telegram] api_url: use only scheme://host[:port][/base-path] without a query string or fragment",
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Error::config(
+            "invalid [telegram] api_url: credentials belong in the reverse proxy, not in the URL",
+        ));
+    }
+    // teloxide appends `/bot<token>/<method>` and `/file/bot<token>/<path>` to
+    // this base, so a trailing slash on a non-root path would double it.
+    let path = url.path().trim_end_matches('/').to_string();
+    url.set_path(if path.is_empty() { "/" } else { &path });
+    if path_has_bot_token(&path) {
+        return Err(Error::config(
+            "invalid [telegram] api_url: use the Bot API server's base URL, not a /bot<token> or /file/bot<token> request URL",
+        ));
+    }
+    if is_official_telegram_origin(&url) {
+        return Ok(None);
+    }
+    Ok(Some(url))
+}
+
+/// True when a path component looks like a Bot API request path carrying a
+/// token (`bot<digits>:<secret>`, including a percent-encoded colon).
+fn path_has_bot_token(path: &str) -> bool {
+    path.split('/').any(|segment| {
+        let Some(prefix) = segment.get(..3) else {
+            return false;
+        };
+        if !prefix.eq_ignore_ascii_case("bot") {
+            return false;
+        }
+        let rest = &segment[3..];
+        let lowered = rest.to_ascii_lowercase();
+        let Some((id, secret)) = lowered
+            .split_once(':')
+            .or_else(|| lowered.split_once("%3a"))
+        else {
+            return false;
+        };
+        !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && !secret.is_empty()
+    })
+}
+
+/// The official cloud endpoint, including an explicit default port.
+fn is_official_telegram_origin(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("api.telegram.org"))
+        && matches!(url.port(), None | Some(443))
+        && url.path() == "/"
 }
 
 fn parse_web_base_path(raw: &str) -> Result<String> {
@@ -1001,6 +1128,9 @@ mod tests {
         assert_eq!(cfg.pawchive_backend, PawchiveBackend::Native);
         assert!(cfg.fanbox_user_agent.is_none());
         assert!(cfg.bot_token.is_none());
+        assert!(cfg.telegram_api_url.is_none());
+        assert!(!cfg.uses_custom_telegram_api());
+        assert_eq!(cfg.telegram_upload_limit(), 50_000_000);
         assert!(!cfg.proxy_enabled());
         assert!(cfg.bot_enabled);
         assert_eq!(cfg.bot_mode, BotMode::Polling);
@@ -1008,6 +1138,169 @@ mod tests {
         assert!(cfg.access.allow_import);
         assert!(!cfg.access.allow_publish);
         assert_eq!(cfg.access.import_quota_per_day, 20);
+    }
+
+    #[test]
+    fn telegram_api_url_is_normalized_and_selects_local_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "[telegram]\napi_url = \"  http://127.0.0.1:8081/tba/  \"\n[limits]\nmax_upload_bytes = 100000000\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(
+            cfg.telegram_api_url.as_ref().map(url::Url::as_str),
+            Some("http://127.0.0.1:8081/tba")
+        );
+        assert!(cfg.uses_custom_telegram_api());
+        assert_eq!(
+            cfg.custom_telegram_api()
+                .map(url::Url::as_str)
+                .unwrap_or_default(),
+            "http://127.0.0.1:8081/tba"
+        );
+        assert_eq!(cfg.telegram_upload_limit(), 100_000_000);
+        assert_eq!(cfg.telegram_api_url.as_ref().unwrap().path(), "/tba");
+    }
+
+    #[test]
+    fn telegram_upload_limit_keeps_the_official_cloud_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        // The shipped default is 50 MiB, but the cloud accepts 50,000,000 bytes.
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.telegram_upload_limit(), 50_000_000);
+
+        std::fs::write(&file, "[limits]\nmax_upload_bytes = 20000000\n").unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(
+            cfg.telegram_upload_limit(),
+            20_000_000,
+            "an operator ceiling below the cloud limit wins"
+        );
+    }
+
+    #[test]
+    fn a_custom_endpoint_keeps_the_two_gigabyte_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[telegram]\napi_url = \"https://bot.example.com/tba\"\n[limits]\nmax_upload_bytes = 4000000000\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.telegram_upload_limit(), 2_000_000_000);
+    }
+
+    #[test]
+    fn explicit_official_api_url_stays_cloud() {
+        for raw in [
+            "https://api.telegram.org",
+            "https://api.telegram.org/",
+            "https://api.telegram.org:443/",
+            "  https://api.telegram.org  ",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("config.toml"),
+                format!("[telegram]\napi_url = {raw:?}\n"),
+            )
+            .unwrap();
+            let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+            assert!(
+                cfg.telegram_api_url.is_none(),
+                "{raw} should normalize to the official cloud endpoint"
+            );
+            assert_eq!(cfg.telegram_upload_limit(), 50_000_000);
+        }
+        // A base path or another origin is a real custom endpoint.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[telegram]\napi_url = \"https://api.telegram.org/proxy\"\n",
+        )
+        .unwrap();
+        assert!(
+            Config::load_from_home(dir.path().to_path_buf())
+                .unwrap()
+                .uses_custom_telegram_api()
+        );
+
+        // The helpers classify an official URL too, even when a caller sets
+        // the public field directly.
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        cfg.telegram_api_url = Some("https://api.telegram.org/".parse().unwrap());
+        assert!(!cfg.uses_custom_telegram_api());
+        assert!(cfg.custom_telegram_api().is_none());
+        assert_eq!(cfg.telegram_upload_limit(), 50_000_000);
+    }
+
+    #[test]
+    fn rejects_invalid_telegram_api_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        for raw in [
+            "ftp://127.0.0.1:8081",
+            "not a url",
+            "http://:8081",
+            "http://127.0.0.1:8081/api?token=secret",
+            "http://127.0.0.1:8081/#fragment",
+            "http://user:pass@127.0.0.1:8081",
+        ] {
+            std::fs::write(&file, format!("[telegram]\napi_url = {raw:?}\n")).unwrap();
+            let err = Config::load_from_home(dir.path().to_path_buf()).unwrap_err();
+            assert!(
+                err.to_string().contains("[telegram] api_url"),
+                "{raw} should be rejected, got: {err}"
+            );
+        }
+        std::fs::write(&file, "[telegram]\napi_url = \"   \"\n").unwrap();
+        assert!(
+            Config::load_from_home(dir.path().to_path_buf())
+                .unwrap()
+                .telegram_api_url
+                .is_none(),
+            "a blank value means the default endpoint"
+        );
+    }
+
+    #[test]
+    fn telegram_api_url_errors_do_not_echo_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        for raw in [
+            "http://user:supersecret@",
+            "ftp://user:supersecret@example.com/tba",
+            "https://api.telegram.org/bot123456:supersecret",
+            "https://example.com/tba/bot123456:supersecret",
+            "https://example.com/bot123456%3Asupersecret",
+            "https://api.telegram.org/file/bot123456:supersecret",
+        ] {
+            std::fs::write(&file, format!("[telegram]\napi_url = {raw:?}\n")).unwrap();
+            let err = Config::load_from_home(dir.path().to_path_buf())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("[telegram] api_url"), "{raw}: {err}");
+            assert!(
+                !err.contains("supersecret"),
+                "{raw} leaked into the error: {err}"
+            );
+        }
+
+        // A reverse-proxy base path that merely starts with "bot" is fine.
+        std::fs::write(
+            &file,
+            "[telegram]\napi_url = \"https://example.com/bot-api\"\n",
+        )
+        .unwrap();
+        assert!(
+            Config::load_from_home(dir.path().to_path_buf())
+                .unwrap()
+                .uses_custom_telegram_api()
+        );
     }
 
     #[test]

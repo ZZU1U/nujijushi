@@ -4,6 +4,10 @@
 
 Delivery is polling by default; [Webhooks](webhook.md) covers receiving updates on a public HTTPS host instead.
 
+Both delivery modes normally talk to the official Bot API. Set `[telegram] api_url` to use
+a self-hosted server instead; commands, publishing and imports work the same way. See
+[Local Bot API](local-bot-api.md) for setup, the 2 GB limits and the migration steps.
+
 ## Queue alerts
 
 Set `queue_alerts = true` under `[bot]` to get DMs about empty queues and unconfirmed sends. The feature defaults to `false` and uses the configured Telegram bot token. Each recipient in `[access] admins` must start a private chat with the bot first. `nujijushi doctor` checks the local prerequisites.

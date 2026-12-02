@@ -26,9 +26,10 @@ pub fn build_transport(cfg: &Config) -> Result<Option<Arc<dyn Transport>>> {
     match cfg.bot_token.as_deref() {
         Some(token) if !token.trim().is_empty() => {
             let client = crate::http::client(cfg)?;
-            Ok(Some(Arc::new(teloxide_impl::BotTransport::new(
+            Ok(Some(Arc::new(teloxide_impl::BotTransport::with_api_url(
                 token.trim(),
                 client,
+                cfg.custom_telegram_api().cloned(),
             )?)))
         }
         _ => Ok(None),
