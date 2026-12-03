@@ -159,7 +159,7 @@ export interface TemplatePreview {
 export interface ChannelEditPage {
   channel: ChannelConfig; timezones: string[]; policies: string[]; tag_styles: string[]
   attributions: string[]; parse_modes: string[]; templates: string[]; default_template: string; sample: CaptionSample | null
-  analytics: ChannelAnalytics
+  sample_error: string | null; analytics: ChannelAnalytics
 }
 export interface QueueStatus {
   revision: string

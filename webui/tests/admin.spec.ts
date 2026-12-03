@@ -240,6 +240,35 @@ test('the channel editor previews template edits and copies the caption', async 
   await expect(page.locator('.admin-notice')).toContainText('saved')
 })
 
+test('a channel with missing queued media still opens its editor and previews template changes', async ({ page }) => {
+  const post = await browserPost('Unavailable preview artwork', [17])
+  cli('channel', 'add', 'preview-missing', '@preview_missing_test', '--no-verify')
+  cli('queue', 'add', String(post), '--channel', 'preview-missing')
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  let channel: number
+  let hash: string
+  try {
+    channel = Number(db.prepare("SELECT id FROM channels WHERE alias = 'preview-missing'").get()!.id)
+    hash = String(db.prepare('SELECT blob_hash FROM media WHERE post_id = ?').get(post)!.blob_hash)
+  } finally {
+    db.close()
+  }
+  const path = join(directory, 'archive', 'blobs', hash.slice(0, 2), hash + '.png')
+  const artwork = await readFile(path)
+  await rm(path)
+  try {
+    await signIn(page, '/channels/' + channel + '/edit')
+    await expect(page.getByRole('button', { name: 'Save channel' })).toBeVisible()
+    const preview = page.locator('[data-live-caption]')
+    await expect(preview.getByText('sample post (no eligible queued post for this preview)')).toBeVisible()
+    await page.getByText('Advanced channel settings').click()
+    await page.getByLabel(/caption template/).fill('<b>STILL EDITABLE</b>')
+    await expect(preview.locator('.caption')).toContainText('STILL EDITABLE')
+  } finally {
+    await writeFile(path, artwork)
+  }
+})
+
 test('a channel can be removed from its confirmation page', async ({ page }) => {
   cli('channel', 'add', 'delete-me', '@delete_me_channel', '--no-verify')
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))

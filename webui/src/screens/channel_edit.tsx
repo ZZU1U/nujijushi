@@ -32,16 +32,16 @@ function sendColumns(timeZone: string): Column<ChannelSend>[] {
 }
 
 export function ChannelEdit({ data }: { data: ChannelEditPage }) {
-  const { channel, timezones, policies, tag_styles, attributions, parse_modes, templates, default_template, sample, analytics } = data
+  const { channel, timezones, policies, tag_styles, attributions, parse_modes, templates, default_template, sample, sample_error, analytics } = data
   const { csrf } = useActions()
   const [template, setTemplate] = useState(channel.template ?? '')
   const [templateName, setTemplateName] = useState(channel.template_name)
   const [preview, setPreview] = useState<TemplatePreview | null>(null)
-  const [previewError, setPreviewError] = useState('')
+  const [previewError, setPreviewError] = useState(sample_error ?? '')
   const [previewing, setPreviewing] = useState(false)
-  // With a queued post the server already sent a preview; an empty queue still
-  // needs one fetch so the editor can show the sample rendered by the template.
-  const initial = useRef(sample !== null)
+  // The initial response may already have a queued preview or a render error.
+  // Without either, fetch a preview with a synthetic post.
+  const initial = useRef(sample != null || Boolean(sample_error))
   useEffect(() => {
     if (initial.current) {
       initial.current = false
@@ -176,7 +176,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
           <div className="hint">
             {preview.queued
               ? <>next queued post · {plural(preview.messages, 'message')}</>
-              : 'sample post (queue empty)'}
+              : 'sample post (no eligible queued post for this preview)'}
             {preview.spoiler ? <> · spoiler</> : null}
             {previewing ? <> · updating…</> : null}
           </div>
@@ -196,9 +196,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
             <span />
             <CopyCaption caption={sample.caption} />
           </div>
-        </> : <>
-          <p className="hint">Nothing queued for this channel yet; the preview uses a sample post.</p>
-        </>}
+        </> : !previewError && <p className="hint">Preparing caption preview…</p>}
       </aside>
     </div>
 

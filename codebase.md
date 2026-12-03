@@ -193,8 +193,10 @@ its own gallery lease, and each successful send updates the next scheduled slot.
 
 ### The projection (estimated times)
 
-`plan_ahead` (`src/tg/publish.rs`) reads up to 200 queued items, filters their outgoing
-galleries through `nsfw::evaluate`, and simulates selection using a stable channel seed.
+`plan_ahead` (`src/tg/publish.rs`) reads up to 200 queued items, checks `nsfw::evaluate`
+and upload readiness, and simulates selection using a stable channel seed. This
+read-only projection leaves blocked posts queued. Preview captions share the
+publish renderer and message grouping but never build or execute an upload plan.
 `scheduler::upcoming_slots` estimates times using the interval, half the configured
 jitter, active hours, and the daily cap. `project_queue` returns `{queue_id, post_id, slot}`
 and `preview_channel` uses the same projection to render captions. Actual sends select

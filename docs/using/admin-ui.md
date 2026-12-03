@@ -20,6 +20,8 @@ Small circled **i** icons next to some headings open a short explanation after a
 
 When you add a channel or change its Telegram channel in the UI, it verifies that the channel is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
 
+Opening the channel editor does not contact Telegram. If there is no eligible queued post for its caption preview, it uses a sample post instead. A caption template error appears in the preview panel; you can still edit and save a corrected template.
+
 ## Posts grid
 
 On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first. Open **Tags** to browse popular tags and see the active filter. Use **Settings → Default queue channel** to preselect a channel for web queue actions.

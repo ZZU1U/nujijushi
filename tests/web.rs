@@ -5384,6 +5384,133 @@ async fn a_stale_sending_row_is_resolvable_from_the_queue_page() {
 }
 
 #[tokio::test]
+async fn unavailable_media_does_not_lock_the_channel_editor() {
+    let h = harness_at("/admin");
+    let channel = h.add_channel().await;
+    let channel_id = channel.id;
+    let (missing, missing_queue) = h.queue_a_post("missing-preview-file", &channel).await;
+    let missing_media = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, missing))
+        .unwrap()
+        .media
+        .remove(0);
+    std::fs::remove_file(
+        h.state
+            .blobs
+            .path_for(&missing_media.blob_hash, &missing_media.ext),
+    )
+    .unwrap();
+    let post = NormalizedPost::new("local", "oversized-preview-video");
+    let video = h.state.blobs.ingest_bytes(b"video fixture", "mp4").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(h.state.blobs.path_for(&video.hash, &video.ext))
+        .unwrap()
+        .set_len(h.state.cfg.telegram_upload_limit() + 1)
+        .unwrap();
+    let video_queue = h
+        .state
+        .db
+        .with(|conn| {
+            let (id, _) = nujijushi::db::posts::upsert(
+                conn,
+                &post,
+                &[NewMedia {
+                    blob_hash: video.hash,
+                    ext: video.ext,
+                    mime: None,
+                    width: None,
+                    height: None,
+                    bytes: video.bytes,
+                    is_video: true,
+                    poster_hash: None,
+                    sensitive: false,
+                    meta_json: None,
+                }],
+            )?;
+            Ok(nujijushi::db::queue::enqueue_new(conn, id, channel_id, 0)?.unwrap())
+        })
+        .unwrap();
+    let edit_path = format!("/api/v1/channels/{channel_id}/edit");
+    let preview_path = format!("/api/v1/channels/{channel_id}/preview");
+    let template_path = format!("/api/v1/channels/{channel_id}/template-preview");
+    let editor = h.send(h.bearer(&edit_path, UI_TOKEN, None)).await;
+    assert_eq!(
+        editor.status(),
+        StatusCode::OK,
+        "{}",
+        Harness::message(&editor)
+    );
+    let page = Harness::json(&editor);
+    assert_eq!(page["channel"]["id"], channel_id);
+    assert!(page["sample"].is_null());
+
+    let form = format!("csrf={}&template=Working+preview", h.ws.csrf);
+    let template = h
+        .send(h.bearer(&template_path, UI_TOKEN, Some(&form)))
+        .await;
+    assert_eq!(template.status(), StatusCode::OK);
+    let template = Harness::json(&template);
+    assert!(template["error"].is_null());
+    assert_eq!(template["queued"], false);
+    assert_eq!(template["caption"], "Working preview");
+
+    let (ready, _) = h.queue_a_post("ready-preview-file", &channel).await;
+    let editor = h.send(h.bearer(&edit_path, UI_TOKEN, None)).await;
+    assert_eq!(editor.status(), StatusCode::OK);
+    assert_eq!(Harness::json(&editor)["sample"]["media"], 1);
+    let preview = h.send(h.bearer(&preview_path, UI_TOKEN, None)).await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let items = Harness::json(&preview)["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["post_id"], ready);
+
+    for (queue_id, message) in [
+        (missing_queue, "storage restore"),
+        (video_queue, "upload limit"),
+    ] {
+        let err = nujijushi::tg::publish::publish_item(&h.state, queue_id, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(message), "{err}");
+        let queued = h
+            .state
+            .db
+            .with(|conn| nujijushi::db::queue::get(conn, queue_id))
+            .unwrap();
+        assert_eq!(queued.state, QueueState::Queued);
+        assert!(
+            queued.last_error.is_none(),
+            "preview did not write to the queue"
+        );
+    }
+    assert_eq!(h.mock.send_count(), 0);
+}
+
+#[tokio::test]
+async fn the_channel_editor_exposes_a_saved_template_error_without_hiding_settings() {
+    let h = harness();
+    let mut channel = h.add_channel().await;
+    h.queue_a_post("saved-template-error", &channel).await;
+    channel.template = Some("{% if %}".into());
+    h.state
+        .db
+        .with(|conn| nujijushi::db::channels::update(conn, &channel))
+        .unwrap();
+
+    let page = h.page(&format!("/channels/{}/edit", channel.id)).await;
+    assert_eq!(page["channel"]["template"], "{% if %}");
+    assert!(page["sample"].is_null());
+    assert!(
+        page["sample_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("syntax error"))
+    );
+}
+
+#[tokio::test]
 async fn the_channel_editor_previews_unsaved_caption_templates() {
     let h = harness();
     let channel = h.add_channel().await;

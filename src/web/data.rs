@@ -161,6 +161,7 @@ pub(super) struct ChannelEditPage {
     pub templates: Vec<String>,
     pub default_template: String,
     pub sample: Option<CaptionSample>,
+    pub sample_error: Option<String>,
     pub analytics: ChannelAnalytics,
 }
 

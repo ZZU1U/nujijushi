@@ -1995,7 +1995,14 @@ async fn channel_edit_page(
 ) -> WebResult<Json<ChannelEditPage>> {
     let app = &ws.app;
     let channel = app.db.call(move |conn| channel_db::get(conn, id)).await?;
-    let preview = crate::tg::publish::preview_channel(app, &channel, 1).await?;
+    // The form is also how an operator repairs a broken saved template.
+    // Display render errors in its preview panel, not as a failed page load.
+    let (preview, sample_error) = match crate::tg::publish::preview_channel(app, &channel, 1).await
+    {
+        Ok(items) => (items, None),
+        Err(err @ Error::Template(_)) => (Vec::new(), Some(err.to_string())),
+        Err(err) => return Err(err.into()),
+    };
     let analytics = app
         .db
         .call(move |conn| {
@@ -2099,6 +2106,7 @@ async fn channel_edit_page(
             messages: item.messages,
             spoiler: item.spoiler,
         }),
+        sample_error,
         analytics,
     }))
 }

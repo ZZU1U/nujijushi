@@ -10,7 +10,7 @@ use super::policy::RetryPolicy;
 use super::transport::{MediaKind, OutgoingMedia, SendOptions, TgError, Transport};
 use crate::db::{queue as queue_db, tags as tag_db};
 use crate::error::{Error, Result};
-use crate::media::{MessageShape, plan_messages};
+use crate::media::{MessageGroup, MessageShape, plan_messages};
 use crate::model::{Channel, Post, QueueItem, QueueState};
 use crate::nsfw::{self, Decision};
 use crate::queue::scheduler;
@@ -152,28 +152,70 @@ impl MediaBlocker {
 /// This is the single media-preflight decision: `build_plan` turns a blocker
 /// into the actionable error an explicit publish returns, while the scheduler
 /// uses it to skip and note a queued row so the rest of the queue can publish.
-pub fn media_blocker(state: &AppState, post: &Post) -> Result<Option<MediaBlocker>> {
+fn media_blocker(state: &AppState, post: &Post) -> Option<MediaBlocker> {
     for (index, media) in post.media.iter().enumerate() {
         let path = state.blobs.path_for(&media.blob_hash, &media.ext);
-        if !path.is_file() {
-            return Ok(Some(MediaBlocker::Missing { index }));
-        }
-        let bytes = std::fs::metadata(&path)?.len();
+        let bytes = match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => metadata.len(),
+            // An inaccessible file also cannot be uploaded. Treat it as
+            // unavailable instead of blocking other queued posts or previews.
+            _ => return Some(MediaBlocker::Missing { index }),
+        };
         let limit = if media.is_video {
             state.cfg.telegram_upload_limit()
         } else {
             crate::media::compress::photo_limit(state.cfg.max_upload_bytes)
         };
         if bytes > limit {
-            return Ok(Some(MediaBlocker::TooLarge {
+            return Some(MediaBlocker::TooLarge {
                 index,
                 bytes,
                 limit,
                 is_video: media.is_video,
-            }));
+            });
         }
     }
-    Ok(None)
+    None
+}
+
+fn caption_context(
+    state: &AppState,
+    channel: &Channel,
+    post: &Post,
+    decision: &Decision,
+) -> CaptionContext {
+    build_context(
+        channel,
+        post,
+        decision.nsfw,
+        decision.spoiler(),
+        state.cfg.caption_limit,
+    )
+}
+
+fn artwork_groups(post: &Post) -> Vec<MessageGroup> {
+    plan_messages(
+        &post
+            .media
+            .iter()
+            .map(|media| media.is_video)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Rendering a preview needs a caption and group count, not upload paths or
+/// another preflight. Files can become unavailable between projection and
+/// rendering; actual publishing still validates all of them before the lease.
+fn preview_caption(
+    state: &AppState,
+    channel: &Channel,
+    post: &Post,
+    decision: &Decision,
+) -> Result<(RenderedCaption, usize)> {
+    let caption = state
+        .renderer
+        .render(channel, &caption_context(state, channel, post, decision))?;
+    Ok((caption, artwork_groups(post).len()))
 }
 
 /// Build everything needed to publish a post, without touching Telegram.
@@ -184,22 +226,15 @@ pub fn build_plan(
     queue_id: i64,
     decision: Decision,
 ) -> Result<PublishPlan> {
-    let context = build_context(
-        channel,
-        post,
-        decision.nsfw,
-        decision.spoiler(),
-        state.cfg.caption_limit,
-    );
+    let context = caption_context(state, channel, post, &decision);
     let caption = state.renderer.render(channel, &context)?;
-    let flags: Vec<bool> = post.media.iter().map(|m| m.is_video).collect();
-    let groups = plan_messages(&flags);
+    let groups = artwork_groups(post);
     let spoiler = decision.spoiler();
 
     // a media retention pass may have reclaimed the local files of an old
     // sent post; publishing must fail here, before the lease, instead of
     // sending half an album and leaving an unknown send behind
-    if let Some(blocker) = media_blocker(state, post)? {
+    if let Some(blocker) = media_blocker(state, post) {
         return Err(Error::invalid(blocker.message(post.id)));
     }
 
@@ -461,7 +496,7 @@ pub async fn publish_channel(
             // Unpublishable media stays queued: fitting or restoring it must be
             // able to make the row eligible later. Note the reason and let the
             // rest of the page (and later pages) provide a publishable candidate.
-            if let Some(blocker) = media_blocker(state, &post)? {
+            if let Some(blocker) = media_blocker(state, &post) {
                 let queue_id = item.id;
                 let note = blocker.message(post.id);
                 if !dry_run {
@@ -912,8 +947,8 @@ pub struct Projected {
 ///
 /// The order is the same seeded `Selection::simulate` that `preview` shows; the
 /// slots come from `scheduler::upcoming_slots` (interval, active window, daily
-/// cap). Posts the channel's policy would veto never take a slot, so they are
-/// absent: an ETA is a plan, not a promise.
+/// cap). Posts vetoed by policy or blocked by media preflight never take a slot:
+/// an ETA is a plan, not a promise.
 pub async fn project_queue(
     state: &AppState,
     channel: &Channel,
@@ -963,7 +998,7 @@ async fn plan_ahead(
             continue;
         };
         let decision = nsfw::evaluate(post, channel, &rules);
-        if decision.is_allowed() {
+        if decision.is_allowed() && media_blocker(state, post).is_none() {
             candidates.push((item, post.clone(), decision));
         }
     }
@@ -1035,7 +1070,7 @@ pub async fn preview_channel(
 ) -> Result<Vec<PreviewItem>> {
     let mut out = Vec::new();
     for (item, post, decision, slot) in plan_ahead(state, channel, count).await? {
-        let plan = build_plan(state, channel, &post, item.id, decision.clone())?;
+        let (caption, messages) = preview_caption(state, channel, &post, &decision)?;
         out.push(PreviewItem {
             queue_id: item.id,
             post_id: post.id,
@@ -1044,10 +1079,10 @@ pub async fn preview_channel(
                 .clone()
                 .or_else(|| post.description.clone())
                 .unwrap_or_else(|| format!("{} / {}", post.source, post.source_id)),
-            caption: plan.caption.text.clone(),
+            caption: caption.text,
             nsfw: decision.nsfw,
             spoiler: decision.spoiler(),
-            media: plan.media_count(),
+            media: post.media.len(),
             thumbs: post
                 .media
                 .iter()
@@ -1058,7 +1093,7 @@ pub async fn preview_channel(
                         .unwrap_or_else(|| item.blob_hash.clone())
                 })
                 .collect(),
-            messages: plan.messages.len(),
+            messages,
             reason: decision.reason.clone(),
             eta: slot,
         });
@@ -1082,14 +1117,13 @@ pub struct TemplatePreview {
 }
 
 pub async fn preview_template(state: &AppState, channel: &Channel) -> Result<TemplatePreview> {
-    if let Some((item, post, decision, _)) = plan_ahead(state, channel, 1).await?.into_iter().next()
-    {
-        let plan = build_plan(state, channel, &post, item.id, decision.clone())?;
+    if let Some((_, post, decision, _)) = plan_ahead(state, channel, 1).await?.into_iter().next() {
+        let (caption, messages) = preview_caption(state, channel, &post, &decision)?;
         return Ok(TemplatePreview {
-            caption: plan.caption.text,
-            length: plan.caption.length,
-            truncated: plan.caption.truncated,
-            messages: plan.messages.len(),
+            caption: caption.text,
+            length: caption.length,
+            truncated: caption.truncated,
+            messages,
             queued: true,
             spoiler: decision.spoiler(),
             reason: Some(decision.reason),
