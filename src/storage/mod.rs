@@ -325,14 +325,30 @@ pub async fn enqueue(state: &AppState, post_ids: &[i64]) -> Result<usize> {
 
 /// Upload what is pending. Returns how many (post, sink) pairs succeeded.
 pub async fn drain(state: &AppState, limit: i64) -> Result<usize> {
-    let sinks = sinks(state);
+    drain_scoped(state, None, limit).await
+}
+
+/// [`drain`] for one sink, used by an explicit `storage sync --sink`.
+pub async fn drain_scoped(
+    state: &AppState,
+    sink_filter: Option<&str>,
+    limit: i64,
+) -> Result<usize> {
+    let sinks: Vec<Box<dyn Sink>> = match sink_filter {
+        Some(name) => sinks(state)
+            .into_iter()
+            .filter(|sink| sink.name() == name)
+            .collect(),
+        None => sinks(state),
+    };
     if sinks.is_empty() {
         return Ok(0);
     }
     let _storage = state.storage_read().await?;
+    let pending_sink = sink_filter.map(str::to_string);
     let batch = state
         .db
-        .call(move |conn| mirror_db::pending(conn, None, limit))
+        .call(move |conn| mirror_db::pending(conn, pending_sink.as_deref(), limit))
         .await?;
 
     let mut done = 0;
@@ -388,6 +404,61 @@ pub async fn drain(state: &AppState, limit: i64) -> Result<usize> {
 
         match plan(state, &post).await {
             Ok(item) => {
+                // A plan whose local bytes are gone may only be re-sent when
+                // the sink already records every such file at the exact key,
+                // and no write replaces an archived object with other content.
+                if sink.restorable() {
+                    let guard_files: Vec<(String, String, String, bool)> = item
+                        .files
+                        .iter()
+                        .map(|file| {
+                            (
+                                file.role.to_string(),
+                                file.hash.clone(),
+                                file.relative.clone(),
+                                !file.missing,
+                            )
+                        })
+                        .collect();
+                    let conflict = state
+                        .db
+                        .call({
+                            let sink_name = sink.name().to_string();
+                            move |conn| {
+                                let planned: Vec<crate::db::archive::PlannedFile<'_>> = guard_files
+                                    .iter()
+                                    .map(|(role, hash, key, uploaded)| {
+                                        crate::db::archive::PlannedFile {
+                                            role,
+                                            blob_hash: hash,
+                                            object_key: key,
+                                            bytes: 0,
+                                            uploaded: *uploaded,
+                                        }
+                                    })
+                                    .collect();
+                                mirror_db::upload_conflict(conn, post_id, &sink_name, &planned)
+                            }
+                        })
+                        .await?;
+                    if let Some(conflict) = conflict {
+                        let reason = conflict.detail.clone();
+                        tracing::warn!(
+                            post = post_id,
+                            sink = sink.name(),
+                            key = %conflict.object_key,
+                            "mirror blocked: {reason}"
+                        );
+                        let sink_name = sink.name().to_string();
+                        state
+                            .db
+                            .call(move |conn| {
+                                mirror_db::mark_blocked(conn, post_id, &sink_name, &reason)
+                            })
+                            .await?;
+                        continue;
+                    }
+                }
                 match sink
                     .put_resumable(&item, mirror.external_id.as_deref(), &mut progress)
                     .await
@@ -397,16 +468,9 @@ pub async fn drain(state: &AppState, limit: i64) -> Result<usize> {
                         let bytes = sink.mirror_bytes(&item);
                         let restorable = sink.restorable();
                         let plan_files = item.files.clone();
-                        state
+                        let recorded = state
                             .db
                             .call(move |conn| {
-                                mirror_db::mark_done(
-                                    conn,
-                                    post_id,
-                                    &sink_name,
-                                    Some(&external_id),
-                                    bytes,
-                                )?;
                                 if restorable {
                                     let plan: Vec<crate::db::archive::PlannedFile<'_>> = plan_files
                                         .iter()
@@ -418,13 +482,48 @@ pub async fn drain(state: &AppState, limit: i64) -> Result<usize> {
                                             uploaded: !file.missing,
                                         })
                                         .collect();
-                                    mirror_db::record_files(conn, post_id, &sink_name, &plan)?;
+                                    mirror_db::complete_upload(
+                                        conn,
+                                        post_id,
+                                        &sink_name,
+                                        Some(&external_id),
+                                        bytes,
+                                        &plan,
+                                    )
+                                } else {
+                                    mirror_db::mark_done(
+                                        conn,
+                                        post_id,
+                                        &sink_name,
+                                        Some(&external_id),
+                                        bytes,
+                                    )
                                 }
-                                Ok(())
                             })
-                            .await?;
-                        tracing::info!(post = post_id, sink = sink.name(), "mirrored");
-                        done += 1;
+                            .await;
+                        match recorded {
+                            Ok(()) => {
+                                tracing::info!(post = post_id, sink = sink.name(), "mirrored");
+                                done += 1;
+                            }
+                            Err(err) => {
+                                // The bytes reached the sink but the ledger did not.
+                                // Keep the row retryable instead of done without proof.
+                                tracing::warn!(
+                                    post = post_id,
+                                    sink = sink.name(),
+                                    "cannot record mirror: {err}"
+                                );
+                                let reason = err.to_string();
+                                let sink_name = sink.name().to_string();
+                                state
+                                    .db
+                                    .call(move |conn| {
+                                        mirror_db::mark_failed(conn, post_id, &sink_name, &reason)
+                                    })
+                                    .await?;
+                            }
+                        }
                     }
                     Err(err) => {
                         let partial = matches!(err, Error::Partial(_));
@@ -462,74 +561,98 @@ pub struct SyncSummary {
     pub queued: usize,
     pub uploaded: usize,
     pub skipped: usize,
+    /// Distinct posts the scoped run considered, regardless of how many
+    /// mirror rows it opened or re-opened.
+    pub considered: usize,
 }
 
-/// Backfill: queue every post that has no mirror row yet, then upload.
+/// Backfill: queue posts that still need a mirror, then upload them. Kept for
+/// callers that do not scope the run to one sink.
 pub async fn sync(
     state: &AppState,
     only_post: Option<i64>,
     limit: i64,
     dry_run: bool,
 ) -> Result<SyncSummary> {
-    let sinks = sinks(state);
+    sync_scoped(state, None, only_post, limit, dry_run).await
+}
+
+/// Backfill posts that are missing a completed mirror on an enabled sink, and
+/// rebuild completed restorable ledgers that are entirely empty.
+///
+/// Only an explicit sync calls this: the background drain never re-opens a
+/// done row, so upgrading never triggers a silent full re-upload. Least
+/// recently attempted posts come first, so repeated small `--limit` runs walk
+/// the whole archive instead of re-touching the newest posts.
+pub async fn sync_scoped(
+    state: &AppState,
+    sink_filter: Option<&str>,
+    only_post: Option<i64>,
+    limit: i64,
+    dry_run: bool,
+) -> Result<SyncSummary> {
+    let all = sinks(state);
     let mut summary = SyncSummary::default();
-    if sinks.is_empty() {
+    if all.is_empty() {
         return Ok(summary);
     }
+    let sink_names: Vec<String> = all
+        .iter()
+        .filter(|sink| sink_filter.is_none_or(|name| sink.name() == name))
+        .map(|sink| sink.name().to_string())
+        .collect();
+    if sink_names.is_empty() {
+        return Err(Error::invalid(format!(
+            "no such sink: {}",
+            sink_filter.unwrap_or_default()
+        )));
+    }
+    let restorable: Vec<String> = all
+        .iter()
+        .filter(|sink| sink_filter.is_none_or(|name| sink.name() == name) && sink.restorable())
+        .map(|sink| sink.name().to_string())
+        .collect();
 
-    let post_ids: Vec<i64> = state
+    let targets = state
         .db
-        .call(move |conn| {
-            let sql = match only_post {
-                Some(id) => format!("SELECT id FROM posts WHERE id = {id}"),
-                None => format!(
-                    "SELECT id FROM posts ORDER BY imported_at DESC LIMIT {}",
-                    limit.max(1)
-                ),
-            };
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
+        .call({
+            let sink_names = sink_names.clone();
+            let restorable = restorable.clone();
+            move |conn| {
+                let sinks: Vec<&str> = sink_names.iter().map(String::as_str).collect();
+                let restorable: Vec<&str> = restorable.iter().map(String::as_str).collect();
+                mirror_db::backfill_targets(conn, &sinks, &restorable, only_post, limit.max(1))
             }
-            Ok(out)
         })
         .await?;
 
-    let names: Vec<(&'static str, i64)> = {
-        // only queue what is actually missing
-        let existing = state
-            .db
-            .call(|conn| mirror_db::summary(conn))
-            .await
-            .unwrap_or_default();
-        sinks
-            .iter()
-            .map(|sink| {
-                let done = existing
-                    .iter()
-                    .filter(|(name, state, _)| name == sink.name() && state == "done")
-                    .map(|(_, _, count)| *count)
-                    .sum::<i64>();
-                (sink.name(), done)
-            })
-            .collect()
-    };
-
-    if !dry_run {
-        summary.queued = enqueue(state, &post_ids).await?;
-        summary.uploaded = drain(state, limit.max(1)).await?;
-    } else {
-        let note: Vec<String> = names
-            .iter()
-            .map(|(name, done)| format!("{name} ({done} already done)"))
-            .collect();
-        tracing::info!(sinks = %note.join(", "), "dry run");
+    if dry_run {
+        summary.queued = targets.len();
+        summary.considered = targets.len();
+        return Ok(summary);
     }
-    summary.skipped = post_ids
+
+    let (opened, reopened) = state
+        .db
+        .call({
+            let targets = targets.clone();
+            let sink_names = sink_names.clone();
+            let restorable = restorable.clone();
+            move |conn| {
+                let sinks: Vec<&str> = sink_names.iter().map(String::as_str).collect();
+                let restorable: Vec<&str> = restorable.iter().map(String::as_str).collect();
+                let opened = mirror_db::enqueue_many(conn, &targets, &sinks)?;
+                let reopened = mirror_db::requeue_unbackfilled(conn, &targets, &restorable)?;
+                Ok((opened, reopened))
+            }
+        })
+        .await?;
+    summary.considered = targets.len();
+    summary.queued = opened + reopened;
+    summary.uploaded = drain_scoped(state, sink_filter, limit.max(1)).await?;
+    summary.skipped = targets
         .len()
-        .saturating_sub(summary.queued.min(post_ids.len()));
+        .saturating_sub(summary.queued.min(targets.len()));
     Ok(summary)
 }
 

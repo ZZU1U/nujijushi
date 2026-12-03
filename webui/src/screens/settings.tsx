@@ -3,7 +3,10 @@ import { ActionForm, JobProgress, useActions, PageLink } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { Switch } from '../components/Switch'
 import { Badge } from '../components/Badge'
-import { api, expired, friendly, type CleanupPreview, type SettingsPage } from '../api'
+import {
+  api, expired, friendly,
+  type CleanupPreview, type PrunePreview, type SettingsPage, type SystemInfo,
+} from '../api'
 import { useThumbnailsOnly } from '../preferences'
 import { plural } from '../utils'
 import { formatDateTime } from '../time'
@@ -62,9 +65,127 @@ export function Settings({ data }: { data: SettingsPage }) {
       </section>
     </div>
 
-    <StorageCleanup job={data.cleanup_job} />
+    <Maintenance data={data} />
     <SystemPanel system={system} />
   </>
+}
+
+function Maintenance({ data }: { data: SettingsPage }) {
+  return <section className="panel settings-section" id="maintenance">
+    <h2>Maintenance</h2>
+    <StoragePrune job={data.prune_job} system={data.system} />
+    <StorageCleanup job={data.cleanup_job} />
+  </section>
+}
+
+function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system: SystemInfo }) {
+  const page = useActions()
+  const retentionDays = system.storage_retention_days ?? 0
+  const systemSinks = system.storage_restorable_sinks ?? []
+  const [days, setDays] = useState(String(retentionDays > 0 ? retentionDays : 1))
+  const [preview, setPreview] = useState<PrunePreview>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const currentJob = job && (page.jobs.get(job.id) ?? job)
+  const active = currentJob?.active ?? false
+  const sinks = preview?.restorable_sinks ?? systemSinks
+  const noSinks = sinks.length === 0
+  const report = preview?.report
+  const keptLegacy = report?.kept_legacy ?? 0
+
+  async function check(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setLoading(true)
+    setError('')
+    setPreview(undefined)
+    try {
+      setPreview(await api<PrunePreview>(
+        '/storage/prune?older_than_days=' + encodeURIComponent(days) + '&limit=500'))
+    } catch (reason) {
+      if (expired(reason)) page.expire()
+      else setError(friendly(reason))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const blocked = report ? [
+    report.kept_mirroring > 0 ? plural(report.kept_mirroring, 'file') + ' still mirroring' : '',
+    report.kept_shared > 0 ? plural(report.kept_shared, 'file') + ' shared with posts that still need them locally' : '',
+    report.failed > 0 ? plural(report.failed, 'file') + ' failed to remove' : '',
+  ].filter(Boolean) : []
+
+  return <div className="settings-subsection">
+    <h3>Reclaim mirrored media</h3>
+    <p className="hint">
+      Remove local copies of files that every enabled restorable sink has already recorded.
+      Archive metadata and undo records stay, and no S3, WebDAV or local-sink objects are
+      deleted: the remote copies remain and files can be restored later. This pass works
+      whether or not automatic reclamation is on.
+    </p>
+    <div className="setting-row">
+      <div>
+        <strong>Automatic reclamation</strong>
+        <p className="hint">
+          {retentionDays > 0
+            ? <>The worker reclaims eligible local copies every 6 hours for posts confirmed sent at least
+              {' '}{plural(retentionDays, 'day')} ago. Change <code>[storage] prune_sent_after_days</code> in
+              {' '}<code>config.toml</code>; turning it off stops future sweeps but does not bring files back.</>
+            : <>Uploading to S3, WebDAV or a local folder mirrors the files and does not delete the local
+              copies. Automatic reclamation is off by default; set
+              {' '}<code>[storage] prune_sent_after_days</code> in <code>config.toml</code> to opt in. This page
+              never enables it.</>}
+        </p>
+      </div>
+      <Badge tone={retentionDays > 0 ? 'green' : undefined}>
+        {retentionDays > 0 ? 'After ' + plural(retentionDays, 'day') : 'Off'}
+      </Badge>
+    </div>
+    <p className="hint">
+      A file qualifies only when every enabled restorable sink records the exact same role, hash and
+      key, so a post with an unmirrored edit keeps the files its sinks do not have yet.
+    </p>
+    {noSinks
+      ? <p className="hint">
+        Reclamation is unavailable because no restorable sink is enabled. Enable a local, WebDAV or S3
+        sink, then run <code>nujijushi storage sync --refresh</code> so the ledger records the files
+        before the local copies can be removed.
+      </p>
+      : <p className="hint">Restorable sinks checked: {sinks.join(', ')}.</p>}
+    <form className="post-tool-row" onSubmit={check}>
+      <label>Days since latest confirmed send to reclaim
+        <input type="number" min="1" step="1" required value={days} disabled={loading || active}
+          onChange={(event) => { setDays(event.target.value); setPreview(undefined) }} />
+      </label>
+      <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview reclamation'}</button>
+    </form>
+    {error && <p role="alert" className="action-error">{error}</p>}
+    {preview && report && <div aria-live="polite">
+      <p>
+        {plural(report.posts, 'eligible post')} · {plural(report.files + report.retries, 'file')} ·{' '}
+        {archiveBytes.format(report.bytes)} reclaimable
+      </p>
+      {blocked.length > 0 && <p className="hint">{blocked.join(' · ')}</p>}
+      {keptLegacy > 0 && <p className="hint">
+        {plural(keptLegacy, 'post')} kept because a completed mirror has no exact file ledger
+        entry. Run <code>nujijushi storage sync --refresh</code> to rebuild the ledger, then preview
+        again; their local copies are not treated as safely remote until then.
+      </p>}
+      {!noSinks && report.posts === 0 && <p className="hint">
+        No eligible candidates yet. A file is reclaimed only after the post's latest confirmed send is
+        at least the selected number of days old, no delivery or job for the post is in flight, every
+        enabled restorable sink has completed the upload, and a restored post has been local for 14 days.
+      </p>}
+      <ActionForm action="/storage/prune" fields={preview.confirmation} onSaved={() => setPreview(undefined)}
+        data-confirm="Reclaim the local copies of these mirrored files? Every enabled restorable sink keeps the remote originals and archive metadata; no S3 objects are deleted. Restore from a sink to bring a file back.">
+        <button type="submit" className="danger" disabled={active || noSinks || report.posts === 0}>
+          Reclaim local media
+        </button>
+      </ActionForm>
+    </div>}
+    {currentJob && <JobProgress initial={currentJob} />}
+    <p className="hint">Reclamation runs as a background job; follow it on <PageLink href="/jobs">Jobs</PageLink>.</p>
+  </div>
 }
 
 function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
@@ -91,30 +212,31 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
     }
   }
 
-  return <section className="panel settings-section" id="maintenance">
-    <h2>Maintenance</h2>
-    <div className="settings-subsection">
-      <h3>Storage cleanup</h3>
-      <p className="hint">Keep the edited gallery of confirmed sent posts and reclaim the files retained for undo.</p>
-      <form className="post-tool-row" onSubmit={check}>
-        <label>Days since latest confirmed send
-          <input type="number" min="0" step="1" required value={days} disabled={loading || active}
-            onChange={(event) => { setDays(event.target.value); setPreview(undefined) }} />
-        </label>
-        <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview cleanup'}</button>
-      </form>
-      {error && <p role="alert" className="action-error">{error}</p>}
-      {preview && <div aria-live="polite">
-        <p>{plural(preview.posts, 'eligible post')} · {plural(preview.suggestions, 'suggestion')} · {archiveBytes.format(preview.estimated_bytes)} estimated reclaimable</p>
-        <ActionForm action="/storage/cleanup" fields={preview.confirmation} onSaved={() => setPreview(undefined)}
-          data-confirm="Keep the edited galleries and remove their undo files and unsaved suggestions? To get the originals again, re-import the post from its source.">
-          <button type="submit" className="danger" disabled={active || (preview.posts === 0 && preview.files === 0)}>Apply cleanup</button>
-        </ActionForm>
-      </div>}
-      {currentJob && <JobProgress initial={currentJob} />}
-      <p className="hint">Cleanup runs as a background job; follow it on <PageLink href="/jobs">Jobs</PageLink>.</p>
-    </div>
-  </section>
+  return <div className="settings-subsection">
+    <h3>Undo-history cleanup</h3>
+    <p className="hint">
+      Keep the edited gallery of confirmed sent posts and remove the local originals and intermediate
+      versions retained only for undo. This is not an offload to S3: it uploads nothing and deletes no
+      remote objects, and it can remove undo originals before any sink has archived them.
+    </p>
+    <form className="post-tool-row" onSubmit={check}>
+      <label>Days since latest confirmed send
+        <input type="number" min="0" step="1" required value={days} disabled={loading || active}
+          onChange={(event) => { setDays(event.target.value); setPreview(undefined) }} />
+      </label>
+      <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview cleanup'}</button>
+    </form>
+    {error && <p role="alert" className="action-error">{error}</p>}
+    {preview && <div aria-live="polite">
+      <p>{plural(preview.posts, 'eligible post')} · {plural(preview.suggestions, 'suggestion')} · {archiveBytes.format(preview.estimated_bytes)} estimated reclaimable</p>
+      <ActionForm action="/storage/cleanup" fields={preview.confirmation} onSaved={() => setPreview(undefined)}
+        data-confirm="Keep the edited galleries and remove their undo files and unsaved suggestions? To get the originals again, re-import the post from its source.">
+        <button type="submit" className="danger" disabled={active || (preview.posts === 0 && preview.files === 0)}>Apply cleanup</button>
+      </ActionForm>
+    </div>}
+    {currentJob && <JobProgress initial={currentJob} />}
+    <p className="hint">Cleanup runs as a background job; follow it on <PageLink href="/jobs">Jobs</PageLink>.</p>
+  </div>
 }
 
 function SystemPanel({ system }: { system: SettingsPage['system'] }) {

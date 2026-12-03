@@ -35,7 +35,7 @@ impl AppState {
     pub(crate) async fn storage_cleanup(&self) -> Result<File> {
         self.try_staging_lock(STORAGE_LOCK).await?.ok_or_else(|| {
             crate::error::Error::invalid(
-                "Archive storage is busy. Try cleanup again when active operations finish.",
+                "Archive storage is busy. Try again when active imports, uploads or other storage operations finish.",
             )
         })
     }

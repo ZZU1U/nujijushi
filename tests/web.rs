@@ -2619,6 +2619,241 @@ async fn batch_compression_preserves_the_gallery_on_encode_failure() {
     );
 }
 
+async fn mirrored_sent_post(h: &mut Harness, label: &str) -> i64 {
+    let path = h._dir.path().join("restorable-mirror");
+    Arc::make_mut(&mut h.state.cfg).storage.local =
+        Some(nujijushi::config::LocalSinkConfig { path });
+    h.ws = WebState::new(h.state.clone()).unwrap();
+    let channel = h.add_channel().await;
+    let post_id = h.post_only(label).await;
+    let sent = chrono::Utc::now() - chrono::Duration::days(3);
+    h.state
+        .db
+        .with(|conn| {
+            conn.execute(
+                "UPDATE posts SET imported_at = ?1 WHERE id = ?2",
+                rusqlite::params![(sent - chrono::Duration::days(1)).to_rfc3339(), post_id],
+            )?;
+            let queue = nujijushi::db::queue::enqueue_new(conn, post_id, channel.id, 0)?.unwrap();
+            nujijushi::db::queue::mark_sent(conn, queue, "11", sent)
+        })
+        .unwrap();
+    assert_eq!(
+        nujijushi::storage::enqueue(&h.state, &[post_id])
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(nujijushi::storage::drain(&h.state, 10).await.unwrap(), 1);
+    post_id
+}
+
+fn reclamation_form(preview: &serde_json::Value, csrf: &str) -> String {
+    let confirmation = &preview["confirmation"];
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", csrf)
+        .append_pair("cutoff", confirmation["cutoff"].as_str().unwrap())
+        .append_pair(
+            "limit",
+            &confirmation["limit"].as_i64().unwrap().to_string(),
+        )
+        .append_pair("revision", confirmation["revision"].as_str().unwrap())
+        .finish()
+}
+
+#[tokio::test]
+async fn mirrored_media_reclamation_is_a_confirmed_restorable_background_job() {
+    let mut h = harness();
+    let post_id = mirrored_sent_post(&mut h, "reclaim-me").await;
+    let original = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    let media = &original.media[0];
+    let path = h.state.blobs.path_for(&media.blob_hash, &media.ext);
+    let original_bytes = std::fs::read(&path).unwrap();
+    let settings = h.page("/settings").await;
+    assert_eq!(settings["system"]["storage_retention_days"], 0);
+    assert_eq!(
+        settings["system"]["storage_restorable_sinks"],
+        serde_json::json!(["local"])
+    );
+    let preview = h.page("/storage/prune?older_than_days=1&limit=500").await;
+    assert_eq!(preview["report"]["files"], 1);
+    assert!(preview["report"]["bytes"].as_u64().unwrap() > 0);
+    assert!(path.is_file(), "preview must never remove media");
+    assert_eq!(
+        h.send(h.post("/storage/prune", &reclamation_form(&preview, "wrong")))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let form = reclamation_form(&preview, &h.ws.csrf);
+    assert_eq!(
+        h.send(h.post("/storage/prune", &form)).await.status(),
+        StatusCode::ACCEPTED
+    );
+    assert!(path.is_file(), "the request only creates a background job");
+    let job = h
+        .state
+        .db
+        .with(|conn| job_db::latest_kind(conn, "storage_prune"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, "pending");
+    assert_eq!(
+        h.send(h.post("/storage/prune", &form)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| job_db::latest_kind(conn, "storage_prune"))
+            .unwrap()
+            .unwrap()
+            .id,
+        job.id
+    );
+    assert_eq!(
+        nujijushi::jobs::worker::JobWorker::new(h.state.clone())
+            .drain()
+            .await
+            .unwrap(),
+        1
+    );
+    let job = h
+        .state
+        .db
+        .with(|conn| job_db::get(conn, job.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, "done", "{:?}", job.message);
+    assert!(!path.is_file());
+    let current = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    assert_eq!(
+        current.media, original.media,
+        "reclamation keeps the archive/undo metadata"
+    );
+    let finished = h.page("/settings").await;
+    assert_eq!(finished["prune_job"]["state"], "done");
+    assert!(
+        finished["prune_job"]["payload"]
+            .as_str()
+            .unwrap()
+            .contains("up to 500 post(s)"),
+        "the jobs table shows a readable target, not the raw confirmation JSON"
+    );
+    let (_, restored) = nujijushi::storage::prune::restore(&h.state, post_id, None, None, 14)
+        .await
+        .unwrap();
+    assert_eq!(restored.restored, 1);
+    assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
+    assert_eq!(
+        h.mock.send_count(),
+        0,
+        "reclamation never publishes to Telegram"
+    );
+}
+
+#[tokio::test]
+async fn mirrored_media_reclamation_rechecks_a_stale_confirmation() {
+    let mut h = harness();
+    let post_id = mirrored_sent_post(&mut h, "keep-me-local").await;
+    let preview = h.page("/storage/prune?older_than_days=1").await;
+    let original = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    h.state
+        .db
+        .with(|conn| {
+            nujijushi::db::prune::keep_local_until(
+                conn,
+                post_id,
+                chrono::Utc::now() + chrono::Duration::days(14),
+            )
+        })
+        .unwrap();
+    let form = reclamation_form(&preview, &h.ws.csrf);
+    assert_eq!(
+        h.send(h.post("/storage/prune", &form)).await.status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        nujijushi::jobs::worker::JobWorker::new(h.state.clone())
+            .drain()
+            .await
+            .unwrap(),
+        1
+    );
+    let job = h
+        .state
+        .db
+        .with(|conn| job_db::latest_kind(conn, "storage_prune"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, "failed");
+    assert!(
+        job.message
+            .as_deref()
+            .unwrap()
+            .to_lowercase()
+            .contains("changed")
+    );
+    assert!(
+        h.state
+            .blobs
+            .path_for(&original.media[0].blob_hash, &original.media[0].ext)
+            .is_file()
+    );
+}
+
+#[tokio::test]
+async fn mirrored_media_reclamation_rejects_invalid_limits_and_missing_sinks() {
+    let h = harness();
+    assert_eq!(
+        h.send(h.get("/storage/prune?limit=0")).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        h.send(h.get("/storage/prune?limit=5001")).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        h.send(h.get("/storage/prune?older_than_days=0"))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        h.send(h.get("/storage/prune?older_than_days=4294967295"))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let preview = h.page("/storage/prune?older_than_days=1").await;
+    assert_eq!(preview["restorable_sinks"], serde_json::json!([]));
+    assert_eq!(preview["report"]["files"], 0);
+    let form = reclamation_form(&preview, &h.ws.csrf);
+    assert_eq!(
+        h.send(h.post("/storage/prune", &form)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        h.state
+            .db
+            .with(|conn| job_db::latest_kind(conn, "storage_prune"))
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn sent_cleanup_keeps_batch_edits_hides_and_saved_tags_and_rechecks_the_preview() {
     use nujijushi::db::{media_merges as gallery, posts, queue, tags};

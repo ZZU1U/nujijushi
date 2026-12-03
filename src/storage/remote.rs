@@ -160,6 +160,10 @@ pub async fn targets(
 /// Delete the resolved targets from the sink and forget their ledger rows.
 /// A failed deletion keeps its row, so the ledger stays truthful.
 pub async fn remove(state: &AppState, sink_name: &str, targets: &[Target]) -> Result<Removal> {
+    // The ledger is about to stop proving a remote copy. Hold the same
+    // exclusive lock as reclamation so a prune pass cannot trust and unlink a
+    // local file while this deletion removes its proof and object.
+    let _lock = state.storage_cleanup().await?;
     let sink = super::sinks(state)
         .into_iter()
         .find(|sink| sink.restorable() && sink.name() == sink_name)

@@ -30,6 +30,6 @@ In a local video tile's menu, choose **Fit video to Telegram**. The request crea
 
 The original stays in the archive. Publishing, share exports, and outgoing mirror copies use the fitted video. **Undo compression** restores the original, and re-fitting starts from the retained original rather than an already compressed copy. Unchanged source re-imports preserve the derivative. Restore remote-only originals before fitting them. A failed or stale job leaves the gallery unchanged; normal errors and cancellation clean up temporary encoding files. After a hard kill or power loss, abandoned `staging/fit-video-*` directories may need removal after all workers have stopped.
 
-Explicit **Apply cleanup** can permanently remove retained originals, including full-size videos; keep a full backup first. [Storage cleanup](admin-ui.md#storage-cleanup)
+Explicit **Apply cleanup** can permanently remove retained originals, including full-size videos; keep a full backup first. [Undo-history cleanup](admin-ui.md#undo-history-cleanup)
 
 If you need to send a 300–500 MiB original without quality loss, use a [local Bot API server](../operating/local-bot-api.md) and raise the configured upload cap. A manually fitted copy stays cloud-compatible even when a local server is configured. Before retrying an older failed send, check the channel and resolve any **unknown** partial delivery; fitting a video does not make it safe to resend messages that already went out.

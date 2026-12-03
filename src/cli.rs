@@ -1393,11 +1393,9 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
             )
         },
     });
+    let restorable =
+        cfg.storage.local.is_some() || cfg.storage.webdav.is_some() || cfg.storage.s3.is_some();
     if cfg.storage.prune_sent_after_days > 0 {
-        let restorable = [cfg.storage.local.is_some(), cfg.storage.webdav.is_some()]
-            .iter()
-            .any(|&on| on)
-            || cfg.storage.s3.is_some();
         checks.push(Check {
             level: if restorable { Level::Ok } else { Level::Warn },
             label: "media retention".into(),
@@ -1410,6 +1408,12 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
                     " (no restorable sink enabled; nothing is reclaimed)".to_string()
                 }
             ),
+        });
+    } else if restorable {
+        checks.push(Check {
+            level: Level::Warn,
+            label: "media retention".into(),
+            detail: "automatic local reclamation is off; uploads keep local files. Use Settings → Reclaim mirrored media or set [storage] prune_sent_after_days".into(),
         });
     }
     if cfg.storage.telegram.is_some() && cfg.bot_token.is_none() {
@@ -3332,16 +3336,6 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
                 println!("no storage sink enabled");
                 return Ok(());
             }
-            if refresh && !dry_run {
-                let name = sink.clone();
-                let reset = state
-                    .db
-                    .call(move |conn| {
-                        crate::db::mirrors::requeue_done(conn, name.as_deref(), limit)
-                    })
-                    .await?;
-                println!("re-queued {reset} completed mirror(s) to rebuild their file ledger");
-            }
             if let Some(name) = &sink
                 && !sinks.iter().any(|s| s.name() == name)
             {
@@ -3354,15 +3348,43 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
                         .join(", ")
                 )));
             }
-            if dry_run {
-                let pending_limit = limit;
-                let pending = state
+            if refresh && !dry_run {
+                let name = sink.clone();
+                let reset = state
                     .db
-                    .call(move |conn| crate::db::mirrors::pending(conn, None, pending_limit))
+                    .call(move |conn| {
+                        crate::db::mirrors::requeue_done_scoped(conn, name.as_deref(), post, limit)
+                    })
                     .await?;
+                println!("re-queued {reset} completed mirror(s) to rebuild their file ledger");
+            }
+            if dry_run {
+                let refreshable = if refresh {
+                    let name = sink.clone();
+                    state
+                        .db
+                        .call(move |conn| {
+                            crate::db::mirrors::refresh_target_count(
+                                conn,
+                                name.as_deref(),
+                                post,
+                                limit,
+                            )
+                        })
+                        .await?
+                } else {
+                    0
+                };
+                let summary =
+                    crate::storage::sync_scoped(state, sink.as_deref(), post, limit, true).await?;
+                let refresh_note = if refresh {
+                    format!(" and {refreshable} completed mirror(s) to refresh")
+                } else {
+                    String::new()
+                };
                 println!(
-                    "would upload {} pending mirror(s) to {}",
-                    pending.len(),
+                    "would consider {} missing or unbackfilled post(s){refresh_note} for sync to {} (up to {limit} upload(s))",
+                    summary.considered,
                     sinks
                         .iter()
                         .map(|s| s.name())
@@ -3371,10 +3393,11 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
                 );
                 return Ok(());
             }
-            let summary = crate::storage::sync(state, post, limit, false).await?;
+            let summary =
+                crate::storage::sync_scoped(state, sink.as_deref(), post, limit, false).await?;
             println!(
                 "queued {} · uploaded {} · {} post(s) considered",
-                summary.queued, summary.uploaded, limit
+                summary.queued, summary.uploaded, summary.considered
             );
             let totals = crate::storage::summary(state)?;
             for (name, state_name, count) in totals {

@@ -119,6 +119,7 @@ pub(super) struct SettingsPage {
     pub channels: Vec<ChannelChoice>,
     pub default_channel: Option<i64>,
     pub cleanup_job: Option<JobView>,
+    pub prune_job: Option<JobView>,
     pub system: SystemView,
 }
 
@@ -134,6 +135,8 @@ pub(super) struct SystemView {
     pub guest_reputation: bool,
     pub queue_alerts: bool,
     pub storage_sinks: Vec<&'static str>,
+    pub storage_retention_days: u32,
+    pub storage_restorable_sinks: Vec<String>,
     pub proxy: bool,
     pub base_path: String,
     pub secure_cookies: bool,

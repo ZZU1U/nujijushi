@@ -19,7 +19,10 @@ const IMPORT_KINDS: &[&str] = &[
     crate::jobs::KIND_WATCH_CHECK,
 ];
 const FLUSH_KINDS: &[&str] = &[crate::jobs::KIND_FLUSH_CHANNEL];
-const CLEANUP_KINDS: &[&str] = &[crate::jobs::KIND_STORAGE_CLEANUP];
+const CLEANUP_KINDS: &[&str] = &[
+    crate::jobs::KIND_STORAGE_CLEANUP,
+    crate::jobs::KIND_STORAGE_PRUNE,
+];
 const MEDIA_KINDS: &[&str] = &[
     crate::jobs::KIND_MERGE_MEDIA,
     crate::jobs::KIND_COMPRESS_MEDIA,
@@ -31,6 +34,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(10);
 /// Local media reclamation runs a bounded pass a few times a day.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// A busy archive is a transient condition: retry soon instead of waiting a
+/// full interval after the first skipped pass.
+const PRUNE_BUSY_RETRY: Duration = Duration::from_secs(30);
 
 pub struct JobWorker {
     state: AppState,
@@ -201,20 +207,29 @@ impl JobWorker {
             std::future::pending::<()>().await;
         }
         loop {
-            match crate::storage::prune::run_pass(
+            let wait = match crate::storage::prune::run_pass(
                 &self.state,
                 days,
                 crate::storage::prune::PASS_LIMIT,
             )
             .await
             {
-                Ok(report) if report.posts > 0 => {
-                    tracing::info!("storage prune: {}", report.describe())
+                Ok(report) if report.busy => {
+                    tracing::debug!("storage prune skipped: archive busy");
+                    PRUNE_BUSY_RETRY
                 }
-                Ok(_) => {}
-                Err(err) => tracing::warn!("storage prune failed: {err}"),
-            }
-            tokio::time::sleep(PRUNE_INTERVAL).await;
+                Ok(report) => {
+                    if report.posts > 0 || report.failed > 0 {
+                        tracing::info!("storage prune: {}", report.describe());
+                    }
+                    PRUNE_INTERVAL
+                }
+                Err(err) => {
+                    tracing::warn!("storage prune failed: {err}");
+                    PRUNE_INTERVAL
+                }
+            };
+            tokio::time::sleep(wait).await;
         }
     }
 

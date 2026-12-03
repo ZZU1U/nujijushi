@@ -393,6 +393,7 @@ pub const KIND_PUBLISH_ITEM: &str = "publish_item";
 pub const KIND_FLUSH_CHANNEL: &str = "flush_channel";
 pub const KIND_STORAGE_DRAIN: &str = "storage_drain";
 pub const KIND_STORAGE_CLEANUP: &str = "storage_cleanup";
+pub const KIND_STORAGE_PRUNE: &str = "storage_prune";
 pub const KIND_WATCH_CHECK: &str = "watch_check";
 pub const KIND_TAG_SUGGESTIONS: &str = "suggest_tags";
 pub const KIND_MERGE_MEDIA: &str = "merge_media";
@@ -513,6 +514,14 @@ pub async fn create_cleanup_job(
         .db
         .call(move |conn| job_db::enqueue_cleanup(conn, &payload))
         .await
+}
+
+pub async fn create_prune_job(
+    state: &AppState,
+    confirmation: crate::storage::prune::Confirmation,
+) -> Result<Option<i64>> {
+    let payload = serde_json::to_string(&confirmation)?;
+    enqueue_unique(state, KIND_STORAGE_PRUNE, payload).await
 }
 
 pub async fn create_watch_check_job(state: &AppState, watch_id: i64) -> Result<(i64, bool)> {
@@ -694,13 +703,15 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         KIND_FLUSH_CHANNEL => "Flushing queue",
         KIND_STORAGE_DRAIN => "uploading mirrors",
         KIND_STORAGE_CLEANUP => "checking cleanup preview",
+        KIND_STORAGE_PRUNE => "reclaiming mirrored media",
         other => return Err(Error::invalid(format!("unknown job kind: {other}"))),
     };
     state
         .db
         .call({
             let id = job.id;
-            let guarded = is_gallery_edit(&job.kind) || job.kind == KIND_STORAGE_CLEANUP;
+            let guarded = is_gallery_edit(&job.kind)
+                || matches!(job.kind.as_str(), KIND_STORAGE_CLEANUP | KIND_STORAGE_PRUNE);
             move |conn| {
                 if guarded {
                     job_db::label_running(conn, id, label)
@@ -799,6 +810,15 @@ async fn run_kind(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
                 Some(job.id),
             )
             .await?;
+            Ok(JobReport::Done {
+                message: report.describe(),
+                post_id: None,
+            })
+        }
+        KIND_STORAGE_PRUNE => {
+            let confirmation: crate::storage::prune::Confirmation =
+                serde_json::from_str(job.payload.as_deref().unwrap_or_default())?;
+            let report = crate::storage::prune::run_confirmed(state, confirmation).await?;
             Ok(JobReport::Done {
                 message: report.describe(),
                 post_id: None,

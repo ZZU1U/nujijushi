@@ -72,7 +72,18 @@ Every restorable sink also records what it holds in the `mirror_files` ledger
 (one row per file, per sink). Gallery edits re-queue a completed mirror
 automatically, so the remote copy and the ledger stay current; a re-upload
 overwrites the same keys and keeps ledger rows whose role, hash and key still
-match. If you disable a sink, change `[storage] root`, or upgraded from a
+match. The completion mark and the ledger rows commit in one transaction, so a
+crash cannot leave a mirror `done` without the file proof that reclamation
+trusts.
+
+Before re-uploading, a restorable sink checks its ledger for remote-only
+content. A planned file with no local bytes must already be recorded at the
+exact role, hash and key, and no write may replace an archived object with
+different content. A conflicting plan is marked `blocked` with a restore hint
+instead of being uploaded. Archived ledger rows also survive role/key drift;
+`storage remote rm` is the only action that removes such a remote-only pointer.
+
+If you disable a sink, change `[storage] root`, or upgraded from a
 version without the ledger, rebuild it with:
 
 ```
@@ -82,13 +93,21 @@ nujijushi storage sync --refresh [--sink NAME] [--limit N]
 * `[storage] on_import = true` queues a mirror as soon as a post is imported; the
   background worker uploads it (failures are recorded per post/sink and retried).
 * `[storage] prune_sent_after_days` reclaims the local copy of mirrored media
-  that many days after the post's latest confirmed send (see below).
+  that many days after the post's latest confirmed send. The default is `0`
+  (off); see below and [the admin UI](../using/admin-ui.md#reclaiming-mirrored-media).
 * `nujijushi storage ls` — sinks, target, and done/pending/failed counts.
 * `nujijushi storage test` — reachability + credentials (writable folder, WebDAV
   `PROPFIND`/`MKCOL`, S3 write probe, Telegram `getChat`).
 * `nujijushi storage sync [--sink NAME] [--post ID] [--limit N] [--dry-run]` backfills
-  posts that still need a mirror. The default limit is 500 posts per invocation.
-  `--refresh` also re-uploads completed mirrors within the limit.
+  posts that still need a mirror and completed restorable mirrors whose file
+  ledger is entirely missing. Least-recently-attempted and oldest posts come
+  first, so repeated bounded runs walk the whole archive instead of revisiting
+  the newest posts. The default limit is 500 posts per invocation. A completed
+  mirror with a partial ledger is not re-opened by a plain sync; use `--refresh`.
+* `--refresh` re-queues completed mirrors within the limit, oldest-updated
+  first, and honors `--sink` and `--post`. Like the backfill limit, it is a
+  rotation window: repeated calls cover different completed mirrors rather than
+  rebuilding the same newest rows forever.
 * `nujijushi storage prune [--older-than-days N] [--limit N] [--yes]` previews or
   applies local media reclamation (see below).
 * `nujijushi storage restore --post ID [--role NAME] [--sink NAME]` brings a
@@ -106,32 +125,43 @@ changes with a migration path.
 ## Local media retention
 
 With a restorable sink (local, WebDAV, S3) configured, the archive can live remotely
-and the blob store becomes a working set:
+and the blob store becomes a working set. Automatic reclamation is opt-in:
 
 ```toml
 [storage]
 prune_sent_after_days = 1
 ```
 
-The worker sweeps every 6 hours. A file's local copy is removed only when all of
-the following hold:
+The worker sweeps every 6 hours (a busy archive retries after 30 seconds).
+Settings → Maintenance → **Reclaim mirrored media** and `storage prune` run the
+same check as a preview-confirmed manual pass. A file's local copy is removed
+only when all of the following hold:
 
 * the post's latest confirmed send is at least that many days old;
 * nothing is in flight: no queued, sending, failed or unknown delivery, and no
   pending or running job for the post;
-* every enabled restorable sink's ledger holds exactly this file — same role,
-  same hash, same key — so a post with a fresh edit keeps the files its sinks
-  do not have yet;
+* every configured restorable sink's `mirror_files` ledger holds exactly this
+  file — same role, same hash, same key — so a post with a fresh edit keeps the
+  files its sinks do not have yet. A mirror completed before that ledger existed
+  is not proof: the preview counts it and asks for `storage sync --refresh`;
 * no other post still needs the blob locally, and it is not a video poster
   (posters and thumbnails are derived locally and are never reclaimed or
   archived).
 
+Planning evaluates every eligible post and bounds only the posts that actually
+have reclaimable work, so a long backlog of already-remote or still-mirroring
+rows cannot hide newer reclaimable files. A blob shared by several eligible
+posts is removed only when every eligible owner has the exact ledger coverage,
+and all owners' rows are marked in one transaction before the file is unlinked.
+If an unlink fails, those marks are cleared again and the file stays local.
 The database rows, thumbnails, tags, captions and send history always stay. A
 pruned post still lists and previews in the UI; opening the full-resolution
 file needs a restore first, and publishing it again fails with a restore hint
 instead of sending half an album.
 
-Manual use, preview first:
+Manual use, preview first. The preview freezes the cutoff, post limit and a
+revision of the exact plan; applying rechecks that revision under the exclusive
+storage lock and refuses a plan that changed in between.
 
 ```
 nujijushi storage prune --older-than-days 1            # preview
@@ -153,6 +183,9 @@ Operational notes for a small server:
   a sink was not enabled cannot be mirrored to that sink without a restore.
 * The sweep refuses to run while imports or uploads are active and retries on
   its next pass.
+* A covered file that disappeared outside nujijushi is still recorded as
+  remote-only on the next pass. Garbage collection keeps the restore pointer
+  until `storage remote rm` explicitly removes it.
 
 ## Remote role cleanup
 
@@ -182,6 +215,8 @@ sinks and the database stay. A later `storage sync --refresh` (or a gallery
 edit) re-uploads the files that still exist locally, so prune locally first if
 you want a role gone for good. Deleted objects are removed from the mirror
 ledger, which is what keeps the retention sweep honest.
+Remote removal waits for the same exclusive storage lock as reclamation, so it
+cannot invalidate a sweep that is already trusting the ledger.
 
 ## S3-compatible providers
 

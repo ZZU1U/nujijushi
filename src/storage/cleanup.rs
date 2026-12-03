@@ -1,4 +1,7 @@
-//! Preview and reclaim storage from confirmed sent posts.
+//! Compact undo history and collect orphan files for confirmed sent posts.
+//!
+//! Published media stays referenced here. Offloading verified remote-backed
+//! files while preserving archive metadata is handled by [`super::prune`].
 
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, TransactionBehavior};

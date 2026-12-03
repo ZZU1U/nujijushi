@@ -1,21 +1,34 @@
 //! Reclaim local media for confirmed sent posts whose archive is remote.
 //!
 //! The retention rule is file-level, not post-level: a blob's local file is
-//! removed only when every enabled restorable sink's ledger holds an entry
+//! removed only when every *configured* restorable sink's ledger holds an entry
 //! for exactly this file (same role, same hash, same key) — the same plan a
-//! re-upload would use. A post with a pending edit therefore keeps the files
-//! its sinks do not have yet, while its already-mirrored files can go. Blobs
-//! another post still needs (including every poster, which is derived locally
-//! and never archived) always stay.
+//! re-upload would use. "Configured" is deliberately wider than "a sink object
+//! could be built": a sink whose HTTP client failed to build or that the worker
+//! omitted must still block the deletion, so the pass derives the sink names
+//! from the configuration and reads their ledger rows. A post with a pending
+//! edit therefore keeps the files its sinks do not have yet, while its
+//! already-mirrored files can go. Blobs another post still needs (including
+//! every poster, which is derived locally and never archived) always stay.
+//!
+//! A pass evaluates every eligible post before it applies its limit: the limit
+//! bounds how many posts may actually be reclaimed, not how many rows are
+//! inspected. That way a backlog of already-remote or permanently-unmirrored
+//! oldest posts cannot starve newer posts forever. When a blob is shared by
+//! several eligible posts whose sinks all hold it, deleting it marks every
+//! owner's ledger in the same transaction instead of protecting the batch
+//! forever.
 //!
 //! The sweep is crash-safe: the ledger rows are marked `archived_at` in one
 //! transaction, then the files are unlinked. A crash between the two leaves
 //! rows marked with files still present, and the next pass simply retries the
-//! unlink; a failed unlink takes the mark back so the state stays honest.
+//! unlink; a failed unlink clears the mark for every post that shares the blob
+//! so the state stays honest and the reported numbers match the disk.
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
 
 use crate::db::mirrors as mirror_db;
 use crate::db::{archive, prune as prune_db};
@@ -24,6 +37,9 @@ use crate::state::AppState;
 
 /// How many posts one background pass considers.
 pub const PASS_LIMIT: i64 = 200;
+
+/// Upper bound the preview/apply API accepts for an explicit limit.
+pub const MAX_CONFIRMED_LIMIT: i64 = 5000;
 
 /// A restored post keeps its files local for two weeks by default, so the
 /// sweep does not undo the restore on its next pass.
@@ -41,7 +57,7 @@ struct Planned {
     already_archived: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Serialize)]
 pub struct Report {
     /// Posts with at least one file reclaimed or reconciled.
     pub posts: usize,
@@ -54,24 +70,58 @@ pub struct Report {
     pub kept_mirroring: usize,
     /// Files kept because another post still uses them.
     pub kept_shared: usize,
+    /// Eligible posts whose completed mirror has no file ledger yet. They stay
+    /// local until `storage sync --refresh` rebuilds the proof.
+    pub kept_legacy: usize,
     /// Files that could not be removed; their archived mark was taken back.
     pub failed: usize,
+    /// Eligible posts inspected by the pass.
+    pub considered: usize,
+    /// File instances already gone locally with complete ledger coverage.
+    pub already_remote: usize,
+    /// The pass skipped because another storage operation holds the lock.
+    pub busy: bool,
+    /// A preview reports what is `reclaimable`; an applied pass reports what it
+    /// `freed`.
+    pub applied: bool,
+    /// Configured restorable sinks; zero means reclamation cannot run.
+    pub enabled_sinks: usize,
 }
 
 impl Report {
     pub fn describe(&self) -> String {
-        if self.posts == 0 && self.kept_mirroring == 0 && self.kept_shared == 0 {
+        if self.busy {
+            return "archive storage is busy — local reclamation will retry".to_string();
+        }
+        if self.enabled_sinks == 0 {
+            return "no enabled restorable storage sink".to_string();
+        }
+        if self.posts == 0
+            && self.kept_mirroring == 0
+            && self.kept_shared == 0
+            && self.kept_legacy == 0
+            && self.failed == 0
+        {
+            if self.already_remote > 0 {
+                return format!(
+                    "nothing to reclaim · {} file(s) already remote",
+                    self.already_remote
+                );
+            }
             return "nothing to reclaim".to_string();
         }
+        let verb = if self.applied { "freed" } else { "reclaimable" };
         let mut out = format!(
-            "{} post(s) · {} file(s) · {} reclaimable",
+            "{} post(s) · {} file(s) · {} {verb}",
             self.posts,
             self.files + self.retries,
             crate::model::format_bytes(self.bytes),
         );
         for (count, note) in [
+            (self.already_remote, "already remote"),
             (self.kept_mirroring, "still mirroring"),
             (self.kept_shared, "shared with unarchived posts"),
+            (self.kept_legacy, "legacy mirror(s) need a sync --refresh"),
             (self.failed, "failed to remove"),
         ] {
             if count > 0 {
@@ -82,47 +132,235 @@ impl Report {
     }
 }
 
-/// Enabled sinks that keep a restorable copy, in config order.
-fn restorable_sinks(state: &AppState) -> Vec<String> {
-    super::sinks(state)
-        .iter()
-        .filter(|sink| sink.restorable())
-        .map(|sink| sink.name().to_string())
-        .collect()
+/// Configured sinks that keep a restorable copy, in config order.
+///
+/// The names come from the configuration, not from successfully constructed
+/// [`super::Sink`] values: a sink whose network client failed to build is still
+/// configured, still may hold the only other copy, and must therefore still
+/// block local deletion. Never use this to perform network work.
+pub fn restorable_sinks(state: &AppState) -> Vec<String> {
+    let mut out = Vec::new();
+    if state.cfg.storage.local.is_some() {
+        out.push("local".to_string());
+    }
+    if state.cfg.storage.webdav.is_some() {
+        out.push("webdav".to_string());
+    }
+    if state.cfg.storage.s3.is_some() {
+        out.push("s3".to_string());
+    }
+    out
+}
+
+/// A preview's frozen plan: the cutoff, the limit and a digest of the exact
+/// candidates, ledger coverage and local files the operator saw. Applying it
+/// rejects the plan when any of those changed in between.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Confirmation {
+    pub cutoff: DateTime<Utc>,
+    pub limit: i64,
+    pub revision: String,
+}
+
+/// What a preview returns to the CLI / admin UI.
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    pub confirmation: Confirmation,
+    pub report: Report,
+    pub restorable_sinks: Vec<String>,
+}
+
+impl Preview {
+    pub fn describe(&self) -> String {
+        self.report.describe()
+    }
+}
+
+/// One candidate post with the files it could give up right now.
+struct PostEval {
+    ready: Vec<Planned>,
+}
+
+/// One ledger row that must be marked when its blob leaves the local store,
+/// including rows of posts that are not part of this batch's limit.
+#[derive(Debug, Clone)]
+struct OwnerRef {
+    post_id: i64,
+    file: prune_db::FileKey,
+}
+
+/// The deterministic plan behind a preview or an applied pass.
+struct Plan {
+    report: Report,
+    selected: Vec<Planned>,
+    /// Blob hash -> every eligible post whose sinks hold that blob. Marking all
+    /// of them at once is what keeps a shared blob from protecting a batch
+    /// forever.
+    owners: HashMap<String, Vec<OwnerRef>>,
+    /// Covered files that are already missing locally. Their ledger rows are
+    /// reconciled without consuming the post limit or reporting freed bytes.
+    reconcile: Vec<OwnerRef>,
+    revision: String,
+}
+
+fn cutoff_for_days(days: u32) -> Result<DateTime<Utc>> {
+    if days == 0 {
+        return Err(Error::invalid(
+            "Reclamation age must be at least 1 day; automatic retention uses 0 for off",
+        ));
+    }
+    Utc::now()
+        .checked_sub_signed(Duration::days(i64::from(days)))
+        .ok_or_else(|| Error::invalid("This reclamation age is out of range"))
+}
+
+fn validate_limit(limit: i64) -> Result<()> {
+    if !(1..=MAX_CONFIRMED_LIMIT).contains(&limit) {
+        return Err(Error::invalid(format!(
+            "Reclamation limit must be from 1 to {MAX_CONFIRMED_LIMIT} posts"
+        )));
+    }
+    Ok(())
 }
 
 /// The default order a restore picks its sink from: object storage first,
 /// then drive mirrors.
 const RESTORE_PREFERENCE: &[&str] = &["s3", "webdav", "local"];
 
+/// Build the deterministic digest a confirmation carries.
+#[derive(Serialize)]
+struct RevisionFile<'a> {
+    post: i64,
+    role: &'a str,
+    hash: &'a str,
+    key: &'a str,
+    bytes: i64,
+    archived: bool,
+    /// The local file's size at plan time; a reappeared or replaced file
+    /// changes this and invalidates the preview.
+    size: u64,
+}
+
+fn revision_digest(
+    cutoff: DateTime<Utc>,
+    limit: i64,
+    sinks: &[String],
+    candidates: &[i64],
+    selected: &[Planned],
+    reconcile: &[OwnerRef],
+    report: &Report,
+) -> String {
+    let files: Vec<RevisionFile<'_>> = selected
+        .iter()
+        .map(|planned| RevisionFile {
+            post: planned.post_id,
+            role: &planned.file.role,
+            hash: &planned.file.hash,
+            key: &planned.file.key,
+            bytes: planned.bytes,
+            archived: planned.already_archived,
+            size: std::fs::metadata(&planned.path)
+                .map(|meta| meta.len())
+                .unwrap_or(u64::MAX),
+        })
+        .collect();
+    let reconciled: Vec<RevisionFile<'_>> = reconcile
+        .iter()
+        .map(|owner| RevisionFile {
+            post: owner.post_id,
+            role: &owner.file.role,
+            hash: &owner.file.hash,
+            key: &owner.file.key,
+            bytes: 0,
+            archived: true,
+            size: u64::MAX,
+        })
+        .collect();
+    let material = serde_json::json!({
+        "version": 1,
+        "cutoff": cutoff.to_rfc3339(),
+        "limit": limit,
+        "sinks": sinks,
+        "candidates": candidates,
+        "selected": files,
+        "reconciled": reconciled,
+        "considered": report.considered,
+        "kept_mirroring": report.kept_mirroring,
+        "kept_shared": report.kept_shared,
+        "kept_legacy": report.kept_legacy,
+        "already_remote": report.already_remote,
+    });
+    let bytes = serde_json::to_vec(&material).unwrap_or_default();
+    blake3::hash(&bytes).to_hex().to_string()
+}
+
 /// Plan the retention pass: which files can be reclaimed right now.
-async fn plan(state: &AppState, days: u32, limit: i64) -> Result<(Report, Vec<Planned>)> {
-    let mut report = Report::default();
+///
+/// Every eligible post is evaluated, not just the first `limit`: the limit
+/// applies to the posts that actually have reclaimable files. `cutoff` is
+/// frozen by the caller so a preview and its application agree.
+async fn plan(state: &AppState, cutoff: DateTime<Utc>, limit: i64) -> Result<Plan> {
     let sink_names = restorable_sinks(state);
+    let mut report = Report {
+        enabled_sinks: sink_names.len(),
+        ..Report::default()
+    };
+    let limit = limit.max(1);
     if sink_names.is_empty() {
-        return Ok((report, Vec::new()));
-    }
-    let cutoff = Utc::now() - Duration::days(i64::from(days));
-    let candidates = state
-        .db
-        .call(move |conn| prune_db::candidates(conn, cutoff, limit))
-        .await?;
-    if candidates.is_empty() {
-        return Ok((report, Vec::new()));
+        let revision = revision_digest(cutoff, limit, &sink_names, &[], &[], &[], &report);
+        return Ok(Plan {
+            report,
+            selected: Vec::new(),
+            owners: HashMap::new(),
+            reconcile: Vec::new(),
+            revision,
+        });
     }
 
-    // files whose local copy must stay: another (non-candidate) post still
-    // uses them, or they are posters, which are never archived
+    let candidates = state
+        .db
+        .call(move |conn| prune_db::candidates_all(conn, cutoff))
+        .await?;
+    report.considered = candidates.len();
+    if candidates.is_empty() {
+        let revision = revision_digest(cutoff, limit, &sink_names, &candidates, &[], &[], &report);
+        return Ok(Plan {
+            report,
+            selected: Vec::new(),
+            owners: HashMap::new(),
+            reconcile: Vec::new(),
+            revision,
+        });
+    }
+
+    // hashes whose local copy must stay regardless of batch membership:
+    // another (non-candidate) post still uses them, or they are posters, which
+    // are derived locally and never archived
     let batch = candidates.clone();
     let protected = state
         .db
         .call(move |conn| prune_db::protected_hashes(conn, &batch))
         .await?;
 
-    let mut planned: Vec<Planned> = Vec::new();
+    // A `done` mirror from before the file ledger is not proof of coverage;
+    // count it so the UI can point at `storage sync --refresh`.
+    let batch = candidates.clone();
+    let sinks = sink_names.clone();
+    report.kept_legacy = state
+        .db
+        .call(move |conn| prune_db::done_without_ledger(conn, &batch, &sinks))
+        .await?;
+
+    // A blob is "needed locally" when any eligible owner still misses it in a
+    // configured sink; posting-only hashes never reach this set because they
+    // are not part of an archive.
     let mut needed: HashSet<String> = HashSet::new();
-    for post_id in candidates {
+    let mut owners: HashMap<String, Vec<OwnerRef>> = HashMap::new();
+    let mut reconcile: Vec<OwnerRef> = Vec::new();
+    let mut evals: Vec<PostEval> = Vec::with_capacity(candidates.len());
+    for post_id in &candidates {
         let names = sink_names.clone();
+        let post_id = *post_id;
         let (post, archived, ledgers) = state
             .db
             .call(move |conn| {
@@ -136,9 +374,17 @@ async fn plan(state: &AppState, days: u32, limit: i64) -> Result<(Report, Vec<Pl
             })
             .await?;
         if post.media.is_empty() {
+            // Nothing planable, but the post still owns blobs: protect every
+            // hash it references rather than treating it as unowned.
+            let hashes = state
+                .db
+                .call(move |conn| prune_db::owned_hashes(conn, post_id))
+                .await?;
+            needed.extend(hashes);
             continue;
         }
         let item = super::plan_with_archive(state, &post, &archived)?;
+        let mut ready = Vec::new();
         for file in &item.files {
             let held_everywhere = ledgers.iter().all(|(_, rows)| {
                 rows.iter().any(|row| {
@@ -147,14 +393,30 @@ async fn plan(state: &AppState, days: u32, limit: i64) -> Result<(Report, Vec<Pl
                         && row.object_key == file.relative
                 })
             });
+            let key = prune_db::FileKey {
+                role: file.role.to_string(),
+                hash: file.hash.clone(),
+                key: file.relative.clone(),
+            };
             if !held_everywhere {
                 report.kept_mirroring += 1;
                 needed.insert(file.hash.clone());
                 continue;
             }
-            if protected.contains(&file.hash) {
-                report.kept_shared += 1;
-                needed.insert(file.hash.clone());
+            // Complete ledger coverage: this owner's row can be marked even
+            // when it is not part of the reclaimed batch.
+            owners.entry(file.hash.clone()).or_default().push(OwnerRef {
+                post_id,
+                file: key.clone(),
+            });
+            if file.missing {
+                // Already gone locally; nothing to reclaim, so it must not
+                // consume one of the batch's limited groups.
+                report.already_remote += 1;
+                // The sink holds the only copy even though this pass did not
+                // remove the file. Mark the row so a later key reuse cannot
+                // overwrite the remote object unguarded.
+                reconcile.push(OwnerRef { post_id, file: key });
                 continue;
             }
             let already_archived = ledgers.iter().any(|(_, rows)| {
@@ -165,125 +427,316 @@ async fn plan(state: &AppState, days: u32, limit: i64) -> Result<(Report, Vec<Pl
                         && row.archived_at.is_some()
                 })
             });
-            planned.push(Planned {
+            ready.push(Planned {
                 post_id,
-                file: prune_db::FileKey {
-                    role: file.role.to_string(),
-                    hash: file.hash.clone(),
-                    key: file.relative.clone(),
-                },
+                file: key,
                 path: file.path.clone(),
-                // a missing file with no mark only reconciles the ledger
-                bytes: if file.missing { 0 } else { file.bytes },
+                bytes: file.bytes.max(0),
                 already_archived,
             });
         }
+        evals.push(PostEval { ready });
     }
 
-    // a file shared with a post that still needs it locally stays
-    let before = planned.len();
-    planned.retain(|planned| !needed.contains(&planned.file.hash));
-    report.kept_shared += before - planned.len();
+    // Shared protection: a hash stays when a non-candidate post or a poster
+    // needs it, or when an eligible owner still lacks a sink copy.
+    let mut blocked = protected;
+    blocked.extend(needed);
 
-    // one blob can back several planned entries (the same file under two
-    // posts); count and unlink it once, but keep every post's ledger mark
-    let mut seen: HashSet<String> = HashSet::new();
-    for planned in &planned {
-        if planned.bytes == 0 {
-            continue; // reconciling the mark; the file is already gone
+    // Select the oldest posts that have something to reclaim. Evaluated but
+    // unselected posts keep their files; if a selected post later shares a
+    // blob with them, the mark pass covers both.
+    let mut selected = Vec::new();
+    let mut selected_posts = 0i64;
+    for eval in evals {
+        let mut post_ready = Vec::new();
+        for planned in eval.ready {
+            if blocked.contains(&planned.file.hash) {
+                report.kept_shared += 1;
+            } else {
+                post_ready.push(planned);
+            }
         }
-        if !seen.insert(planned.file.hash.clone()) {
-            continue; // the same blob, already counted and already unlinked
+        if post_ready.is_empty() {
+            continue;
         }
-        if planned.already_archived {
+        if selected_posts >= limit {
+            continue;
+        }
+        selected_posts += 1;
+        selected.extend(post_ready);
+    }
+
+    // One blob can back several selected entries (the same file under two
+    // posts); count and unlink it once.
+    let mut by_hash: Vec<(&str, i64, bool)> = Vec::new();
+    for planned in &selected {
+        match by_hash
+            .iter_mut()
+            .find(|(hash, _, _)| *hash == planned.file.hash)
+        {
+            Some(entry) => {
+                entry.1 = entry.1.max(planned.bytes);
+                entry.2 |= planned.already_archived;
+            }
+            None => by_hash.push((
+                planned.file.hash.as_str(),
+                planned.bytes,
+                planned.already_archived,
+            )),
+        }
+    }
+    for (_, bytes, archived) in &by_hash {
+        report.bytes += (*bytes).max(0) as u64;
+        if *archived {
             report.retries += 1;
         } else {
             report.files += 1;
         }
-        report.bytes += planned.bytes.max(0) as u64;
     }
-    report.posts = planned
+    report.posts = selected
         .iter()
         .map(|planned| planned.post_id)
         .collect::<HashSet<_>>()
         .len();
-    Ok((report, planned))
+
+    let revision = revision_digest(
+        cutoff,
+        limit,
+        &sink_names,
+        &candidates,
+        &selected,
+        &reconcile,
+        &report,
+    );
+    Ok(Plan {
+        report,
+        selected,
+        owners,
+        reconcile,
+        revision,
+    })
 }
 
 /// Preview the pass without touching anything.
 pub async fn preview(state: &AppState, days: u32, limit: i64) -> Result<Report> {
-    let (report, _) = plan(state, days, limit).await?;
-    Ok(report)
+    let cutoff = cutoff_for_days(days)?;
+    Ok(plan(state, cutoff, limit).await?.report)
 }
 
 /// Apply the retention pass under the exclusive storage lock: no drain can
 /// re-upload while the ledger is being trusted for deletion.
 pub async fn run(state: &AppState, days: u32, limit: i64) -> Result<Report> {
+    let cutoff = cutoff_for_days(days)?;
     let _lock = state.storage_cleanup().await?;
-    run_locked(state, days, limit).await
+    let planned = plan(state, cutoff, limit).await?;
+    run_plan(state, planned).await
 }
 
 /// The background sweep: skip the pass when the archive is busy.
 pub async fn run_pass(state: &AppState, days: u32, limit: i64) -> Result<Report> {
+    let sinks = restorable_sinks(state);
     let Some(_lock) = state.try_storage_exclusive().await? else {
         tracing::debug!("storage prune skipped: archive busy");
-        return Ok(Report::default());
+        return Ok(Report {
+            busy: true,
+            applied: true,
+            enabled_sinks: sinks.len(),
+            ..Report::default()
+        });
     };
-    run_locked(state, days, limit).await
+    let cutoff = cutoff_for_days(days)?;
+    let planned = plan(state, cutoff, limit).await?;
+    run_plan(state, planned).await
 }
 
-async fn run_locked(state: &AppState, days: u32, limit: i64) -> Result<Report> {
-    let (report, planned) = plan(state, days, limit).await?;
-    if planned.is_empty() {
-        return Ok(report);
+/// Preview with a frozen cutoff and a revision that applying must match.
+pub async fn preview_confirmed(state: &AppState, days: u32, limit: i64) -> Result<Preview> {
+    validate_limit(limit)?;
+    let cutoff = cutoff_for_days(days)?;
+    let sinks = restorable_sinks(state);
+    let planned = plan(state, cutoff, limit).await?;
+    let confirmation = Confirmation {
+        cutoff,
+        limit,
+        revision: planned.revision.clone(),
+    };
+    Ok(Preview {
+        confirmation,
+        report: planned.report,
+        restorable_sinks: sinks,
+    })
+}
+
+/// Apply a previewed plan under the exclusive storage lock.
+///
+/// The confirmation's revision is recomputed from the frozen cutoff before any
+/// ledger row is touched; a plan that changed in between (a re-import, a
+/// completed mirror, a stale preview) is rejected and nothing is deleted.
+pub async fn run_confirmed(state: &AppState, confirmation: Confirmation) -> Result<Report> {
+    validate_limit(confirmation.limit)?;
+    if confirmation.revision.len() != 64
+        || !confirmation
+            .revision
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(Error::invalid(
+            "Preview local reclamation before applying it",
+        ));
+    }
+    if confirmation.cutoff > Utc::now() {
+        return Err(Error::invalid(
+            "Preview local reclamation before applying it",
+        ));
+    }
+    let expected = confirmation.revision;
+    let cutoff = confirmation.cutoff;
+    let limit = confirmation.limit;
+    let _lock = state.storage_cleanup().await?;
+    let planned = plan(state, cutoff, limit).await?;
+    if planned.revision != expected {
+        return Err(Error::invalid(
+            "The archive changed. Preview local reclamation again.",
+        ));
+    }
+    run_plan(state, planned).await
+}
+
+/// Mark the whole shared-blob owner set in one real transaction, then unlink.
+///
+/// Marking before unlinking keeps a crash between the two recoverable (the
+/// next pass retries the unlink). A failed unlink clears the marks of every
+/// post sharing the blob and removes its bytes/files from the freed report.
+async fn run_plan(state: &AppState, mut planned: Plan) -> Result<Report> {
+    planned.report.applied = true;
+    if planned.selected.is_empty() && planned.reconcile.is_empty() {
+        return Ok(planned.report);
     }
 
-    // group by post and mark everything in one transaction: after it commits,
-    // every marked row means the sink is (or is about to be) the only copy
-    let by_post: HashMap<i64, Vec<prune_db::FileKey>> = {
-        let mut map: HashMap<i64, Vec<prune_db::FileKey>> = HashMap::new();
-        for planned in &planned {
-            map.entry(planned.post_id)
-                .or_default()
-                .push(planned.file.clone());
+    // One operation per blob, in selection order, so the result is
+    // deterministic and a shared file is unlinked exactly once.
+    let mut hashes: Vec<String> = Vec::new();
+    for item in &planned.selected {
+        if !hashes.contains(&item.file.hash) {
+            hashes.push(item.file.hash.clone());
         }
-        map
-    };
+    }
+
+    // Mark every owner's ledger row for the blobs that are about to go: after
+    // this commits, each marked row means its sink holds the only copy.
+    let mut mark: HashMap<i64, Vec<prune_db::FileKey>> = HashMap::new();
+    for owner in &planned.reconcile {
+        mark.entry(owner.post_id)
+            .or_default()
+            .push(owner.file.clone());
+    }
+    for hash in &hashes {
+        if let Some(owners) = planned.owners.get(hash) {
+            for owner in owners {
+                mark.entry(owner.post_id)
+                    .or_default()
+                    .push(owner.file.clone());
+            }
+        }
+    }
     state
         .db
         .call(move |conn| {
-            for (post_id, files) in &by_post {
-                prune_db::mark_archived(conn, *post_id, files)?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            for (post_id, files) in &mark {
+                prune_db::mark_archived(&tx, *post_id, files)?;
             }
+            tx.commit()?;
             Ok(())
         })
         .await?;
 
-    let mut report = report;
-    let mut unlinked: HashSet<String> = HashSet::new();
-    for planned in &planned {
-        if planned.bytes == 0 {
-            continue; // only reconciling the mark; the file is already gone
+    // Totals per blob: a shared file is reported once even when several
+    // selected posts reference it.
+    let mut totals: Vec<(String, i64, bool, HashSet<i64>)> = Vec::new();
+    for item in &planned.selected {
+        match totals
+            .iter_mut()
+            .find(|(hash, _, _, _)| *hash == item.file.hash)
+        {
+            Some(entry) => {
+                entry.1 = entry.1.max(item.bytes);
+                entry.2 |= item.already_archived;
+                entry.3.insert(item.post_id);
+            }
+            None => totals.push((
+                item.file.hash.clone(),
+                item.bytes,
+                item.already_archived,
+                HashSet::from([item.post_id]),
+            )),
         }
-        // several posts may share one blob file; remove it once
-        if !unlinked.insert(planned.file.hash.clone()) {
-            continue;
+    }
+
+    let mut attempted: HashSet<String> = HashSet::new();
+    let mut failed: HashSet<String> = HashSet::new();
+    for item in &planned.selected {
+        if !attempted.insert(item.file.hash.clone()) {
+            continue; // the same blob, already unlinked above
         }
-        match std::fs::remove_file(&planned.path) {
+        match std::fs::remove_file(&item.path) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                tracing::warn!("cannot remove {}: {err}", planned.path.display());
-                report.failed += 1;
-                let file = planned.file.clone();
-                let post_id = planned.post_id;
-                state
-                    .db
-                    .call(move |conn| prune_db::clear_archived(conn, post_id, &[file]))
-                    .await?;
+                tracing::warn!("cannot remove {}: {err}", item.path.display());
+                failed.insert(item.file.hash.clone());
             }
         }
     }
+
+    if !failed.is_empty() {
+        // A file that is still on disk must not stay marked as archived in
+        // any of its owners' ledgers.
+        let mut clear: HashMap<i64, Vec<prune_db::FileKey>> = HashMap::new();
+        for hash in &failed {
+            if let Some(owners) = planned.owners.get(hash) {
+                for owner in owners {
+                    clear
+                        .entry(owner.post_id)
+                        .or_default()
+                        .push(owner.file.clone());
+                }
+            }
+        }
+        state
+            .db
+            .call(move |conn| {
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                for (post_id, files) in &clear {
+                    prune_db::clear_archived(&tx, *post_id, files)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+    }
+
+    let mut report = planned.report;
+    for (hash, bytes, retry, _) in &totals {
+        if failed.contains(hash) {
+            report.bytes = report.bytes.saturating_sub((*bytes).max(0) as u64);
+            if *retry {
+                report.retries = report.retries.saturating_sub(1);
+            } else {
+                report.files = report.files.saturating_sub(1);
+            }
+            report.failed += 1;
+        }
+    }
+    let mut posts: HashSet<i64> = HashSet::new();
+    for (hash, _, _, affected) in &totals {
+        if !failed.contains(hash) {
+            posts.extend(affected.iter().copied());
+        }
+    }
+    report.posts = posts.len();
     Ok(report)
 }
 
@@ -431,4 +884,32 @@ pub async fn restore(
         tracing::warn!(post = post_id, "{}", report.describe());
     }
     Ok((sink.name().to_string(), report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zero_day_reclamation_age_is_off_not_a_preview() {
+        let error = cutoff_for_days(0).unwrap_err().to_string();
+        assert!(
+            error.contains("at least 1 day"),
+            "the CLI and web preview agree that 0 means retention is off: {error}"
+        );
+    }
+
+    #[test]
+    fn a_legacy_mirror_hint_is_not_hidden_by_an_empty_report() {
+        let report = Report {
+            kept_legacy: 2,
+            enabled_sinks: 1,
+            ..Report::default()
+        };
+        let described = report.describe();
+        assert!(
+            described.contains("legacy mirror(s) need a sync --refresh"),
+            "the operator still sees the rebuild hint: {described}"
+        );
+    }
 }

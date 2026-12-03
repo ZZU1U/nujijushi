@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import type { Job, Media, PostDetailPage } from '../src/api'
+import type { Job, Media, PostDetailPage, SettingsPage } from '../src/api'
 
 const token = 'local-browser-test-token'
 const binary = resolve(process.env.NUJIJUSHI_TEST_BIN || '../target/debug/nujijushi')
@@ -438,12 +438,138 @@ test('settings groups its sections and jumps between them', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'Defaults', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'This browser', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Reclaim mirrored media', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Undo-history cleanup', exact: true })).toBeVisible()
   for (const card of ['Build', 'Scheduler', 'Telegram', 'Access', 'Storage', 'Instance']) {
     await expect(page.getByRole('heading', { name: card, exact: true })).toBeVisible()
   }
   await nav.getByRole('link', { name: 'System' }).click()
   await expect(page).toHaveURL(/#system$/)
   await expect(page.getByRole('heading', { name: 'System', exact: true })).toBeInViewport()
+})
+
+test('reclaim mirrored media previews, confirms, and follows a separate job', async ({ page }) => {
+  const settings = settingsFixture({
+    storage_sinks: ['s3', 'local'], storage_restorable_sinks: ['s3', 'local'],
+  })
+  const preview = {
+    confirmation: { cutoff: '2026-01-01T00:00:00Z', limit: 500, revision: 'a'.repeat(64) },
+    report: { posts: 2, files: 3, bytes: 12 * 1024 * 1024, retries: 1, kept_mirroring: 4, kept_shared: 2, failed: 0 },
+    restorable_sinks: ['s3', 'local'],
+  }
+  const running = browserJob(8100, {
+    kind: 'storage_prune', kind_label: 'reclaim mirrored media', progress: 1, total: 2, percent: 50,
+  })
+  const done = browserJob(8100, {
+    kind: 'storage_prune', kind_label: 'reclaim mirrored media', state: 'done', active: false,
+    message: '2 posts · 3 files · 12 MiB reclaimed', progress: 2, total: 2, percent: 100,
+  })
+  let posted: URLSearchParams | undefined
+  let jobState = running
+  let cleanupPosts = 0
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/v1/storage/cleanup')) cleanupPosts += 1
+  })
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: settings }))
+  await page.route(/\/api\/v1\/storage\/prune(\?|$)/, async (route) => {
+    if (route.request().method() === 'POST') {
+      posted = new URLSearchParams(route.request().postData() ?? '')
+      settings.prune_job = running
+      await route.fulfill({
+        status: 202,
+        json: { location: '/settings', message: 'Reclaiming mirrored media queued', job_ids: [running.id] },
+      })
+      return
+    }
+    await route.fulfill({ json: preview })
+  })
+  await page.route(/\/api\/v1\/jobs\/8100\/status$/, (route) => route.fulfill({ json: jobState }))
+
+  await signIn(page, '/settings')
+  const section = page.getByRole('heading', { name: 'Reclaim mirrored media' }).locator('..')
+  await expect(section.getByText('Automatic reclamation', { exact: true })).toBeVisible()
+  await expect(section.getByText('Off', { exact: true })).toBeVisible()
+  await expect(section.getByText(/Uploading to S3, WebDAV or a local folder mirrors the files/)).toBeVisible()
+  await expect(section.getByLabel('Days since latest confirmed send to reclaim')).toHaveValue('1')
+  await expect(page.getByRole('button', { name: 'Preview cleanup' })).toBeVisible()
+
+  await section.getByRole('button', { name: 'Preview reclamation' }).click()
+  await expect(section.getByText(/2 eligible posts · 4 files ·/)).toBeVisible()
+  await expect(section.getByText(/4 files still mirroring · 2 files shared with posts that still need them locally/)).toBeVisible()
+
+  let confirmation = ''
+  page.once('dialog', async (dialog) => {
+    confirmation = dialog.message()
+    await dialog.accept()
+  })
+  await section.getByRole('button', { name: 'Reclaim local media' }).click()
+  await expect.poll(() => confirmation).toContain('no S3 objects are deleted')
+  await expect.poll(() => posted?.get('csrf')).toBeTruthy()
+  expect(posted?.get('cutoff')).toBe(preview.confirmation.cutoff)
+  expect(posted?.get('limit')).toBe('500')
+  expect(posted?.get('revision')).toBe(preview.confirmation.revision)
+  expect(posted?.has('confirmation')).toBe(false)
+  expect(cleanupPosts).toBe(0)
+
+  const progress = section.locator('.job-progress')
+  await expect(progress).toContainText('Running')
+  await expect(progress).toContainText('1/2')
+  jobState = done
+  await expect(progress).toContainText('Done')
+  await expect(progress).toContainText('2 posts · 3 files · 12 MiB reclaimed')
+})
+
+test('reclaim mirrored media explains blockers and resets a stale preview', async ({ page }) => {
+  const settings = settingsFixture({
+    storage_sinks: ['s3'], storage_restorable_sinks: ['s3'], storage_retention_days: 5,
+  })
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: settings }))
+  await page.route(/\/api\/v1\/storage\/prune(\?|$)/, (route) => route.fulfill({
+    json: {
+      confirmation: { cutoff: '2026-01-01T00:00:00Z', limit: 500, revision: 'b'.repeat(64) },
+      report: {
+        posts: 0, files: 0, bytes: 0, retries: 0, kept_mirroring: 3, kept_shared: 2, failed: 0,
+        kept_legacy: 2,
+      },
+      restorable_sinks: ['s3'],
+    },
+  }))
+
+  await signIn(page, '/settings')
+  const section = page.getByRole('heading', { name: 'Reclaim mirrored media' }).locator('..')
+  await expect(section.getByText('After 5 days', { exact: true })).toBeVisible()
+  await expect(section.getByLabel('Days since latest confirmed send to reclaim')).toHaveValue('5')
+  await section.getByRole('button', { name: 'Preview reclamation' }).click()
+  await expect(section.getByText(/3 files still mirroring · 2 files shared with posts that still need them locally/)).toBeVisible()
+  const legacy = section.locator('p.hint').filter({ hasText: 'completed mirror has no exact file ledger entry' })
+  await expect(legacy).toContainText('2 posts kept')
+  await expect(legacy).toContainText('nujijushi storage sync --refresh')
+  await expect(section.getByText(/No eligible candidates yet/)).toBeVisible()
+  await expect(section.getByRole('button', { name: 'Reclaim local media' })).toBeDisabled()
+
+  await section.getByLabel('Days since latest confirmed send to reclaim').fill('2')
+  await expect(section.getByText(/No eligible candidates yet/)).toHaveCount(0)
+  await expect(section.getByRole('button', { name: 'Reclaim local media' })).toHaveCount(0)
+})
+
+test('reclaim mirrored media stays disabled without a restorable sink', async ({ page }) => {
+  const settings = settingsFixture()
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: settings }))
+  await page.route(/\/api\/v1\/storage\/prune(\?|$)/, (route) => route.fulfill({
+    json: {
+      confirmation: { cutoff: '2026-01-01T00:00:00Z', limit: 500, revision: 'c'.repeat(64) },
+      report: { posts: 0, files: 0, bytes: 0, retries: 0, kept_mirroring: 0, kept_shared: 0, failed: 0 },
+      restorable_sinks: [],
+    },
+  }))
+
+  await signIn(page, '/settings')
+  const section = page.getByRole('heading', { name: 'Reclaim mirrored media' }).locator('..')
+  await expect(section.getByText(/Reclamation is unavailable because no restorable sink is enabled/)).toBeVisible()
+  await section.getByRole('button', { name: 'Preview reclamation' }).click()
+  await expect(section.getByText(/0 eligible posts · 0 files/)).toBeVisible()
+  await expect(section.getByRole('button', { name: 'Reclaim local media' })).toBeDisabled()
+  await expect(section.getByText(/No eligible candidates yet/)).toHaveCount(0)
 })
 
 test('the active navigation underline slides to the current page', async ({ page }) => {
@@ -1024,7 +1150,7 @@ test('compress all updates the post and Settings cleans a confirmed sent gallery
     db.prepare("UPDATE queue SET state = 'sent', sent_at = ?, tg_message_ids = '123' WHERE post_id = ?")
       .run(new Date(Date.now() - 31 * 86400000).toISOString(), item.id)
     await page.getByRole('link', { name: 'settings', exact: true }).click()
-    const cleanup = page.getByRole('heading', { name: 'Storage cleanup' }).locator('..')
+    const cleanup = page.getByRole('heading', { name: 'Undo-history cleanup' }).locator('..')
     await expect(cleanup.getByRole('spinbutton')).toHaveValue('30')
     await cleanup.getByRole('button', { name: 'Preview cleanup' }).click()
     await expect(cleanup.getByText(/1 eligible post/)).toBeVisible()
@@ -1520,6 +1646,21 @@ function browserJob(id: number, changes: Partial<Job> = {}): Job {
     id, kind: 'import', kind_label: 'import', state: 'running', payload: '/art/import',
     message: null, progress: 1, total: 4, percent: 25, age: 'now', created: '2026-01-01',
     post_id: null, active: true, retryable: false, track: true, ...changes,
+  }
+}
+
+function settingsFixture(overrides: Partial<SettingsPage['system']> = {}): SettingsPage {
+  return {
+    channels: [], default_channel: null, cleanup_job: null, prune_job: null,
+    system: {
+      version: 'test', revision: null, dirty: null,
+      scheduler: { last_tick: null, age_secs: null, age: 'never', stale: false },
+      bot_enabled: false, bot_mode: 'polling', bot_token: false,
+      guest_reputation: false, queue_alerts: false, storage_sinks: [],
+      storage_retention_days: 0, storage_restorable_sinks: [],
+      proxy: false, base_path: '/', secure_cookies: true, home: '/tmp/archive',
+      ...overrides,
+    },
   }
 }
 

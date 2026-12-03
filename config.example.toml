@@ -106,7 +106,10 @@ max_upload_bytes = 52428800
 # Queue new imports for the enabled sinks. `nujijushi storage sync` backfills the archive.
 on_import = true
 # Reclaim the local copy of mirrored media this many days after the latest
-# confirmed send (the worker sweeps every 6 hours). 0 keeps local media forever.
+# confirmed send (the worker sweeps every 6 hours). 0 keeps local media forever;
+# Settings → Reclaim mirrored media and `storage prune` still run one manual,
+# preview-confirmed pass. Every configured restorable sink must record the exact
+# file before its local copy is removed.
 prune_sent_after_days = 0
 # Optional subfolder for local, WebDAV and S3 mirrors.
 root = ""

@@ -38,9 +38,12 @@ impl FileKey {
 }
 
 /// Posts whose local media may be reclaimed, oldest delivery first.
-pub fn candidates(conn: &Connection, cutoff: DateTime<Utc>, limit: i64) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare(
-        "WITH delivered AS (
+///
+/// `limit` bounds how many rows this query returns, not how much a reclamation
+/// pass may reclaim: the pass itself decides how many of these posts actually
+/// have something to reclaim. The age condition is frozen in `cutoff` so a
+/// preview and its application see the same candidates.
+const CANDIDATE_SQL: &str = "WITH delivered AS (
              SELECT post_id, MAX(julianday(sent_at)) AS latest FROM (
                   SELECT post_id, sent_at FROM queue WHERE state = 'sent'
                   UNION ALL
@@ -55,13 +58,28 @@ pub fn candidates(conn: &Connection, cutoff: DateTime<Utc>, limit: i64) -> Resul
                 AND q.state NOT IN ('sent', 'skipped'))
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.post_id = p.id
                 AND j.state IN ('pending', 'running'))
-          ORDER BY d.latest
-          LIMIT ?3",
-    )?;
+          ORDER BY d.latest";
+
+pub fn candidates(conn: &Connection, cutoff: DateTime<Utc>, limit: i64) -> Result<Vec<i64>> {
+    let sql = format!("{CANDIDATE_SQL} LIMIT ?3");
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(
         params![fmt_ts(cutoff), fmt_ts(Utc::now()), limit.max(1)],
         |row| row.get(0),
     )?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Every eligible post, oldest delivery first.
+///
+/// A reclamation pass scans all of them: the limit is applied to the posts
+/// that actually have something to reclaim, so a long run of already-remote or
+/// permanently-unmirrored posts cannot starve newer ones forever.
+pub fn candidates_all(conn: &Connection, cutoff: DateTime<Utc>) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(CANDIDATE_SQL)?;
+    let rows = stmt.query_map(params![fmt_ts(cutoff), fmt_ts(Utc::now())], |row| {
+        row.get(0)
+    })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -94,6 +112,52 @@ pub fn protected_hashes(
         out.insert(hash?);
     }
     Ok(out)
+}
+
+/// Every blob hash one post references, including hidden archive roles and
+/// locally derived posters.
+///
+/// A candidate whose outgoing gallery is empty cannot be planned against the
+/// mirror ledger, so the caller protects all of these hashes instead.
+pub fn owned_hashes(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT blob_hash FROM media WHERE post_id = ?1
+         UNION SELECT blob_hash FROM media_merge_sources WHERE post_id = ?1
+         UNION SELECT blob_hash FROM media_merges WHERE post_id = ?1
+         UNION SELECT blob_hash FROM media_compressions WHERE post_id = ?1
+         UNION SELECT poster_hash FROM media
+              WHERE post_id = ?1 AND poster_hash IS NOT NULL
+         UNION SELECT poster_hash FROM media_merge_sources
+              WHERE post_id = ?1 AND poster_hash IS NOT NULL
+         UNION SELECT poster_hash FROM media_compressions
+              WHERE post_id = ?1 AND poster_hash IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([post_id], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Eligible posts whose completed mirror predates the file ledger: the mirror
+/// row says `done` but there is not one `mirror_files` row for that sink.
+///
+/// A `done` mirror is not proof of what the sink holds, so these posts stay
+/// local until `storage sync --refresh` rebuilds the ledger. The count is the
+/// actionable hint for that rebuild; it is never turned into coverage.
+pub fn done_without_ledger(conn: &Connection, pruning: &[i64], sinks: &[String]) -> Result<usize> {
+    let posts = serde_json::to_string(pruning)
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    let sinks = serde_json::to_string(sinks)
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(DISTINCT m.post_id) FROM mirrors m
+          WHERE m.state = 'done'
+            AND m.sink IN (SELECT value FROM json_each(?2))
+            AND m.post_id IN (SELECT value FROM json_each(?1))
+            AND NOT EXISTS (SELECT 1 FROM mirror_files f
+                             WHERE f.post_id = m.post_id AND f.sink = m.sink)",
+        params![posts, sinks],
+        |row| row.get(0),
+    )?;
+    Ok(count.max(0) as usize)
 }
 
 /// The `EXISTS` filter matching the given files, binding the JSON payload at
@@ -322,6 +386,49 @@ mod tests {
             "the pruned post's own file is not protected by itself"
         );
         assert_ne!(pruned, other);
+    }
+
+    #[test]
+    fn owned_hashes_include_hidden_roles_and_posters() {
+        let db = db();
+        let id = sent_post(&db, 5, &[media("shown")]);
+        db.with(|conn| {
+            for hash in ["hidden", "merged", "squeezed"] {
+                conn.execute(
+                    "INSERT INTO blobs (hash, ext, bytes, created_at)
+                     VALUES (?1, 'png', 3, ?2)",
+                    params![hash, fmt_ts(Utc::now())],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO media_merge_sources
+                 (post_id, ordinal, blob_hash, is_video, sensitive)
+                 VALUES (?1, 0, 'hidden', 0, 0)",
+                [id],
+            )?;
+            conn.execute(
+                "INSERT INTO media_merges
+                 (post_id, first_ordinal, last_ordinal, blob_hash, width, height)
+                 VALUES (?1, 0, 1, 'merged', 8, 8)",
+                [id],
+            )?;
+            conn.execute(
+                "INSERT INTO media_compressions
+                 (post_id, first_ordinal, blob_hash, width, height, poster_hash)
+                 VALUES (?1, 1, 'squeezed', 4, 4, 'poster')",
+                [id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let hashes = db.with(|conn| owned_hashes(conn, id)).unwrap();
+        for expected in ["shown", "hidden", "merged", "squeezed", "poster"] {
+            assert!(
+                hashes.iter().any(|hash| hash == expected),
+                "{expected} is missing from {hashes:?}"
+            );
+        }
     }
 
     #[test]

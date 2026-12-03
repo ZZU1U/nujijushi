@@ -693,6 +693,47 @@ async fn sent_posts_lose_their_local_copy_once_every_sink_holds_it() {
     assert_eq!(preview.files, 0, "{}", preview.describe());
 }
 
+#[tokio::test]
+async fn an_externally_missing_mirrored_file_is_marked_remote() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, false));
+    let source = fixture(harness._dir.path());
+    let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+        .await
+        .unwrap();
+    let post_id = outcome.post_ids[0];
+    confirm_old_send(&harness.state, post_id, 1, 5).await;
+    assert_eq!(
+        storage::enqueue(&harness.state, &[post_id]).await.unwrap(),
+        1
+    );
+    assert_eq!(storage::drain(&harness.state, 10).await.unwrap(), 1);
+
+    // A file can disappear outside the sweep (an operator or a disk issue).
+    // The sink still holds it, but the ledger has not said so yet.
+    let blobs = post_blobs(&harness.state, post_id).await;
+    assert_eq!(blobs.len(), 2);
+    for (_, _, path) in &blobs {
+        let _ = std::fs::remove_file(path);
+    }
+    assert!(!blobs[0].2.is_file());
+
+    let report = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(report.files, 0, "{}", report.describe());
+    assert!(report.already_remote > 0, "{}", report.describe());
+    let rows = harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::mirrors::files(conn, post_id, "local"))
+        .await
+        .unwrap();
+    assert!(
+        rows.iter().all(|row| row.archived_at.is_some()),
+        "the remote-only proof is reconciled even though prune did not unlink the file"
+    );
+}
+
 /// A fixture importing the same images under a different post id, so the two
 /// posts share blob hashes.
 fn second_fixture(dir: &std::path::Path) -> String {
@@ -1020,4 +1061,653 @@ secret_key = "s"
     assert!(targets.iter().any(|target| target.key.ends_with("/00.png")));
     assert!(targets.iter().any(|target| target.key.ends_with("/01.png")));
     assert_eq!(preview.kept_copies, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Local retention planning: fairness, shared blobs and confirmed previews
+// ---------------------------------------------------------------------------
+
+/// One post seeded straight into the database, so a retention test can create
+/// a long backlog without staging hundreds of image files.
+struct SeedPost {
+    source_id: String,
+    hash: String,
+    days_ago: i64,
+    /// Record a complete `local` mirror ledger for the post.
+    ledger: bool,
+    /// Write the blob file into the local store.
+    local: bool,
+    /// Emulate a pre-ledger completed mirror row (`state = 'done'`, no files).
+    legacy_done: bool,
+}
+
+impl SeedPost {
+    fn new(source_id: impl Into<String>, hash: impl Into<String>, days_ago: i64) -> Self {
+        Self {
+            source_id: source_id.into(),
+            hash: hash.into(),
+            days_ago,
+            ledger: true,
+            local: true,
+            legacy_done: false,
+        }
+    }
+
+    fn ledger(mut self, ledger: bool) -> Self {
+        self.ledger = ledger;
+        self
+    }
+
+    fn local(mut self, local: bool) -> Self {
+        self.local = local;
+        self
+    }
+
+    fn legacy_done(mut self) -> Self {
+        self.legacy_done = true;
+        self
+    }
+}
+
+/// The local path of a seeded blob.
+fn seed_blob_path(state: &AppState, hash: &str) -> std::path::PathBuf {
+    state.blobs.path_for(hash, "png")
+}
+
+fn write_seed_blob(state: &AppState, hash: &str) {
+    let path = seed_blob_path(state, hash);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, [b'x'; 10]).unwrap();
+}
+
+/// Insert the posts (blobs, media, an old confirmed send, and optionally a
+/// complete `local` ledger and/or a legacy done mirror) in one transaction,
+/// then write the local blob files that should exist.
+async fn seed_posts(state: &AppState, channel_id: i64, specs: &[SeedPost]) -> Vec<i64> {
+    use nujijushi::db::fmt_ts;
+    use nujijushi::db::posts::NewMedia;
+    use nujijushi::source::NormalizedPost;
+
+    let rows: Vec<(String, String, i64, bool, bool)> = specs
+        .iter()
+        .map(|spec| {
+            (
+                spec.source_id.clone(),
+                spec.hash.clone(),
+                spec.days_ago,
+                spec.ledger,
+                spec.legacy_done,
+            )
+        })
+        .collect();
+    let ids = state
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO channels (id, title, tg_id, created_at)
+                 VALUES (?1, 'test channel', '-100test', '2026-01-01')",
+                [channel_id],
+            )?;
+            let mut ids = Vec::with_capacity(rows.len());
+            for (source_id, hash, days_ago, ledger, legacy_done) in &rows {
+                let imported = fmt_ts(chrono::Utc::now() - chrono::Duration::days(days_ago + 1));
+                conn.execute(
+                    "INSERT OR IGNORE INTO blobs (hash, ext, bytes, created_at)
+                     VALUES (?1, 'png', 10, ?2)",
+                    rusqlite::params![hash, imported],
+                )?;
+                let mut post = NormalizedPost::new("pixiv", source_id.clone());
+                post.title = Some("x".into());
+                let media = vec![NewMedia {
+                    blob_hash: hash.clone(),
+                    ext: "png".into(),
+                    mime: None,
+                    width: Some(8),
+                    height: Some(8),
+                    bytes: 10,
+                    is_video: false,
+                    poster_hash: None,
+                    sensitive: false,
+                    meta_json: None,
+                }];
+                let (id, _) = nujijushi::db::posts::upsert(conn, &post, &media)?;
+                conn.execute(
+                    "UPDATE posts SET imported_at = ?2, updated_at = ?2 WHERE id = ?1",
+                    rusqlite::params![id, imported],
+                )?;
+                let sent = fmt_ts(chrono::Utc::now() - chrono::Duration::days(*days_ago));
+                conn.execute(
+                    "INSERT INTO queue (post_id, channel_id, state, sent_at, added_at)
+                     VALUES (?1, ?2, 'sent', ?3, ?3)",
+                    rusqlite::params![id, channel_id, sent],
+                )?;
+                if *ledger {
+                    let key = format!("pixiv/unknown/{source_id}/00.png");
+                    conn.execute(
+                        "INSERT INTO mirror_files
+                         (post_id, sink, role, blob_hash, object_key, bytes)
+                         VALUES (?1, 'local', 'published', ?2, ?3, 10)",
+                        rusqlite::params![id, hash, key],
+                    )?;
+                }
+                if *legacy_done {
+                    conn.execute(
+                        "INSERT INTO mirrors (post_id, sink, state, updated_at)
+                         VALUES (?1, 'local', 'done', ?2)",
+                        rusqlite::params![id, sent],
+                    )?;
+                }
+                ids.push(id);
+            }
+            Ok(ids)
+        })
+        .await
+        .unwrap();
+    for (spec, _) in specs.iter().zip(&ids) {
+        if spec.local {
+            write_seed_blob(state, &spec.hash);
+        }
+    }
+    ids
+}
+
+/// A config with a working local sink plus an S3 sink whose HTTP client cannot
+/// be built. The runtime sink list therefore omits S3 while the configuration
+/// still requires it as proof.
+fn config_with_broken_s3(drive: &std::path::Path) -> String {
+    format!(
+        r#"
+[proxy]
+url = "ftp://127.0.0.1:9"
+
+[storage]
+on_import = true
+root = "nujijushi"
+
+[storage.local]
+enabled = true
+path = "{}"
+
+[storage.s3]
+enabled = true
+bucket = "art"
+endpoint = "http://127.0.0.1:9"
+access_key = "k"
+secret_key = "s"
+"#,
+        drive.display()
+    )
+}
+
+#[tokio::test]
+async fn reclamation_reports_when_no_restorable_sink_is_configured() {
+    let harness = harness("[storage]\nroot = \"nujijushi\"\n");
+    let ids = seed_posts(
+        &harness.state,
+        1,
+        &[SeedPost::new("no-sink", "no-sink-hash", 5).ledger(false)],
+    )
+    .await;
+    let file = seed_blob_path(&harness.state, "no-sink-hash");
+    assert!(file.is_file());
+
+    assert!(storage::prune::restorable_sinks(&harness.state).is_empty());
+    let preview = storage::prune::preview(&harness.state, 1, 50)
+        .await
+        .unwrap();
+    assert_eq!(preview.enabled_sinks, 0);
+    assert_eq!(preview.posts, 0);
+    assert!(
+        preview
+            .describe()
+            .contains("no enabled restorable storage sink"),
+        "{}",
+        preview.describe()
+    );
+
+    let report = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(report.files, 0);
+    assert_eq!(report.enabled_sinks, 0);
+    assert!(file.is_file(), "nothing may be deleted without a sink");
+    assert_eq!(ids.len(), 1);
+}
+
+#[tokio::test]
+async fn a_configured_sink_that_cannot_be_built_still_blocks_reclamation() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_broken_s3(&drive));
+
+    // The configuration knows both sinks; the runtime list only built local.
+    assert_eq!(
+        storage::prune::restorable_sinks(&harness.state),
+        vec!["local".to_string(), "s3".to_string()]
+    );
+    let runtime: Vec<&str> = storage::sinks(&harness.state)
+        .iter()
+        .map(|sink| sink.name())
+        .collect();
+    assert_eq!(runtime, vec!["local"], "the S3 client cannot be built");
+
+    let source = fixture(harness._dir.path());
+    let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+        .await
+        .unwrap();
+    let post_id = outcome.post_ids[0];
+    confirm_old_send(&harness.state, post_id, 1, 5).await;
+    assert_eq!(storage::drain(&harness.state, 10).await.unwrap(), 1);
+
+    let blobs = post_blobs(&harness.state, post_id).await;
+    let report = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(report.files, 0, "{}", report.describe());
+    assert_eq!(report.kept_mirroring, 2, "{}", report.describe());
+    assert!(blobs.iter().all(|(_, _, path)| path.is_file()));
+}
+
+#[tokio::test]
+async fn already_remote_and_blocked_old_posts_do_not_starve_newer_ones() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, false));
+    let backlog = storage::prune::PASS_LIMIT as usize + 5;
+    let mut specs = Vec::with_capacity(backlog + 1);
+    for index in 0..backlog {
+        let mut spec =
+            SeedPost::new(format!("noop-{index}"), format!("noop-hash-{index}"), 60).local(false);
+        if index % 2 == 0 {
+            // already reclaimed: the ledger is complete, the file is gone
+            spec = spec.ledger(true);
+        } else {
+            // permanently unmirrored: never has a ledger row
+            spec = spec.ledger(false);
+        }
+        specs.push(spec);
+    }
+    specs.push(SeedPost::new("newer-target", "newer-target-hash", 5));
+    let ids = seed_posts(&harness.state, 1, &specs).await;
+    let target = *ids.last().unwrap();
+    let target_file = seed_blob_path(&harness.state, "newer-target-hash");
+    assert!(target_file.is_file());
+
+    let report = storage::prune::run_pass(&harness.state, 1, storage::prune::PASS_LIMIT)
+        .await
+        .unwrap();
+    assert!(report.considered > backlog, "{}", report.describe());
+    assert_eq!(report.posts, 1, "{}", report.describe());
+    assert_eq!(report.files, 1, "{}", report.describe());
+    assert!(
+        !target_file.is_file(),
+        "the later eligible post is reclaimed despite the no-op backlog"
+    );
+    let rows = harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::mirrors::files(conn, target, "local"))
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|row| row.archived_at.is_some()));
+}
+
+#[tokio::test]
+async fn a_shared_blob_across_the_limit_is_marked_for_every_owner() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, false));
+    // The same content is published by two posts; the older one is inside the
+    // limit, the newer one outside it. Both ledgers hold their own key.
+    let ids = seed_posts(
+        &harness.state,
+        1,
+        &[
+            SeedPost::new("boundary-a", "boundary-shared", 50),
+            SeedPost::new("boundary-b", "boundary-shared", 40),
+        ],
+    )
+    .await;
+    let (a, b) = (ids[0], ids[1]);
+    let file = seed_blob_path(&harness.state, "boundary-shared");
+    assert!(file.is_file());
+
+    let report = storage::prune::run(&harness.state, 1, 1).await.unwrap();
+    assert_eq!(report.posts, 1, "{}", report.describe());
+    assert_eq!(report.files, 1, "{}", report.describe());
+    assert!(!file.is_file(), "the shared local copy is removed once");
+    let unarchived: i64 = harness
+        .state
+        .db
+        .call(move |conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM mirror_files
+                  WHERE post_id IN (?1, ?2) AND archived_at IS NULL",
+                rusqlite::params![a, b],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        unarchived, 0,
+        "both owners' ledger rows are marked, including the post outside the limit"
+    );
+}
+
+#[tokio::test]
+async fn an_unmirrored_owner_keeps_a_shared_blob_even_inside_the_limit() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, false));
+    let ids = seed_posts(
+        &harness.state,
+        1,
+        &[
+            SeedPost::new("mixed-a", "mixed-shared", 50),
+            SeedPost::new("mixed-b", "mixed-shared", 40).ledger(false),
+        ],
+    )
+    .await;
+    let (a, b) = (ids[0], ids[1]);
+    let file = seed_blob_path(&harness.state, "mixed-shared");
+    assert!(file.is_file());
+
+    let report = storage::prune::run(&harness.state, 1, 1).await.unwrap();
+    assert_eq!(report.files, 0, "{}", report.describe());
+    assert!(report.kept_shared >= 1, "{}", report.describe());
+    assert!(
+        file.is_file(),
+        "an eligible but unmirrored owner still needs it"
+    );
+    let archived: i64 = harness
+        .state
+        .db
+        .call(move |conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM mirror_files
+                  WHERE post_id IN (?1, ?2) AND archived_at IS NOT NULL",
+                rusqlite::params![a, b],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(archived, 0, "nothing is marked while the file stays local");
+
+    // Once the second owner's sinks really hold the blob, the shared copy can go.
+    harness
+        .state
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO mirror_files
+                 (post_id, sink, role, blob_hash, object_key, bytes)
+                 VALUES (?1, 'local', 'published', 'mixed-shared',
+                         'pixiv/unknown/mixed-b/00.png', 10)",
+                [b],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let report = storage::prune::run(&harness.state, 1, 1).await.unwrap();
+    assert_eq!(report.files, 1, "{}", report.describe());
+    assert!(!file.is_file());
+    let archived: i64 = harness
+        .state
+        .db
+        .call(move |conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM mirror_files
+                  WHERE post_id IN (?1, ?2) AND archived_at IS NOT NULL",
+                rusqlite::params![a, b],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(archived, 2);
+}
+
+#[tokio::test]
+async fn a_reappeared_local_file_is_retried_even_when_already_marked() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, true));
+    let source = fixture(harness._dir.path());
+    let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+        .await
+        .unwrap();
+    let post_id = outcome.post_ids[0];
+    confirm_old_send(&harness.state, post_id, 1, 5).await;
+    assert_eq!(storage::drain(&harness.state, 10).await.unwrap(), 1);
+
+    let first = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(first.files, 1, "{}", first.describe());
+    let blobs = post_blobs(&harness.state, post_id).await;
+    assert!(blobs.iter().all(|(_, _, path)| !path.is_file()));
+
+    // A re-import (or a crash recovery) puts the local blob back after the
+    // ledger already marked it archived. The next pass must still unlink it.
+    for (hash, _, _) in &blobs {
+        write_seed_blob(&harness.state, hash);
+    }
+    assert!(blobs.iter().all(|(_, _, path)| path.is_file()));
+
+    let again = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(again.files, 0, "{}", again.describe());
+    assert_eq!(again.retries, 1, "{}", again.describe());
+    assert!(again.bytes > 0);
+    assert!(
+        blobs.iter().all(|(_, _, path)| !path.is_file()),
+        "the reappeared copy is removed again"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_unlink_clears_every_shared_mark_and_reports_nothing_freed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, false));
+    let ids = seed_posts(
+        &harness.state,
+        1,
+        &[
+            SeedPost::new("fail-a", "fail-shared", 50),
+            SeedPost::new("fail-b", "fail-shared", 40),
+        ],
+    )
+    .await;
+    let (a, b) = (ids[0], ids[1]);
+    let file = seed_blob_path(&harness.state, "fail-shared");
+    let parent = file.parent().unwrap().to_path_buf();
+    assert!(file.is_file());
+    // Removing a file needs write permission on its directory; make that
+    // impossible for this pass without hiding the file from the planner.
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = storage::prune::run(&harness.state, 1, 50).await;
+    // Restore permissions before asserting so a failure does not leave an
+    // undeletable temp tree behind.
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let report = result.unwrap();
+    assert_eq!(report.files, 0, "{}", report.describe());
+    assert_eq!(report.retries, 0, "{}", report.describe());
+    assert_eq!(report.bytes, 0, "{}", report.describe());
+    assert_eq!(report.failed, 1, "{}", report.describe());
+    assert_eq!(report.posts, 0, "{}", report.describe());
+    assert!(file.is_file(), "the file really is still on disk");
+
+    let unarchived: i64 = harness
+        .state
+        .db
+        .call(move |conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM mirror_files
+                  WHERE post_id IN (?1, ?2) AND archived_at IS NULL",
+                rusqlite::params![a, b],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        unarchived, 2,
+        "a failed unlink clears the mark for every post sharing the blob"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_confirmed_preview_deletes_nothing() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, true));
+    let source = fixture(harness._dir.path());
+    let outcome = nujijushi::jobs::import_target(&harness.state, &source, None)
+        .await
+        .unwrap();
+    let post_id = outcome.post_ids[0];
+    confirm_old_send(&harness.state, post_id, 1, 5).await;
+    assert_eq!(storage::drain(&harness.state, 10).await.unwrap(), 1);
+
+    let preview = storage::prune::preview_confirmed(&harness.state, 1, 50)
+        .await
+        .unwrap();
+    assert_eq!(preview.report.files, 1, "{}", preview.report.describe());
+    assert_eq!(preview.confirmation.limit, 50);
+    assert_eq!(preview.confirmation.revision.len(), 64);
+    let confirmation = preview.confirmation.clone();
+    assert_eq!(preview.restorable_sinks, vec!["local".to_string()]);
+
+    // Change the local file between preview and apply: the exact plan no
+    // longer matches, so the application must refuse before deleting anything.
+    let blobs = post_blobs(&harness.state, post_id).await;
+    std::fs::write(&blobs[0].2, [b'y'; 32]).unwrap();
+    let error = storage::prune::run_confirmed(&harness.state, confirmation)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("archive changed"), "{error}");
+    assert!(blobs.iter().all(|(_, _, path)| path.is_file()));
+    let rows = harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::mirrors::files(conn, post_id, "local"))
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|row| row.archived_at.is_none()));
+
+    // A fresh preview sees the new plan and applies normally.
+    let preview = storage::prune::preview_confirmed(&harness.state, 1, 50)
+        .await
+        .unwrap();
+    let report = storage::prune::run_confirmed(&harness.state, preview.confirmation)
+        .await
+        .unwrap();
+    assert_eq!(report.files, 1, "{}", report.describe());
+    assert_eq!(report.posts, 1);
+    assert!(blobs.iter().all(|(_, _, path)| !path.is_file()));
+}
+
+#[tokio::test]
+async fn a_busy_archive_makes_run_pass_report_busy() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, false));
+    let lock_path = harness.state.cfg.staging_dir().join("blob-storage.lock");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    lock.try_lock().unwrap();
+
+    let report = storage::prune::run_pass(&harness.state, 1, 50)
+        .await
+        .unwrap();
+    assert!(report.busy, "{}", report.describe());
+    assert_eq!(report.files, 0);
+    assert!(report.describe().contains("busy"));
+    drop(lock);
+
+    // Once the archive is free the pass runs instead of staying busy.
+    let report = storage::prune::run_pass(&harness.state, 1, 50)
+        .await
+        .unwrap();
+    assert!(!report.busy, "{}", report.describe());
+}
+
+#[tokio::test]
+async fn a_legacy_done_mirror_without_a_ledger_is_counted_and_never_trusted() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, false));
+    let ids = seed_posts(
+        &harness.state,
+        1,
+        &[SeedPost::new("legacy", "legacy-hash", 5)
+            .ledger(false)
+            .legacy_done()],
+    )
+    .await;
+    let file = seed_blob_path(&harness.state, "legacy-hash");
+    assert!(file.is_file());
+
+    let report = storage::prune::run(&harness.state, 1, 50).await.unwrap();
+    assert_eq!(report.files, 0, "{}", report.describe());
+    assert_eq!(report.kept_legacy, 1, "{}", report.describe());
+    assert!(file.is_file(), "a done row is not file-level proof");
+    assert!(report.describe().contains("sync --refresh"));
+    assert_eq!(ids.len(), 1);
+}
+
+#[tokio::test]
+async fn out_of_range_reclamation_inputs_are_rejected_before_any_work() {
+    let harness = harness("[storage]\nroot = \"nujijushi\"\n");
+
+    // u32::MAX days would overflow the date range; this must be an error, not
+    // a panic.
+    let error = storage::prune::preview(&harness.state, u32::MAX, 10)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("out of range"), "{error}");
+
+    for limit in [0, -1, storage::prune::MAX_CONFIRMED_LIMIT + 1] {
+        let error = storage::prune::preview_confirmed(&harness.state, 1, limit)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("limit"), "{error}");
+    }
+
+    // run_confirmed rejects malformed revisions, future cutoffs and unbounded
+    // limits before it takes the lock or deletes anything.
+    let now = chrono::Utc::now();
+    let valid = "a".repeat(64);
+    for confirmation in [
+        storage::prune::Confirmation {
+            cutoff: now,
+            limit: 10,
+            revision: "not-a-revision".into(),
+        },
+        storage::prune::Confirmation {
+            cutoff: now + chrono::Duration::hours(1),
+            limit: 10,
+            revision: valid.clone(),
+        },
+        storage::prune::Confirmation {
+            cutoff: now,
+            limit: 0,
+            revision: valid,
+        },
+    ] {
+        assert!(
+            storage::prune::run_confirmed(&harness.state, confirmation)
+                .await
+                .is_err()
+        );
+    }
 }

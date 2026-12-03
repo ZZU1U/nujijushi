@@ -108,6 +108,7 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/publish", post(publish_action))
         .route("/storage/drain", post(storage_drain))
         .route("/storage/cleanup", get(cleanup_preview).post(cleanup_apply))
+        .route("/storage/prune", get(prune_preview).post(prune_apply))
         .route("/jobs", get(jobs_page))
         .route("/jobs/new", get(jobs_new))
         .route("/jobs/retry", post(jobs_retry))
@@ -989,6 +990,11 @@ async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Settin
         .db
         .call(|conn| job_db::latest_kind(conn, crate::jobs::KIND_STORAGE_CLEANUP))
         .await?;
+    let prune_job = ws
+        .app
+        .db
+        .call(|conn| job_db::latest_kind(conn, crate::jobs::KIND_STORAGE_PRUNE))
+        .await?;
     let now = chrono::Utc::now();
     let scheduler = scheduler_view(&ws.app, now).await?;
     let system = super::data::SystemView {
@@ -1005,6 +1011,8 @@ async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Settin
             .iter()
             .map(|sink| sink.name())
             .collect(),
+        storage_retention_days: ws.app.cfg.storage.prune_sent_after_days,
+        storage_restorable_sinks: crate::storage::prune::restorable_sinks(&ws.app),
         proxy: ws.app.cfg.proxy_url.is_some(),
         base_path: ws.app.cfg.web_base_path.clone(),
         secure_cookies: ws.app.cfg.secure_cookies,
@@ -1014,6 +1022,7 @@ async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Settin
         channels: channels.iter().map(ChannelChoice::from).collect(),
         default_channel,
         cleanup_job: cleanup_job.as_ref().map(|job| job_view(job, now)),
+        prune_job: prune_job.as_ref().map(|job| job_view(job, now)),
         system,
     }))
 }
@@ -1060,6 +1069,72 @@ async fn cleanup_apply(
         "Storage cleanup queued"
     } else {
         "Storage cleanup is already queued or running"
+    };
+    Ok(accepted("/settings", message, job.into_iter().collect()))
+}
+
+#[derive(serde::Deserialize)]
+struct PruneQuery {
+    older_than_days: Option<u32>,
+    limit: Option<i64>,
+}
+
+async fn prune_preview(
+    State(ws): State<Arc<WebState>>,
+    Query(query): Query<PruneQuery>,
+) -> WebResult<Json<crate::storage::prune::Preview>> {
+    let days = query.older_than_days.unwrap_or_else(|| {
+        let configured = ws.app.cfg.storage.prune_sent_after_days;
+        if configured > 0 { configured } else { 1 }
+    });
+    let limit = query.limit.unwrap_or(500);
+    if !(1..=5000).contains(&limit) {
+        return Err(Error::invalid("Reclamation limit must be from 1 to 5000 posts").into());
+    }
+    Ok(Json(
+        crate::storage::prune::preview_confirmed(&ws.app, days, limit).await?,
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct PruneForm {
+    csrf: String,
+    cutoff: chrono::DateTime<chrono::Utc>,
+    limit: i64,
+    revision: String,
+}
+
+async fn prune_apply(
+    State(ws): State<Arc<WebState>>,
+    Form(form): Form<PruneForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let confirmation = crate::storage::prune::Confirmation {
+        cutoff: form.cutoff,
+        limit: form.limit,
+        revision: form.revision,
+    };
+    if confirmation.cutoff > chrono::Utc::now()
+        || !(1..=5000).contains(&confirmation.limit)
+        || confirmation.revision.len() != 64
+        || !confirmation
+            .revision
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(Error::invalid("Preview local reclamation before applying it").into());
+    }
+    if crate::storage::prune::restorable_sinks(&ws.app).is_empty() {
+        return Err(Error::invalid(
+            "Enable a restorable storage sink before reclaiming local media",
+        )
+        .into());
+    }
+    let job = crate::jobs::create_prune_job(&ws.app, confirmation).await?;
+    let message = if job.is_some() {
+        "Local media reclamation queued"
+    } else {
+        "Local media reclamation is already queued or running"
     };
     Ok(accepted("/settings", message, job.into_iter().collect()))
 }
@@ -2563,6 +2638,13 @@ async fn scheduler_view(
 
 // ---------------------------------------------------------------- jobs
 
+#[derive(serde::Deserialize)]
+struct StorageJobConfirmation {
+    cutoff: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
 /// Job representation shared by initial admin reads and live status.
 pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobView {
     let percent = if job.total > 0 {
@@ -2596,6 +2678,20 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
                         crate::source::display_import_target(&payload.target),
                         payload.channel_id
                     )
+                })
+        } else if matches!(
+            job.kind.as_str(),
+            crate::jobs::KIND_STORAGE_CLEANUP | crate::jobs::KIND_STORAGE_PRUNE
+        ) {
+            job.payload
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<StorageJobConfirmation>(raw).ok())
+                .map(|confirmation| {
+                    let base = format!("sent before {}", confirmation.cutoff.date_naive());
+                    confirmation
+                        .limit
+                        .map(|limit| format!("{base} · up to {limit} post(s)"))
+                        .unwrap_or(base)
                 })
         } else {
             job.payload.clone()
@@ -2639,6 +2735,7 @@ fn kind_label(kind: &str) -> &str {
         crate::jobs::KIND_FLUSH_CHANNEL => "flush queue",
         crate::jobs::KIND_STORAGE_DRAIN => "storage upload",
         crate::jobs::KIND_STORAGE_CLEANUP => "storage cleanup",
+        crate::jobs::KIND_STORAGE_PRUNE => "reclaim mirrored media",
         crate::jobs::KIND_WATCH_CHECK => "watch check",
         crate::jobs::KIND_TAG_SUGGESTIONS => "suggest tags",
         crate::jobs::KIND_MERGE_MEDIA => "merge images",
@@ -2718,6 +2815,7 @@ fn job_kinds() -> Vec<JobKindView> {
         crate::jobs::KIND_FLUSH_CHANNEL,
         crate::jobs::KIND_STORAGE_DRAIN,
         crate::jobs::KIND_STORAGE_CLEANUP,
+        crate::jobs::KIND_STORAGE_PRUNE,
     ]
     .into_iter()
     .map(|kind| JobKindView {

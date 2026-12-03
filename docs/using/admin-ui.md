@@ -12,7 +12,7 @@ Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, 
 
 ## Settings
 
-**Settings** is split into four anchored sections with a jump bar at the top: **Defaults** (the default queue channel), **This browser** (the thumbnail preference), **Maintenance** (storage cleanup) and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant card directly.
+**Settings** is split into four anchored sections with a jump bar at the top: **Defaults** (the default queue channel), **This browser** (the thumbnail preference), **Maintenance** (mirrored-media reclamation and undo-history cleanup) and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant card directly.
 
 Archive defaults need **Save defaults**. Browser preferences apply immediately and are stored in this browser only. Maintenance actions run as background jobs; follow them on **Jobs**. System groups build, scheduler, Telegram, access, storage and instance details into cards and never prints tokens or proxy credentials.
 
@@ -107,11 +107,27 @@ The flush takes the items already queued when it starts and publishes them one a
 
 The flush stops on a send failure after the usual Telegram retries. The queue retains the remaining posts. A partial delivery stays unconfirmed. Successful sends advance the next scheduled slot as usual, and posts queued after the flush starts wait for a regular slot or another manual action. If a publish is already in progress when the flush tries to start, let it finish and try again.
 
-## Storage cleanup
+## Reclaiming mirrored media
 
-In **Settings**, use **Preview cleanup** to see the number of eligible posts, unsaved tag suggestions, and estimated disk space. The default is 30 days since the latest confirmed send. Cleanup skips posts with outstanding deliveries, mirrors, gallery edits, or tag suggestion jobs.
+Local media retention ([`prune_sent_after_days`](../operating/storage.md#local-media-retention)) is off by default. Uploading a file to S3, WebDAV, or a local folder mirrors it; it does not delete the local copy by itself. **Settings → Maintenance → Reclaim mirrored media** shows the automatic status and runs one manual pass. This page never enables automatic deletion: set `[storage] prune_sent_after_days` in `config.toml` to opt in, and the background worker then sweeps every 6 hours.
+
+**Preview reclamation** uses the configured age, or 1 day when the setting is off, and lists the eligible posts, files, and estimated bytes. A local file qualifies only when every enabled restorable sink's ledger records exactly that file (same role, hash, and key), so a post with an unmirrored edit keeps the files its sinks do not have yet. The preview also counts files still mirroring and files shared with posts that still need them locally.
+
+An older completed mirror may predate the per-file ledger. The preview counts those posts separately instead of assuming the files are safely remote; run `nujijushi storage sync --refresh` to rebuild the ledger, then preview again.
+
+**Reclaim local media** asks for confirmation against the exact preview and queues a background job. It removes only those verified local copies. Archive metadata, tags, captions, thumbnails, undo records, and send history stay. No S3, WebDAV, or local-sink objects are deleted: the remote copy remains the backup. Bring files back with `nujijushi storage restore --post ID`; a restored post stays local for 14 days so the next sweep does not reclaim it immediately.
+
+When nothing is eligible, check that the post's latest confirmed send is old enough, that no delivery or job for the post is in flight, that every enabled restorable sink has completed the upload, and that a restore is not inside its keep window. Without a restorable sink the action stays disabled: enable local, WebDAV, or S3 and run `nujijushi storage sync --refresh` first.
+
+The CLI equivalents are `nujijushi storage prune --older-than-days 1` to preview and `nujijushi storage prune --older-than-days 1 --yes` to apply.
+
+## Undo-history cleanup
+
+In **Settings → Maintenance → Undo-history cleanup**, use **Preview cleanup** to see the number of eligible posts, unsaved tag suggestions, and estimated disk space. The default is 30 days since the latest confirmed send. Cleanup skips posts with outstanding deliveries, mirrors, gallery edits, or tag suggestion jobs.
 
 **Apply cleanup** keeps the gallery you see, including hidden images, and removes the original files and intermediate versions kept only for undo. Saved tags, send history, and files shared with other posts are retained. Re-import from the source to download the originals and replace the compacted gallery. Plain `gc` can retry failed file removals.
+
+Undo-history cleanup is not an offload to S3: it uploads nothing and deletes no remote objects, and it can remove local undo originals before any sink has archived them. Use **Reclaim mirrored media** above when the remote copy is the one that must survive.
 
 This also removes the full-size originals retained by video fitting, not just temporary image versions. Cleanup does not create a backup: keep a full archive export or a restorable filesystem/WebDAV/S3 mirror if those originals must survive. A Telegram backup contains only the outgoing publishing copy.
 

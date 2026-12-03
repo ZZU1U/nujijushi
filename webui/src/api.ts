@@ -90,17 +90,30 @@ export interface ChannelDeletePage {
 }
 export interface SettingsPage {
   channels: ChannelChoice[]; default_channel: number | null; cleanup_job: Job | null
+  prune_job: Job | null
   system: SystemInfo
 }
 export interface SystemInfo {
   version: string; revision: string | null; dirty: boolean | null; scheduler: Scheduler
   bot_enabled: boolean; bot_mode: string; bot_token: boolean
   guest_reputation: boolean; queue_alerts: boolean; storage_sinks: string[]
+  storage_retention_days: number; storage_restorable_sinks: string[]
   proxy: boolean; base_path: string; secure_cookies: boolean; home: string
 }
 export interface CleanupPreview {
   confirmation: { cutoff: string; revision: string }
   posts: number; suggestions: number; files: number; estimated_bytes: number
+}
+export interface PruneReport {
+  posts: number; files: number; bytes: number; retries: number
+  kept_mirroring: number; kept_shared: number; failed: number
+  /** Files blocked by a completed mirror with no exact ledger entry (older mirrors). */
+  kept_legacy?: number
+}
+export interface PrunePreview {
+  confirmation: { cutoff: string; limit: number; revision: string }
+  report: PruneReport
+  restorable_sinks: string[]
 }
 export interface UnknownDelivery {
   id: number; channel_id: number; post_id: number; error: string | null; channel: string

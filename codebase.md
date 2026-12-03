@@ -269,6 +269,7 @@ POST /api/v1/publish                     → publish a channel or queue item
 POST /api/v1/channels/{id}/flush         → publish the channel's queued posts in succession
 POST /api/v1/storage/drain               → upload pending mirrors
 POST /api/v1/storage/cleanup             → apply a confirmed cleanup preview
+POST /api/v1/storage/prune               → reclaim verified remote-backed files from a confirmed preview
 POST /api/v1/import                      → import one job per target
 POST /api/v1/jobs/retry                  → retry a failed import in a new job
 POST /api/v1/watches/{id}/check          → check a watched source
@@ -322,9 +323,10 @@ ID cursor. The card badge identifies Telegram submissions from guests.
   The archive retains source blobs for undo and full backups. Re-imports preserve
   matching edits and report gallery resets when source files change.
 * Batch compression uses the existing gallery-edit job kind and stages each JPEG
-  before committing the gallery in one transaction. Storage cleanup keeps the
+  before committing the gallery in one transaction. Undo-history cleanup keeps the
   active gallery, drops undo and unsaved tag-suggestion records for eligible sent
-  posts, and rechecks blob references before unlinking files.
+  posts, and rechecks blob references before unlinking files; it never offloads
+  published media to a sink.
 
 The webhook endpoint is separate from the UI: `POST /tg/webhook` checks
 `X-Telegram-Bot-Api-Secret-Token` in constant time, builds a `bot::Bot` and hands the body to
@@ -371,6 +373,15 @@ published - undo sources, hidden images) and `edits/` (merge and compression
 outputs that are not published), stored at content-addressed keys. The S3 sink
 signs every request with AWS Signature Version 4 (the same shared client and
 proxy, but redirects are refused because a SigV4 signature is host-bound).
+`storage sync` walks least-recently-attempted posts that still lack a completed
+sink or whose completed restorable mirror has no file ledger, so bounded runs
+reach old archive content; `--refresh` rotates completed rows the same way. A
+successful restorable upload commits its `done` mark and exact ledger in one
+`db::mirrors::complete_upload` transaction, and `upload_conflict` refuses a plan
+that would overwrite an archived remote-only object or claim a missing file the
+ledger does not prove. Garbage collection keeps a blob catalogue row while a
+mirror ledger still points at it, and remote deletion takes the same exclusive
+storage lock as reclamation.
 Each restorable sink records what it actually holds in the `mirror_files`
 ledger; rows whose role, hash and key still match survive a re-upload, so a
 pruned local copy (marked `archived_at`) never loses its claim. Gallery edits
@@ -382,14 +393,24 @@ message ids after each chunk, so a crash or retry resumes at the next group inst
 of duplicating the ones already delivered. `post.json` carries `"schema": 2` so
 future layout changes stay detectable.
 
-With `[storage] prune_sent_after_days`, the worker also runs a retention sweep
-every 6 hours (`storage::prune`): a file whose post was confirmed sent that long
-ago, and which every enabled restorable sink's ledger holds exactly, loses its
-local copy (`mirror_files.archived_at`). Blobs another post still needs, and
-every poster, stay. `storage restore` fetches the archived files back from one
-sink, hash-verified, and the publish plan refuses to send a post whose media is
-remote-only, so an un-restored post fails before the lease instead of half
-sending an album.
+With `[storage] prune_sent_after_days` (0 by default), the worker also runs a
+retention sweep every 6 hours (`storage::prune`), retrying a busy archive after
+30 seconds. The same pass is available as Settings → Reclaim mirrored media and
+`storage prune`. Planning scans every eligible sent post, but bounds the posts
+that actually have reclaimable work, so already-remote or still-mirroring old
+rows cannot starve newer ones. A file loses its local copy only when every
+configured restorable sink's `mirror_files` ledger holds exactly that role, hash
+and key; a completed mirror predating that ledger is reported as needing
+`storage sync --refresh`, never trusted as proof. Shared blobs are deleted only
+after every eligible owner has that exact coverage, and all owners' rows are
+marked `archived_at` in one transaction before the unlink (a failed unlink clears
+them all again). Manual reclamation confirms a frozen cutoff/limit/revision and
+the worker rejects a changed plan before touching files; a covered file that is
+already missing locally has its ledger row reconciled without counting toward
+the post limit. `storage restore` fetches
+the archived files back from one sink, hash-verified, and the publish plan
+refuses to send a post whose media is remote-only, so an un-restored post fails
+before the lease instead of half sending an album.
 New mirror uploads use the current outgoing gallery, as does `export --share`.
 Completed mirrors keep the media from their original upload. `export --with-media`
 backs up the database and full blob store, including source images used for undo.

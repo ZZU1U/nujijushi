@@ -1454,7 +1454,15 @@ pub(crate) fn known_blob_hashes(conn: &Connection) -> Result<HashSet<String>> {
 }
 
 pub(crate) fn forget_blob(conn: &Connection, hash: &str) -> Result<()> {
-    conn.execute("DELETE FROM blobs WHERE hash = ?1", [hash])?;
+    // A mirror_files row is the only pointer to a remote-only copy. Keep the
+    // catalogue entry (and therefore the pointer) until `storage remote rm`
+    // explicitly removes that proof, even when no local content references the
+    // blob any more.
+    conn.execute(
+        "DELETE FROM blobs WHERE hash = ?1
+         AND NOT EXISTS (SELECT 1 FROM mirror_files WHERE blob_hash = blobs.hash)",
+        [hash],
+    )?;
     Ok(())
 }
 
