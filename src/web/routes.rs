@@ -121,6 +121,8 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/login", get(login_challenge).post(login_submit))
         .route("/app/session", post(app_session))
         .route("/app/me", get(super::app_me::page))
+        .route("/app/browse", get(super::browse::catalogue))
+        .route("/app/browse/channels", get(super::browse::channels))
         .route("/posts/cards", get(posts_more))
         .route("/jobs/{id}/status", get(super::admin::job))
         .route("/channels/{id}/queue/status", get(super::queue_status::get))

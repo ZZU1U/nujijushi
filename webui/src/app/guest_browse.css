@@ -1,0 +1,213 @@
+/* Guest Mini App: the Browse tab. These styles only cover the new browse
+   surface and the guest tab switcher; the shared mobile shell stays in app.css. */
+
+.app-tabs {
+  display: flex;
+  gap: .4rem;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: .55rem 1rem 0;
+}
+
+.app-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: .45rem .6rem;
+  font-size: .88rem;
+  font-weight: 550;
+}
+
+.app-tab.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+
+.app-browse-filters {
+  display: grid;
+  gap: .7rem;
+}
+
+.app-browse-field {
+  display: grid;
+  gap: .2rem;
+  min-width: 0;
+}
+
+.app-browse-field > span,
+.app-browse-field > label {
+  margin-bottom: 0;
+  color: var(--muted);
+  font-size: .8rem;
+  font-weight: 600;
+}
+
+.app-browse-field > label {
+  margin-bottom: 0;
+}
+
+.app-browse-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin: .15rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-browse-chips .app-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .8rem;
+}
+
+.app-browse-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-top: .15rem;
+}
+
+.app-browse-suggestions .app-chip {
+  font-size: .8rem;
+}
+
+.app-browse-suggestions .app-chip .hint {
+  font-size: .72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-browse-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .55rem;
+}
+
+.app-browse-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.app-browse-field-error {
+  margin: 0;
+  color: var(--err);
+  font-size: .85rem;
+}
+
+.app-browse-results {
+  display: grid;
+  gap: .65rem;
+}
+
+.app-browse-coverage {
+  margin: 0;
+  color: var(--muted);
+  font-size: .82rem;
+}
+
+.app-browse-status {
+  margin: 0;
+  padding: 1rem .25rem;
+  text-align: center;
+  color: var(--muted);
+}
+
+.app-browse-error {
+  display: grid;
+  gap: .45rem;
+  justify-items: start;
+  padding: .65rem .75rem;
+  border: 1px solid var(--err-line);
+  border-radius: 10px;
+}
+
+.app-browse-error p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-browse-posts {
+  display: grid;
+  gap: .65rem;
+}
+
+.app-panel.app-browse-post {
+  padding: 0;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.app-browse-thumb {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: var(--media-bg);
+}
+
+.app-browse-post-body {
+  display: grid;
+  gap: .25rem;
+  padding: .7rem .85rem .8rem;
+  min-width: 0;
+}
+
+.app-browse-title {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.app-browse-artist {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-browse-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+  margin-top: .1rem;
+}
+
+body.app-body .app-browse-tag {
+  min-height: 1.8rem;
+  padding: .15rem .55rem;
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: .78rem;
+  font-weight: 500;
+}
+.app-browse-post-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35rem .6rem;
+  margin-top: .2rem;
+}
+
+.app-browse-post-foot time {
+  font-size: .8rem;
+}
+
+.app-browse-open {
+  color: var(--accent);
+  font-size: .88rem;
+  font-weight: 600;
+  text-underline-offset: 2px;
+}
+
+@media (min-width: 560px) {
+  .app-browse-posts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

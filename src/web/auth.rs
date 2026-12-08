@@ -128,6 +128,19 @@ fn media_ticket(req: &Request) -> Option<String> {
         .find_map(|(key, value)| (key == "t" && !value.is_empty()).then(|| value.into_owned()))
 }
 
+/// A thumb ticket in `?t=` shows catalogue thumbnails to signed-in guests,
+/// who never receive a media ticket.
+fn thumb_ticket(req: &Request) -> Option<String> {
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        return None;
+    }
+    if !req.uri().path().starts_with("/thumb/") {
+        return None;
+    }
+    url::form_urlencoded::parse(req.uri().query()?.as_bytes())
+        .find_map(|(key, value)| (key == "t" && !value.is_empty()).then(|| value.into_owned()))
+}
+
 /// Middleware: everything except the login page and static assets requires a session.
 pub async fn require_session(
     State(ws): State<Arc<WebState>>,
@@ -146,14 +159,22 @@ pub async fn require_session(
     {
         return next.run(req).await;
     }
+    if thumb_ticket(&req).is_some_and(|ticket| {
+        app_auth::verify_thumb_ticket(&ws.app_media_key, &ticket, chrono::Utc::now().timestamp())
+    }) {
+        return next.run(req).await;
+    }
     if media_ticket(&req).is_some_and(|ticket| {
         app_auth::verify_media_ticket(&ws.app_media_key, &ticket, chrono::Utc::now().timestamp())
     }) {
         return next.run(req).await;
     }
-    // A guest token is only good for the guest dashboard. Admin routes below
+    // A guest token is good for the guest dashboard and the channel
+    // catalogue. Admin routes below
     // keep checking for an admin token (or the UI token/cookie).
-    if (path == "/api/v1/app/me" || path.starts_with("/api/v1/app/me/"))
+    if (path == "/api/v1/app/me"
+        || path.starts_with("/api/v1/app/me/")
+        || path.starts_with("/api/v1/app/browse"))
         && session_from_headers(req.headers(), &ws).is_some()
     {
         return next.run(req).await;

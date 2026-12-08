@@ -5,6 +5,7 @@ import { externalUrl } from '../utils'
 import { postStateLabel, ratingLabel } from '../labels'
 import type { AppSession } from './auth'
 import { LoadMore, useInfiniteTrigger } from './components'
+import { GuestBrowse } from './guest_browse'
 import { setBackButton } from './telegram'
 
 interface GuestPost {
@@ -34,6 +35,8 @@ interface GuestPage {
   next_cursor: number | null
 }
 
+type GuestTab = 'browse' | 'submissions'
+
 function shortDate(value: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
@@ -44,6 +47,46 @@ export function GuestHome({ session, onExpire, onSignOut }: {
   session: AppSession
   onExpire: () => void
   onSignOut: () => void
+}) {
+  const [tab, setTab] = useState<GuestTab>('browse')
+
+  useEffect(() => { setBackButton(false) }, [])
+  useEffect(() => {
+    document.title = tab === 'browse' ? 'nujijushi · browse' : 'nujijushi · my submissions'
+  }, [tab])
+
+  const title = session.user?.label ?? 'Your account'
+
+  return <div className="app-shell app-guest-shell">
+    <header className="app-top">
+      <span className="app-brand"><span className="dot" />nujijushi</span>
+      <span className="app-top-title">{title}</span>
+      <button type="button" className="app-signout" onClick={onSignOut}>Sign out</button>
+    </header>
+    <nav className="app-tabs" aria-label="Guest sections">
+      <button
+        type="button"
+        className={'app-tab' + (tab === 'browse' ? ' active' : '')}
+        aria-pressed={tab === 'browse'}
+        onClick={() => setTab('browse')}
+      >Browse</button>
+      <button
+        type="button"
+        className={'app-tab' + (tab === 'submissions' ? ' active' : '')}
+        aria-pressed={tab === 'submissions'}
+        onClick={() => setTab('submissions')}
+      >My submissions</button>
+    </nav>
+    <main className="app-main app-stack">
+      {tab === 'browse'
+        ? <GuestBrowse onExpire={onExpire} />
+        : <GuestSubmissions onExpire={onExpire} />}
+    </main>
+  </div>
+}
+
+function GuestSubmissions({ onExpire }: {
+  onExpire: () => void
 }) {
   const [page, setPage] = useState<GuestPage>()
   const [posts, setPosts] = useState<GuestPost[]>([])
@@ -71,10 +114,6 @@ export function GuestHome({ session, onExpire, onSignOut }: {
   }, [onExpire])
 
   useEffect(() => { void load() }, [load])
-  useEffect(() => { setBackButton(false) }, [])
-  useEffect(() => {
-    document.title = 'nujijushi · my submissions'
-  }, [])
 
   const more = useCallback(async () => {
     if (!cursor || moreBusy) return
@@ -94,68 +133,60 @@ export function GuestHome({ session, onExpire, onSignOut }: {
   }, [cursor, moreBusy, onExpire, posts])
 
   const sentinel = useInfiniteTrigger(failed ? null : cursor, more)
-  const title = page?.user.label ?? session.user?.label ?? 'Your account'
 
-  return <div className="app-shell app-guest-shell">
-    <header className="app-top">
-      <span className="app-brand"><span className="dot" />nujijushi</span>
-      <span className="app-top-title">{title}</span>
-      <button type="button" className="app-signout" onClick={onSignOut}>Sign out</button>
-    </header>
-    <main className="app-main app-stack">
-      {loading && !page ? <p className="app-loading" role="status">Loading your submissions…</p> : <>
-        {error && <div className="app-error" role="alert">{error} <button className="ghost small" onClick={() => void load()}>Retry</button></div>}
-        {page && <>
-          {page.reputation.enabled ? <section className="app-reputation-hero">
-            <div>
-              <p className="app-reputation-label">Your rating</p>
-              <p className="app-reputation-value">{page.reputation.balance_label}<span>points</span></p>
-            </div>
-            <div className="app-reputation-position">
-              {page.reputation.rank
-                ? <>#{page.reputation.rank} of {page.reputation.participants} ranked contributors</>
-                : page.reputation.participants > 0
-                  ? 'No scored submissions yet'
-                  : 'No ratings yet'}
-            </div>
-          </section> : <section className="app-panel">
-            <h2>Rating</h2>
-            <p className="hint">Rating is currently off for this archive. Your submissions are still listed below.</p>
-          </section>}
+  return <>
+    {loading && !page ? <p className="app-loading" role="status">Loading your submissions…</p> : <>
+      {error && <div className="app-error" role="alert">{error} <button className="ghost small" onClick={() => void load()}>Retry</button></div>}
+      {page && <>
+        {page.reputation.enabled ? <section className="app-reputation-hero">
+          <div>
+            <p className="app-reputation-label">Your rating</p>
+            <p className="app-reputation-value">{page.reputation.balance_label}<span>points</span></p>
+          </div>
+          <div className="app-reputation-position">
+            {page.reputation.rank
+              ? <>#{page.reputation.rank} of {page.reputation.participants} ranked contributors</>
+              : page.reputation.participants > 0
+                ? 'No scored submissions yet'
+                : 'No ratings yet'}
+          </div>
+        </section> : <section className="app-panel">
+          <h2>Rating</h2>
+          <p className="hint">Rating is currently off for this archive. Your submissions are still listed below.</p>
+        </section>}
 
-          <section className="app-stats app-stats-guest">
-            <div className="app-stat"><b>{page.submissions.total}</b><span>submissions</span></div>
-            <div className="app-stat"><b>{page.submissions.approved}</b><span>approved</span></div>
-            <div className="app-stat"><b>{page.submissions.pending}</b><span>pending</span></div>
-            <div className="app-stat"><b>{page.submissions.rejected}</b><span>rejected</span></div>
-          </section>
-          <p className="hint app-guest-sent">
-            {page.submissions.sent === 0
-              ? 'None of your submissions have been delivered yet.'
-              : page.submissions.sent + ' channel deliveries from your submissions.'}
-          </p>
+        <section className="app-stats app-stats-guest">
+          <div className="app-stat"><b>{page.submissions.total}</b><span>submissions</span></div>
+          <div className="app-stat"><b>{page.submissions.approved}</b><span>approved</span></div>
+          <div className="app-stat"><b>{page.submissions.pending}</b><span>pending</span></div>
+          <div className="app-stat"><b>{page.submissions.rejected}</b><span>rejected</span></div>
+        </section>
+        <p className="hint app-guest-sent">
+          {page.submissions.sent === 0
+            ? 'None of your submissions have been delivered yet.'
+            : page.submissions.sent + ' channel deliveries from your submissions.'}
+        </p>
 
-          <section className="app-panel">
-            <h2>Your submissions</h2>
-            {posts.length === 0
-              ? <p className="app-empty">Nothing yet. Send a link or forward a post to the bot to submit artwork.</p>
-              : <div className="app-list">
-                {posts.map((post) => <article key={post.id} className="app-guest-post">
-                  <div className="app-row">
-                    <Badge className={'state-' + post.state}>{postStateLabel(post.state)}</Badge>
-                    <Badge>{ratingLabel(post.rating)}</Badge>
-                    <span className="hint">{post.media_count} item{post.media_count === 1 ? '' : 's'}</span>
-                  </div>
-                  <strong>{post.title || post.source + ' / ' + post.source_id}</strong>
-                  <span className="hint">{post.author ? post.author + ' · ' : ''}{post.source} · {shortDate(post.imported_at)}</span>
-                  {externalUrl(post.url) && <a className="hint" href={externalUrl(post.url)} target="_blank" rel="noopener noreferrer">Open original ↗</a>}
-                </article>)}
-              </div>}
-            <div ref={sentinel} className="app-sentinel" aria-hidden="true" />
-            <LoadMore cursor={cursor} busy={moreBusy} failed={failed} onLoad={() => void more()} />
-          </section>
-        </>}
+        <section className="app-panel">
+          <h2>Your submissions</h2>
+          {posts.length === 0
+            ? <p className="app-empty">Nothing yet. Send a link or forward a post to the bot to submit artwork.</p>
+            : <div className="app-list">
+              {posts.map((post) => <article key={post.id} className="app-guest-post">
+                <div className="app-row">
+                  <Badge className={'state-' + post.state}>{postStateLabel(post.state)}</Badge>
+                  <Badge>{ratingLabel(post.rating)}</Badge>
+                  <span className="hint">{post.media_count} item{post.media_count === 1 ? '' : 's'}</span>
+                </div>
+                <strong>{post.title || post.source + ' / ' + post.source_id}</strong>
+                <span className="hint">{post.author ? post.author + ' · ' : ''}{post.source} · {shortDate(post.imported_at)}</span>
+                {externalUrl(post.url) && <a className="hint" href={externalUrl(post.url)} target="_blank" rel="noopener noreferrer">Open original ↗</a>}
+              </article>)}
+            </div>}
+          <div ref={sentinel} className="app-sentinel" aria-hidden="true" />
+          <LoadMore cursor={cursor} busy={moreBusy} failed={failed} onLoad={() => void more()} />
+        </section>
       </>}
-    </main>
-  </div>
+    </>}
+  </>
 }

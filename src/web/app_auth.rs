@@ -20,9 +20,11 @@ pub const INIT_DATA_MAX_AGE_SECS: i64 = 86_400;
 const CLOCK_SKEW_SECS: i64 = 60;
 pub const SESSION_TTL_SECS: i64 = 12 * 60 * 60;
 pub const MEDIA_TICKET_TTL_SECS: i64 = 12 * 60 * 60;
+pub const THUMB_TICKET_TTL_SECS: i64 = 12 * 60 * 60;
 
 const SESSION_CONTEXT: &[u8] = b"nujijushi-app-session-v1";
 const MEDIA_CONTEXT: &[u8] = b"nujijushi-app-media-v1";
+const THUMB_CONTEXT: &[u8] = b"nujijushi-app-thumb-v1";
 const MAX_TOKEN_LEN: usize = 1024;
 
 /// The parts of Telegram's user object the archive needs.
@@ -183,6 +185,26 @@ pub fn mint_media_ticket(key: &[u8; 32], now: i64) -> Result<String> {
 
 pub fn verify_media_ticket(key: &[u8; 32], token: &str, now: i64) -> bool {
     let Some(bytes) = open(key, MEDIA_CONTEXT, token) else {
+        return false;
+    };
+    let Ok(payload) = serde_json::from_slice::<MediaPayload>(&bytes) else {
+        return false;
+    };
+    payload.v == 1 && payload.exp > now
+}
+
+/// A thumbnail ticket for the in-app channel catalogue. Guests never receive
+/// a media ticket: this grants `/thumb/{hash}` only, never full media.
+pub fn mint_thumb_ticket(key: &[u8; 32], now: i64) -> Result<String> {
+    let payload = MediaPayload {
+        v: 1,
+        exp: now + THUMB_TICKET_TTL_SECS,
+    };
+    Ok(seal(key, THUMB_CONTEXT, &serde_json::to_vec(&payload)?))
+}
+
+pub fn verify_thumb_ticket(key: &[u8; 32], token: &str, now: i64) -> bool {
+    let Some(bytes) = open(key, THUMB_CONTEXT, token) else {
         return false;
     };
     let Ok(payload) = serde_json::from_slice::<MediaPayload>(&bytes) else {
@@ -371,6 +393,22 @@ mod tests {
         assert!(!verify_media_ticket(&[8; 32], &ticket, now));
         let session = mint_session(&KEY, 42, AppRole::Admin, now).unwrap();
         assert!(!verify_media_ticket(&KEY, &session, now));
+    }
+
+    #[test]
+    fn thumb_tickets_are_separate_from_media_tickets() {
+        let now = 1_700_000_000;
+        let ticket = mint_thumb_ticket(&KEY, now).unwrap();
+        assert!(verify_thumb_ticket(&KEY, &ticket, now + 10));
+        assert!(!verify_thumb_ticket(
+            &KEY,
+            &ticket,
+            now + THUMB_TICKET_TTL_SECS + 1
+        ));
+        assert!(!verify_thumb_ticket(&[8; 32], &ticket, now));
+        let media = mint_media_ticket(&KEY, now).unwrap();
+        assert!(!verify_thumb_ticket(&KEY, &media, now));
+        assert!(!verify_media_ticket(&KEY, &ticket, now));
     }
 
     #[test]

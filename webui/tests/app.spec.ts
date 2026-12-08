@@ -313,6 +313,7 @@ test('the light theme keeps form controls and primary actions readable', async (
 test('a guest sees their submissions, rating, and rank', async ({ page }) => {
   await stubTelegram(page, telegramInitData(9))
   await page.goto(base + '/app')
+  await page.getByRole('button', { name: 'My submissions' }).click()
   await expect(page.getByText('Your rating')).toBeVisible()
   await expect(page.getByText('12.5')).toBeVisible()
   await expect(page.getByText('#1 of 3 ranked contributors')).toBeVisible()
