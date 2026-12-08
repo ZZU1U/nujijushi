@@ -6653,3 +6653,83 @@ async fn the_post_page_marks_media_whose_local_copy_was_reclaimed() {
             .all(|item| item["remote_only"] == false)
     );
 }
+
+#[tokio::test]
+async fn storage_settings_reports_local_capacity_and_app_usage() {
+    let h = harness();
+    let ingested = h.state.blobs.ingest_bytes(&[9u8; 1024], "png").unwrap();
+
+    let response = h.send(h.get("/api/v1/settings/storage")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let text = body_text(response).await;
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+
+    let filesystem = &body["filesystem"];
+    assert_eq!(filesystem["scope"], "archive_home");
+    match filesystem["state"].as_str() {
+        // A platform without a statvfs wrapper reports the section as
+        // unavailable instead of inventing numbers; the app figure below is
+        // still measured independently.
+        Some("unavailable") => {
+            assert!(filesystem.get("total_bytes").is_none(), "got {body}");
+        }
+        Some("available") => {
+            let total = filesystem["total_bytes"].as_u64().expect("total");
+            let used = filesystem["used_bytes"].as_u64().expect("used");
+            let available = filesystem["available_bytes"].as_u64().expect("available");
+            assert!(total > 0 && used <= total && available <= total);
+            let percent = filesystem["used_percent"].as_f64().expect("percent");
+            assert!((0.0..=100.0).contains(&percent), "{percent}");
+        }
+        other => panic!("unexpected filesystem state {other:?}: {body}"),
+    }
+
+    let app = &body["app"];
+    assert_eq!(app["state"], "available");
+    assert_eq!(app["scope"], "app_managed");
+    let blobs = app["blobs_bytes"].as_u64().expect("blobs");
+    let thumbs = app["thumbs_bytes"].as_u64().expect("thumbs");
+    let database = app["database_bytes"].as_u64().expect("database");
+    let staging = app["staging_bytes"].as_u64().expect("staging");
+    assert!(
+        blobs >= ingested.bytes as u64,
+        "the ingested blob is counted"
+    );
+    assert!(database > 0, "the migrated database is counted");
+    assert_eq!(
+        app["total_bytes"].as_u64().unwrap(),
+        blobs + thumbs + database + staging
+    );
+
+    // This endpoint reports capacities, not filesystem paths.
+    let home = h.state.cfg.home.display().to_string();
+    assert!(!text.contains(&home), "no absolute path in {text}");
+}
+
+#[tokio::test]
+async fn storage_settings_requires_an_admin_session() {
+    let h = harness();
+    let response = routes::router(h.ws.clone())
+        .oneshot(
+            Request::get("/api/v1/settings/storage")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let wrong = h
+        .send(h.bearer("/api/v1/settings/storage", "wrong-token", None))
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    // Both admin credentials reach the read-only endpoint.
+    let bearer = h
+        .send(h.bearer("/api/v1/settings/storage", UI_TOKEN, None))
+        .await;
+    assert_eq!(bearer.status(), StatusCode::OK);
+    let cookie = h.send(h.get("/api/v1/settings/storage")).await;
+    assert_eq!(cookie.status(), StatusCode::OK);
+}

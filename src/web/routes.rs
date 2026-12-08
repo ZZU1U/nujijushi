@@ -115,6 +115,7 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/import", get(import_page).post(import_submit))
         .route("/users", get(users_page).post(users_action))
         .route("/settings", get(settings_page).post(settings_save))
+        .route("/settings/storage", get(storage_stats))
         .route("/logout", post(logout))
         .route("/session", get(session))
         .route("/login", get(login_challenge).post(login_submit))
@@ -1025,6 +1026,65 @@ async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Settin
         prune_job: prune_job.as_ref().map(|job| job_view(job, now)),
         system,
     }))
+}
+
+/// Read-only local storage snapshot for the settings card. The settings page
+/// itself is cheap, but walking the archive is not: this is a separate GET so
+/// the card can load (and refresh) on its own, one scan serves every request
+/// for a short interval, and concurrent misses share that scan instead of
+/// stampeding the disk. Nothing except the existing admin session is required,
+/// and no request input selects a path to measure.
+async fn storage_stats(
+    State(ws): State<Arc<WebState>>,
+) -> WebResult<Json<crate::storage::stats::StorageStats>> {
+    if let Some(stats) = fresh_storage_stats(&ws).await {
+        return Ok(Json(stats));
+    }
+    // The task owns the state, so cancelling this request (a navigation or a
+    // repeated refresh) cannot leave a detached blocking walk that a retry
+    // immediately duplicates: the task keeps holding the cache lock and the
+    // next request waits for its result.
+    let scan = tokio::spawn(scan_storage_stats(ws.clone()));
+    let stats = match scan.await {
+        Ok(stats) => stats,
+        Err(err) => {
+            tracing::warn!("storage stats task failed: {err}");
+            crate::storage::stats::StorageStats::unavailable()
+        }
+    };
+    Ok(Json(stats))
+}
+
+async fn fresh_storage_stats(ws: &WebState) -> Option<crate::storage::stats::StorageStats> {
+    let cached = ws.storage_stats.lock().await;
+    cached
+        .as_ref()
+        .filter(|entry| entry.fetched_at.elapsed() < super::STORAGE_STATS_TTL)
+        .map(|entry| entry.stats.clone())
+}
+
+async fn scan_storage_stats(ws: Arc<WebState>) -> crate::storage::stats::StorageStats {
+    let mut cached = ws.storage_stats.lock().await;
+    if let Some(entry) = cached
+        .as_ref()
+        .filter(|entry| entry.fetched_at.elapsed() < super::STORAGE_STATS_TTL)
+    {
+        return entry.stats.clone();
+    }
+    let cfg = ws.app.cfg.clone();
+    let stats =
+        match tokio::task::spawn_blocking(move || crate::storage::stats::collect(&cfg)).await {
+            Ok(stats) => stats,
+            Err(err) => {
+                tracing::warn!("storage stats scan failed: {err}");
+                crate::storage::stats::StorageStats::unavailable()
+            }
+        };
+    *cached = Some(super::CachedStorageStats {
+        fetched_at: std::time::Instant::now(),
+        stats: stats.clone(),
+    });
+    stats
 }
 
 #[derive(serde::Deserialize)]

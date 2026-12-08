@@ -10,6 +10,7 @@ import {
 import { useThumbnailsOnly } from '../preferences'
 import { plural } from '../utils'
 import { formatDateTime } from '../time'
+import { SettingsStorage } from './settings_storage'
 
 const archiveBytes = new Intl.NumberFormat(undefined, { notation: 'compact', style: 'unit', unit: 'byte' })
 const thumbnailPreference = 'Use thumbnails for media previews'
@@ -17,6 +18,7 @@ const thumbnailPreference = 'Use thumbnails for media previews'
 const sections = [
   ['defaults', 'Defaults'],
   ['appearance', 'This browser'],
+  ['storage', 'Storage usage'],
   ['maintenance', 'Maintenance'],
   ['system', 'System'],
 ]
@@ -65,6 +67,7 @@ export function Settings({ data }: { data: SettingsPage }) {
       </section>
     </div>
 
+    <SettingsStorage />
     <Maintenance data={data} />
     <SystemPanel system={system} />
   </>

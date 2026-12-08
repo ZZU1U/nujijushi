@@ -93,6 +93,14 @@ export interface SettingsPage {
   prune_job: Job | null
   system: SystemInfo
 }
+export interface StorageUsage {
+  filesystem: { scope: 'archive_home' } & ({ state: 'unavailable' } | {
+    state: 'available'; total_bytes: number; used_bytes: number; available_bytes: number; used_percent: number
+  })
+  app: { scope: 'app_managed' } & ({ state: 'unavailable' } | {
+    state: 'available'; total_bytes: number; blobs_bytes: number; thumbs_bytes: number; database_bytes: number; staging_bytes: number
+  })
+}
 export interface SystemInfo {
   version: string; revision: string | null; dirty: boolean | null; scheduler: Scheduler
   bot_enabled: boolean; bot_mode: string; bot_token: boolean

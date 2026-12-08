@@ -652,6 +652,7 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
    and read as a different surface. Put them on the same 2px rhythm. */
 .settings-nav a, .system-card { border-radius: 2px; }
 #defaults select { max-inline-size: 24rem; }
+.settings-section.settings-storage { border-top: 1px solid var(--line); padding-top: .75rem; }
 .system-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .settings-subsection .setting-row { flex-wrap: wrap; gap: .55rem .75rem; }
 

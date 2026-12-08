@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import type { Job, Media, PostDetailPage, SettingsPage } from '../src/api'
+import type { Job, Media, PostDetailPage, SettingsPage, StorageUsage } from '../src/api'
 
 const token = 'local-browser-test-token'
 const binary = resolve(process.env.NUJIJUSHI_TEST_BIN || '../target/debug/nujijushi')
@@ -462,10 +462,13 @@ test('queue on page 3 and return from a post in the same browser document', asyn
 test('settings groups its sections and jumps between them', async ({ page }) => {
   await signIn(page, '/settings')
   const nav = page.getByRole('navigation', { name: 'Settings sections' })
-  await expect(nav.getByRole('link')).toHaveCount(4)
+  await expect(nav.getByRole('link')).toHaveCount(5)
   await expect(nav.getByRole('link', { name: 'Defaults' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Defaults', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'This browser', exact: true })).toBeVisible()
+  await nav.getByRole('link', { name: 'Storage usage' }).click()
+  await expect(page).toHaveURL(/#storage$/)
+  await expect(page.getByRole('heading', { name: 'Storage usage' })).toBeInViewport()
   await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Reclaim mirrored media', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Undo-history cleanup', exact: true })).toBeVisible()
@@ -507,6 +510,42 @@ test('settings keeps numeric fields compact and centers the shared switch thumb'
   await toggle.press('Space')
   await expect(toggle).toBeChecked()
   await expect.poll(() => alignmentError(true)).toBeLessThan(.6)
+})
+
+test('settings separates filesystem space from local archive usage and can refresh', async ({ page }) => {
+  const mib = 1024 ** 2
+  const gib = 1024 ** 3
+  const usage: StorageUsage = {
+    filesystem: { state: 'available', scope: 'archive_home', total_bytes: 200 * gib, used_bytes: 120 * gib,
+      available_bytes: 75 * gib, used_percent: 60 },
+    app: { state: 'available', scope: 'app_managed', total_bytes: 2 * gib, blobs_bytes: 1.5 * gib,
+      thumbs_bytes: 128 * mib, database_bytes: 256 * mib, staging_bytes: 128 * mib },
+  }
+  let requests = 0
+  await page.route('**/api/v1/settings/storage', (route) => {
+    requests++
+    if (requests === 1) return route.fulfill({ json: usage })
+    if (requests === 2) return route.fulfill({ status: 503 })
+    return route.fulfill({ json: { ...usage, filesystem: { state: 'unavailable', scope: 'archive_home' } } })
+  })
+  await signIn(page, '/settings')
+  const section = page.getByRole('region', { name: 'Storage usage' })
+  const refresh = section.getByRole('button', { name: 'Refresh storage usage' })
+  await expect(section.getByText('75 GiB')).toBeVisible()
+  await expect(section.getByText('120 GiB')).toBeVisible()
+  await expect(section.getByText('200 GiB')).toBeVisible()
+  await expect(section.getByText('2 GiB', { exact: true })).toBeVisible()
+  await expect(section.getByText('60% used')).toBeVisible()
+  await expect(section.getByRole('meter', { name: 'Filesystem space used' })).toHaveJSProperty('value', 60)
+  await expect(section.getByText('Database')).toBeVisible()
+
+  await refresh.click()
+  await expect(section.getByRole('status')).toContainText('Showing the previous reading')
+  await expect(section.getByText('75 GiB')).toBeVisible()
+  await refresh.click()
+  await expect(section.getByText('Filesystem capacity is unavailable.')).toBeVisible()
+  await expect(section.getByText('2 GiB', { exact: true })).toBeVisible()
+  await expect(section.getByRole('meter')).toHaveCount(0)
 })
 
 test('reclaim mirrored media previews, confirms, and follows a separate job', async ({ page }) => {

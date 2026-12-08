@@ -33,6 +33,19 @@ pub struct WebState {
     pub secure_cookies: bool,
     /// Expected `X-Telegram-Bot-Api-Secret-Token`; `None` unless webhook mode is on.
     pub webhook_secret: Option<String>,
+    /// Memoized storage snapshot. The scan walks the blob store, and the
+    /// settings card may be refreshed often; holding this mutex across the
+    /// scan makes concurrent cache misses share one walk instead of
+    /// stampeding the disk.
+    pub(super) storage_stats: tokio::sync::Mutex<Option<CachedStorageStats>>,
+}
+
+/// Ages out the storage card's snapshot without re-walking the archive.
+pub(super) const STORAGE_STATS_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+pub(super) struct CachedStorageStats {
+    pub(super) fetched_at: std::time::Instant,
+    pub(super) stats: crate::storage::stats::StorageStats,
 }
 
 impl WebState {
@@ -63,6 +76,7 @@ impl WebState {
             app_media_key,
             secure_cookies,
             webhook_secret,
+            storage_stats: tokio::sync::Mutex::new(None),
         }))
     }
 

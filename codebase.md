@@ -289,6 +289,11 @@ the scheduler or another tab appear. `GET /api/status` remains admin-only.
 Public `GET /healthz` reports liveness and the version, Git revision, and dirty
 state captured at build time.
 
+Settings loads `GET /api/v1/settings/storage` separately from the settings page
+data. The authenticated endpoint briefly caches a blocking filesystem scan. It
+reports available capacity on the archive-home volume separately from the space
+used by the blob store, thumbnails, database and staging files.
+
 The grid (`db::posts::card_select`) is one projection with three shared rules: nsfw
 (`Rating::nsfw_sql`), delivered (`db::queue::DELIVERED_STATES`) and how a submitter is named
 (`submitter_sql` → `@handle`, first name, else the ID). `/posts` hides sent and rejected

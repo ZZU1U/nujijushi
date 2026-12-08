@@ -14,6 +14,7 @@ pub mod local;
 pub mod prune;
 pub mod remote;
 pub mod s3;
+pub mod stats;
 pub mod telegram;
 pub mod webdav;
 

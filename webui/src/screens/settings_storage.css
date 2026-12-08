@@ -1,0 +1,88 @@
+.settings-storage {
+  --storage-space: clamp(.85rem, 2vw, 1.25rem);
+}
+.settings-storage-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: .6rem 1rem;
+  margin-bottom: var(--storage-space);
+}
+.settings-storage-header h2 { margin: 0 0 .2rem; }
+.settings-storage-header p { margin: 0; }
+.settings-storage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--storage-space);
+}
+.settings-storage-card {
+  padding: var(--storage-space);
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--panel-2) 45%, var(--panel));
+}
+.settings-storage-card h3 {
+  margin: 0 0 .4rem;
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 650;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.settings-storage-headline {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 .5rem;
+  margin: 0 0 .8rem;
+}
+.settings-storage-headline strong {
+  font-size: clamp(1.35rem, 2vw, 1.85rem);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -.035em;
+  font-variant-numeric: tabular-nums;
+}
+.settings-storage-meter {
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  block-size: .45rem;
+  margin: .85rem 0 .5rem;
+  background: var(--line-soft);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.settings-storage-meter::-webkit-meter-bar { background: var(--line-soft); border: 0; border-radius: 0; }
+.settings-storage-meter::-webkit-meter-optimum-value { background: var(--accent); }
+.settings-storage-meter::-moz-meter-bar { background: var(--accent); }
+.settings-storage-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr));
+  gap: .5rem .75rem;
+  margin: .8rem 0 0;
+}
+.settings-storage-metrics dt, .settings-storage-breakdown dt { color: var(--muted); }
+.settings-storage-metrics dd, .settings-storage-breakdown dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.settings-storage-breakdown { margin: .65rem 0 0; }
+.settings-storage-breakdown > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .1rem .75rem;
+  padding: .3rem 0;
+  border-top: 1px solid var(--line-soft);
+}
+.settings-storage-note { margin: .7rem 0 0; }
+.settings-storage-status:empty { margin: 0; }
+
+@media (forced-colors: active) {
+  .settings-storage-meter { appearance: auto; }
+}

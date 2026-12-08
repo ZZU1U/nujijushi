@@ -53,6 +53,10 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
+[target.'cfg(unix)'.dependencies]
+# Safe statvfs wrapper, already in the dependency graph via zip.
+nix = { version = "0.32", features = ["fs"] }
+
 [dev-dependencies]
 nujijushi-sources = { path = "crates/nujijushi-sources", features = ["test-support"] }
 tower = { version = "0.5", features = ["util"] }
