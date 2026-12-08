@@ -56,7 +56,7 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
             <label>Channel
               <ChannelSelect channels={channels} defaultValue={default_channel ?? ''} name="channel" aria-label="Channel" required />
             </label>
-            <button type="submit" className="small" disabled={!outgoing_count}>
+            <button type="submit" className="queue-add" disabled={!outgoing_count}>
               {data.guest_review && editor.field('state') === 'new' ? 'Approve and queue' : ACTION.addToQueue}
             </button>
           </ActionForm>

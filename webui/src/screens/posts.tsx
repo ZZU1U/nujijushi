@@ -361,7 +361,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         </>}
         <ChannelSelect channels={data.channels} aria-label="Channel" emptyLabel="Choose a channel"
           value={grid.channel} onChange={(event) => updateGrid({ ...grid, channel: event.target.value })} />
-        <button name="action" value="queue" className="small" disabled={selected.size === 0 || !grid.channel}>{setup ? 'Hold for preview' : ACTION.addToQueue}</button>
+        <button name="action" value="queue" disabled={selected.size === 0 || !grid.channel}>{setup ? 'Hold for preview' : ACTION.addToQueue}</button>
         {!setup && <button name="action" value="delete" className="small danger" disabled={selected.size === 0} data-confirm="Delete the selected posts and their media links?">Delete</button>}
       </div>
       {cards.length ? <div className="grid">

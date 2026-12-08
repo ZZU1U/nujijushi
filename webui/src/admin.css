@@ -689,3 +689,11 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   inline-size: 6.5rem;
   max-inline-size: 100%;
 }
+
+/* The post sidebar's primary action: big enough to press first. */
+.post-buttons .queue-add {
+  flex: 1 1 100%;
+  justify-content: center;
+  padding: .7rem 1rem;
+  font-size: 1.02rem;
+}
