@@ -3,6 +3,7 @@
 use crate::bot::Bot;
 use crate::bot::access::{Access, Perm, QuotaKind, Role};
 use crate::bot::commands::{self, Parsed, Requirement};
+use crate::bot::copy;
 use crate::bot::reply;
 use crate::db::{channels as channel_db, posts as post_db, queue as queue_db, users as user_db};
 use crate::error::Result;
@@ -39,7 +40,7 @@ impl<'a> Bot<'a> {
         let role = self.access.resolve(self.state, &from).await?;
         super::menus::sync_user(self.state, message.chat_id, role).await;
         if role == Role::Banned {
-            return self.reply(&message, &not_allowed(&from)).await;
+            return self.reply(&message, &copy::not_allowed(from.id)).await;
         }
 
         // a forwarded post or user message: the media is already in this update
@@ -81,33 +82,21 @@ impl<'a> Bot<'a> {
     ) -> Result<()> {
         let name = command.name.as_str();
         let Some(spec) = commands::MENU.iter().find(|spec| spec.name == name) else {
-            return self
-                .reply(
-                    message,
-                    &format!(
-                        "Unknown command <code>/{}</code>. Try /help.",
-                        reply::esc(name)
-                    ),
-                )
-                .await;
+            return self.reply(message, &copy::unknown_command(name)).await;
         };
         if !spec.available_to(&self.access, role) {
             return match spec.requirement {
                 Requirement::Permission(perm) => self.deny(message, role, perm).await,
-                Requirement::Admin => {
-                    self.reply(message, "That command is for the bot admin.")
-                        .await
-                }
-                Requirement::AllowedUser => self.reply(message, &not_allowed(user)).await,
+                Requirement::Admin => self.reply(message, &copy::admin_only()).await,
+                Requirement::AllowedUser => self.reply(message, &copy::not_allowed(user.id)).await,
+                Requirement::Guest => self.reply(message, &copy::guest_only()).await,
             };
         }
 
         match name {
-            "start" => {
-                self.reply(message, &start_text(&self.access, user, role))
-                    .await
-            }
+            "start" => self.start(message, user, role).await,
             "help" => self.reply(message, &help_text(&self.access, role)).await,
+            "mine" => self.mine(message, user).await,
             "whoami" => {
                 let reputation = if self.state.cfg.guest_reputation {
                     if role.is_admin() {
@@ -196,6 +185,18 @@ impl<'a> Bot<'a> {
 
     // ---------------------------------------------------------------- replies
 
+    async fn start(&self, message: &BotMessage, user: &BotUser, role: Role) -> Result<()> {
+        // An unrestricted admin keeps the full previous start text; guests get a
+        // short welcome with the app entry and their own shortcuts.
+        if role.is_admin() {
+            return self
+                .reply(message, &start_text(&self.access, user, role))
+                .await;
+        }
+        let can_import = self.access.allows(role, Perm::Import);
+        self.reply(message, &copy::guest_start(can_import)).await
+    }
+
     pub async fn reply(&self, message: &BotMessage, html: &str) -> Result<()> {
         reply::send(self.transport.as_ref(), &message.chat_id.to_string(), html).await
     }
@@ -206,28 +207,24 @@ impl<'a> Bot<'a> {
 
     async fn deny(&self, message: &BotMessage, role: Role, perm: Perm) -> Result<()> {
         // publish is the one gate with two different fixes, so name the right one
+        let config_path = self
+            .state
+            .cfg
+            .home
+            .join("config.toml")
+            .to_string_lossy()
+            .into_owned();
         let text = match (perm, role.is_admin()) {
-            (Perm::Publish, false) => format!(
-                "Publishing from Telegram belongs to the bot owner.\n\
-                 Your id is <code>{}</code> — an admin adds it to <code>[access] admins</code> \
-                 and sets <code>allow_publish = true</code>.\n\
-                 Config file: <code>{}</code>",
+            (Perm::Publish, false) => copy::publish_denied_guest(
                 message
                     .from
                     .as_ref()
                     .map(|user| user.id)
                     .unwrap_or_default(),
-                self.state.cfg.home.join("config.toml").display()
+                &config_path,
             ),
-            (Perm::Publish, true) => format!(
-                "Publishing is switched off: set <code>[access] allow_publish = true</code> \
-                 in <code>{}</code> and restart.",
-                self.state.cfg.home.join("config.toml").display()
-            ),
-            _ => format!(
-                "You are not allowed to use <code>{}</code> here.",
-                perm.as_str()
-            ),
+            (Perm::Publish, true) => copy::publish_denied_admin(&config_path),
+            _ => copy::permission_denied(perm.as_str()),
         };
         self.reply(message, &text).await
     }
@@ -341,30 +338,23 @@ impl<'a> Bot<'a> {
                 .used_today(self.state, user.id, QuotaKind::Import)
                 .await?;
             return self
-                .reply(
-                    message,
-                    &format!("Daily import limit reached ({used}/{limit})."),
-                )
+                .reply(message, &copy::daily_import_limit(used, limit))
                 .await;
         }
 
-        let mut body = format!(
-            "Importing {} link(s).\nI will message you as each one finishes.\n<pre>{}</pre>",
-            queued.len(),
-            reply::esc(&queued.join("\n"))
-        );
+        let mut notes = Vec::new();
         if hit_quota {
             let used = self
                 .access
                 .used_today(self.state, user.id, QuotaKind::Import)
                 .await?;
-            body.push_str(&format!(
-                "\n\nDaily import limit reached ({used}/{limit}): the rest was skipped."
+            notes.push(format!(
+                "Daily import limit reached ({used}/{limit}): the rest was skipped."
             ));
         }
         if targets.len() > MAX_TARGETS {
-            body.push_str(&format!(
-                "\n\nOnly the first {MAX_TARGETS} of {} links were taken.",
+            notes.push(format!(
+                "Only the first {MAX_TARGETS} of {} links were taken.",
                 targets.len()
             ));
         }
@@ -373,7 +363,11 @@ impl<'a> Bot<'a> {
         if role != Role::Admin {
             notify_admins_of_submission(self.state, user, &queued).await;
         }
-        self.reply(message, &body).await
+        self.reply(
+            message,
+            &copy::links_received(role.is_admin(), &queued, &notes),
+        )
+        .await
     }
 
     async fn import_forwarded(
@@ -406,7 +400,7 @@ impl<'a> Bot<'a> {
                 crate::jobs::known_telegram_submission(self.state, user.id, &targets, id).await?
             {
                 return self
-                    .reply(message, &reply::esc(&matched.status.describe()))
+                    .reply(message, &copy::already_known(&matched.status))
                     .await;
             }
         }
@@ -432,21 +426,70 @@ impl<'a> Bot<'a> {
         };
         if !spent {
             telegram::cleanup(&files);
-            return self.reply(message, "Daily import limit reached.").await;
+            let used = self
+                .access
+                .used_today(self.state, user.id, QuotaKind::Import)
+                .await?;
+            return self
+                .reply(
+                    message,
+                    &copy::daily_import_limit(used, self.access.config().import_quota_per_day),
+                )
+                .await;
         }
         let result = crate::jobs::import_posts(self.state, posts, Some(user.id), None).await;
         telegram::cleanup(&files);
         let outcome = result?;
-        let summary = reply::esc(&outcome.summary());
-        let text = if outcome.suggestions.is_empty() {
-            format!("Archived {summary}.")
+        let text = if role.is_admin() {
+            let summary = reply::esc(&outcome.summary());
+            if outcome.suggestions.is_empty() {
+                format!("Archived {summary}.")
+            } else {
+                summary
+            }
         } else {
-            summary
+            copy::import_finished(false, outcome.receipt(), &outcome.summary(), None)
         };
         self.reply(message, &text).await
     }
 
     // ---------------------------------------------------------------- browsing
+
+    /// The caller's own submissions, newest first.
+    ///
+    /// This is intentionally not gated by `Perm::Browse`: a guest may see what
+    /// they sent without gaining access to the archive. The listing also carries
+    /// no delivery links or media hashes.
+    async fn mine(&self, message: &BotMessage, user: &BotUser) -> Result<()> {
+        let tg_id = user.id;
+        let (posts, total) = self
+            .state
+            .db
+            .call(move |conn| {
+                Ok((
+                    post_db::submitted(conn, tg_id, 5, None)?,
+                    post_db::count_submitted(conn, tg_id)?,
+                ))
+            })
+            .await?;
+        if posts.is_empty() {
+            return self.reply(message, &copy::mine_empty()).await;
+        }
+        let lines: Vec<String> = posts
+            .iter()
+            .map(|post| {
+                copy::mine_line(
+                    post.id,
+                    post.state,
+                    post.title.as_deref(),
+                    post.author.as_deref(),
+                    post.media_count,
+                )
+            })
+            .collect();
+        self.reply(message, &copy::mine_listing(&lines, total))
+            .await
+    }
 
     async fn status(&self, message: &BotMessage) -> Result<()> {
         let stats = self
@@ -1165,13 +1208,6 @@ pub fn parse_ids(args: &[String]) -> Vec<i64> {
         .collect()
 }
 
-fn not_allowed(user: &BotUser) -> String {
-    format!(
-        "This bot is private.\nYour id is <code>{}</code> — ask the owner to add it, or send /whoami.",
-        user.id
-    )
-}
-
 fn whoami_text(user: &BotUser, role: Role) -> String {
     format!(
         "<b>you</b>\nid <code>{}</code>\n{}\nrole {}",
@@ -1239,18 +1275,7 @@ async fn notify_admins_of_submission(
         (None, Some(name)) => name.clone(),
         _ => user.id.to_string(),
     };
-    let links = targets
-        .iter()
-        .map(|target| format!("• <code>{}</code>", reply::esc(target)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let html = format!(
-        "📥 <b>{}</b> (<code>{}</code>) is not an admin and submitted {} link(s):\n{}",
-        reply::esc(&who),
-        user.id,
-        targets.len(),
-        links
-    );
+    let html = copy::admin_submission_notice(&who, user.id, targets);
     for admin in admins {
         if let Err(err) = reply::send(transport, &admin.to_string(), &html).await {
             tracing::warn!(admin, "cannot notify an admin about a submission: {err}");
@@ -1271,12 +1296,8 @@ mod tests {
 
     #[test]
     fn denial_mentions_the_user_id() {
-        let user = BotUser {
-            id: 4242,
-            username: None,
-            first_name: None,
-            is_bot: false,
-        };
-        assert!(not_allowed(&user).contains("4242"));
+        let text = copy::not_allowed(4242);
+        assert!(text.contains("4242"));
+        assert!(text.contains("admin"));
     }
 }

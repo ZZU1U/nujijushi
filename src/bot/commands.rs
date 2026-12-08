@@ -5,6 +5,8 @@ use crate::bot::access::{Access, Perm, Role};
 #[derive(Clone, Copy)]
 pub(super) enum Requirement {
     AllowedUser,
+    /// Listed and usable for guests only, so the admin picker stays unchanged.
+    Guest,
     Permission(Perm),
     Admin,
 }
@@ -34,17 +36,19 @@ impl CommandSpec {
     pub(super) fn available_to(&self, access: &Access, role: Role) -> bool {
         match self.requirement {
             Requirement::AllowedUser => role != Role::Banned,
+            Requirement::Guest => role == Role::Guest,
             Requirement::Permission(perm) => access.allows(role, perm),
             Requirement::Admin => role.is_admin(),
         }
     }
 }
 
-use self::Requirement::{Admin, AllowedUser, Permission};
+use self::Requirement::{Admin, AllowedUser, Guest, Permission};
 
 pub(super) const MENU: &[CommandSpec] = &[
     CommandSpec::new("start", "", "introduce the bot", AllowedUser),
     CommandSpec::new("help", "", "show commands you can use", AllowedUser),
+    CommandSpec::new("mine", "", "show your submissions and their status", Guest),
     CommandSpec::new(
         "import",
         " <link>…",
@@ -306,6 +310,23 @@ mod tests {
             );
             assert!(!description.is_empty());
             assert!(description.chars().count() <= 256);
+        }
+    }
+
+    #[test]
+    fn mine_is_a_guests_only_command() {
+        let access = Access::new(crate::config::AccessConfig::default());
+        let mine = MENU
+            .iter()
+            .find(|spec| spec.name == "mine")
+            .expect("/mine is listed");
+        assert!(mine.available_to(&access, Role::Guest));
+        assert!(!mine.available_to(&access, Role::Admin));
+        assert!(!mine.available_to(&access, Role::Banned));
+
+        match parse("/mine", Some("@nujijushi")) {
+            Parsed::Command(command) => assert_eq!(command.name, "mine"),
+            other => panic!("expected a command, got {other:?}"),
         }
     }
 }

@@ -18,10 +18,13 @@ An enabled, unpaused channel gets an empty-queue alert when it has no queued pos
 
 Telegram's command picker and `/help` show the commands enabled for your role. Start a private chat with the bot to get your menu.
 
+The guest welcome explains how to suggest art, how to check your submissions, and to open the app from Telegram's menu button to [browse the channels](../using/mobile-app.md#browse-channels). Edit the guest-facing Telegram wording in the source module `src/bot/copy.rs` and rebuild; these messages are not config values or artwork caption templates.
+
 | command | guests | admins | notes |
 |---|---|---|---|
 | *send a link* / *forward a post* | `allow_import` | ✓ | the normal path, no command needed; several links in one message all import (up to 20). A forwarded post keeps its original channel or user as the artist and, for channel posts, links the original message. |
 | `/import <link>…` | `allow_import` | ✓ | same pipeline as the CLI; one quota unit per link |
+| `/mine` | ✓ | — | shows the latest five artwork submissions attributed to you and their status; does not grant archive browsing |
 | `/ls [n]` · `/show <id>` | `allow_browse` | ✓ | NSFW is hidden from guests unless `allow_nsfw_browse` |
 | `/push <alias> [id]` | `allow_queue` | ✓ | **queues only, never publishes** |
 | `/queue <alias>` · `/channels` | `allow_browse` | ✓ | depth, next slot, reason |
@@ -61,6 +64,6 @@ Set `guest_reputation = true` under `[bot]` to start counting new guest suggesti
 - **Approved suggestion** earns 10 points total by default. An admin can choose a total of 5–20 in the post detail form, with `/approve --points N ID`, or with `nujijushi approve --points N ID`. An admin queueing a new post approves it at the default reward.
 - **Rejected suggestion** costs 3 points total. Both decisions split the total among the distinct guests who suggested the post before the first review. A changed verdict adjusts the same shares. Later suggestions leave that split intact.
 - **Rediscovery** earns 2 points for the first guest to suggest an unpublished, admin-added post, even if it has already entered the queue.
-- **Published duplicate** costs 1 point once per guest and includes a link to the Telegram message. Private post links still require access to the destination. Unconfirmed sends and confirmations without message IDs carry no penalty.
+- **Published duplicate** costs 1 point once per guest. The reputation DM may include a link to the Telegram message; the import receipt does not. Private post links still require access to the destination. Unconfirmed sends and confirmations without message IDs carry no penalty.
 
 With scoring enabled, guests need admin approval before they can queue a post and admins finalize scored reviews. Disabling the setting pauses scores and DMs and retains balances. Enabling it does not award points for old reviews.

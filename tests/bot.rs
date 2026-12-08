@@ -147,6 +147,16 @@ impl Harness {
             .len()
     }
 
+    async fn claim_next_job(&self) -> nujijushi::db::jobs::Job {
+        self.state
+            .db
+            .call(|conn| nujijushi::db::jobs::claim_pending(conn, 1))
+            .await
+            .unwrap()
+            .pop()
+            .expect("a pending job")
+    }
+
     async fn add_channel(&self, alias: &str, policy: NsfwPolicy) -> Channel {
         let mut channel = Channel::new("Test Channel", "@test_channel");
         channel.alias = alias.into();
@@ -409,7 +419,12 @@ async fn guest_links_and_forwards_find_deliveries_across_channels() {
     });
     forward.files = vec![photo("not-downloaded")];
     h.send(forward).await;
-    assert!(h.last_text().contains(&private_url));
+    let reply = h.last_text();
+    assert!(
+        !reply.contains(&private_url) && !reply.contains("https://t.me/c/"),
+        "a private delivery link must not be echoed back: {reply}"
+    );
+    assert!(reply.contains("already"), "got: {reply}");
     assert!(h.mock.downloads().is_empty());
     assert_eq!(
         h.state
@@ -461,7 +476,11 @@ async fn guest_import_becomes_a_job_and_reports_back() {
     let job = harness.job().await.expect("a job was created");
     assert_eq!(job.payload.as_deref(), Some("https://t.me/night_art/42"));
     assert_eq!(job.submitted_by, Some(GUEST), "the submitter is recorded");
-    assert!(harness.last_text().contains("Importing"));
+    assert!(
+        harness.last_text().contains("received"),
+        "got: {}",
+        harness.last_text()
+    );
 
     // the worker picks it up and finishes it
     let job = harness
@@ -498,11 +517,9 @@ async fn guest_import_becomes_a_job_and_reports_back() {
 
     // the temporary copy is deleted and the submitter is told what happened
     assert_eq!(harness.mock.deleted(), vec![(GUEST.to_string(), 900)]);
-    assert!(
-        harness.last_text().contains("imported"),
-        "got: {}",
-        harness.last_text()
-    );
+    let receipt = harness.last_text();
+    assert!(receipt.contains("added"), "got: {receipt}");
+    assert!(receipt.contains("/mine"), "got: {receipt}");
 }
 
 #[tokio::test]
@@ -626,7 +643,10 @@ async fn guest_cannot_publish_but_admin_can() {
         .send(private_message(GUEST, 1, "/publish main"))
         .await;
     let refusal = harness.last_text();
-    assert!(refusal.contains("bot owner"), "guest is refused: {refusal}");
+    assert!(
+        refusal.contains("for admins"),
+        "guest is refused: {refusal}"
+    );
     assert!(
         refusal.contains("admins") && refusal.contains("allow_publish"),
         "the refusal names both switches: {refusal}"
@@ -877,8 +897,9 @@ async fn forwarded_posts_are_imported_inline() {
         });
 
         harness.send(message).await;
+        let receipt = if user == GUEST { "added" } else { "Archived" };
         assert!(
-            harness.last_text().contains("Archived"),
+            harness.last_text().contains(receipt),
             "got: {}",
             harness.last_text()
         );
@@ -941,7 +962,7 @@ async fn forwards_from_people_keep_the_sender_they_expose() {
         username: Some("some_artist".into()),
     });
     harness.send(person).await;
-    assert!(harness.last_text().contains("Archived"));
+    assert!(harness.last_text().contains("added"));
 
     let mut hidden = private_message(GUEST, 2, "");
     hidden.text = None;
@@ -950,7 +971,7 @@ async fn forwards_from_people_keep_the_sender_they_expose() {
         name: "Secret Admirer".into(),
     });
     harness.send(hidden).await;
-    assert!(harness.last_text().contains("Archived"));
+    assert!(harness.last_text().contains("added"));
 
     let cards = harness
         .state
@@ -1156,18 +1177,22 @@ async fn guest_help_and_picker_list_only_enabled_commands() {
     let locked = format!("{LOCKED_CONFIG}\nguests = [{GUEST}]");
     let curation_only = format!("{locked}\nallow_import = false\nallow_curate = true");
     let cases: [(&str, &[&str]); 3] = [
-        (&locked, &["start", "help", "import", "whoami", "status"]),
+        (
+            &locked,
+            &["start", "help", "mine", "import", "whoami", "status"],
+        ),
         (
             &curation_only,
             &[
-                "start", "help", "approve", "reject", "nsfw", "rate", "tag", "whoami", "status",
+                "start", "help", "mine", "approve", "reject", "nsfw", "rate", "tag", "whoami",
+                "status",
             ],
         ),
         (
             OPEN_CONFIG,
             &[
-                "start", "help", "import", "ls", "show", "push", "queue", "channels", "approve",
-                "reject", "nsfw", "rate", "tag", "whoami", "status",
+                "start", "help", "mine", "import", "ls", "show", "push", "queue", "channels",
+                "approve", "reject", "nsfw", "rate", "tag", "whoami", "status",
             ],
         ),
     ];
@@ -1177,10 +1202,17 @@ async fn guest_help_and_picker_list_only_enabled_commands() {
         assert_eq!(harness.command_names(GUEST), expected);
         let welcome = harness.last_text();
         assert_eq!(
-            welcome.contains("Send me a link"),
+            welcome.contains("Send a link"),
             expected.contains(&"import")
         );
-        assert_eq!(listed_commands(&welcome), expected);
+        assert!(
+            listed_commands(&welcome).is_empty(),
+            "the guest welcome is a short introduction, not the command list: {welcome}"
+        );
+        assert!(
+            !welcome.contains("publish"),
+            "a guest welcome must not name admin commands: {welcome}"
+        );
         harness.send(private_message(GUEST, 2, "/help")).await;
         assert_eq!(listed_commands(&harness.last_text()), expected);
     }
@@ -1191,6 +1223,209 @@ fn listed_commands(text: &str) -> Vec<&str> {
         .filter_map(|line| line.strip_prefix("<code>/"))
         .filter_map(|line| line.split([' ', '<']).next())
         .collect()
+}
+
+#[tokio::test]
+async fn guest_start_points_at_the_in_app_browser() {
+    let open = harness(MockTransport::new(), OPEN_CONFIG);
+    open.send(private_message(GUEST, 1, "/start")).await;
+    let welcome = open.last_text();
+    assert!(welcome.contains("Telegram's ☰ menu"), "got: {welcome}");
+    assert!(welcome.contains("browse the channels"), "got: {welcome}");
+    assert!(welcome.contains("Send a link"), "got: {welcome}");
+    assert!(
+        !welcome.contains("<a href") && !welcome.contains("http"),
+        "the welcome carries no URL: {welcome}"
+    );
+    assert!(
+        !welcome.contains("Browse channel"),
+        "the standalone browse page is gone: {welcome}"
+    );
+
+    // A guest without import permission sees the same app entry, without the
+    // submit line.
+    let locked = format!("{LOCKED_CONFIG}\nguests = [{GUEST}]\nallow_import = false");
+    let read_only = harness(MockTransport::new(), &locked);
+    read_only.send(private_message(GUEST, 1, "/start")).await;
+    let read_only_welcome = read_only.last_text();
+    assert!(
+        !read_only_welcome.contains("Send a link"),
+        "got: {read_only_welcome}"
+    );
+    assert!(
+        read_only_welcome.contains("Telegram's ☰ menu"),
+        "got: {read_only_welcome}"
+    );
+
+    // An admin keeps the previous start text, with the command list.
+    open.send(private_message(ADMIN, 2, "/start")).await;
+    let admin = open.last_text();
+    assert!(admin.contains("Your id"), "got: {admin}");
+    assert!(admin.contains("<b>commands</b>"), "got: {admin}");
+    assert!(!admin.contains("☰ menu"), "got: {admin}");
+}
+
+#[tokio::test]
+async fn mine_lists_only_the_callers_submissions_as_guest_statuses() {
+    let harness = harness(MockTransport::new(), OPEN_CONFIG);
+    let pending = harness.add_post("pending", 2, &[]).await;
+    let approved = harness.add_post("approved", 1, &[]).await;
+    let rejected = harness.add_post("rejected", 1, &[]).await;
+    let someone_else = harness.add_post("other", 1, &[]).await;
+    harness
+        .state
+        .db
+        .call(move |conn| {
+            for id in [pending, approved, rejected] {
+                nujijushi::db::posts::set_submitted_by(conn, id, GUEST)?;
+            }
+            nujijushi::db::posts::set_submitted_by(conn, someone_else, ADMIN)?;
+            nujijushi::db::posts::set_state(conn, approved, nujijushi::model::PostState::Approved)?;
+            nujijushi::db::posts::set_state(conn, rejected, nujijushi::model::PostState::Rejected)
+        })
+        .await
+        .unwrap();
+
+    harness.send(private_message(GUEST, 1, "/mine")).await;
+    let text = harness.last_text();
+    assert!(text.contains(&format!("#{pending}")), "got: {text}");
+    assert!(text.contains("Waiting for admin review"), "got: {text}");
+    assert!(text.contains("Approved"), "got: {text}");
+    assert!(text.contains("Not approved"), "got: {text}");
+    assert!(
+        !text.contains(&format!("#{someone_else}")),
+        "another user's submission must not appear: {text}"
+    );
+    assert!(
+        !text.contains("http"),
+        "the own-submission listing carries no links: {text}"
+    );
+    assert!(
+        harness.command_names(GUEST).contains(&"mine"),
+        "the guest picker advertises /mine"
+    );
+
+    // Admins have the previous picker and are refused if they type /mine.
+    harness.send(private_message(ADMIN, 2, "/start")).await;
+    assert!(!harness.command_names(ADMIN).contains(&"mine"));
+    harness.send(private_message(ADMIN, 3, "/mine")).await;
+    assert!(
+        harness.last_text().contains("for guests"),
+        "got: {}",
+        harness.last_text()
+    );
+}
+
+#[tokio::test]
+async fn mine_does_not_need_browse_permission() {
+    let locked = format!("{LOCKED_CONFIG}\nguests = [{GUEST}]");
+    let harness = harness(MockTransport::new(), &locked);
+    let post = harness.add_post("private", 1, &[]).await;
+    harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::posts::set_submitted_by(conn, post, GUEST))
+        .await
+        .unwrap();
+
+    harness.send(private_message(GUEST, 1, "/mine")).await;
+    assert!(
+        harness.last_text().contains(&format!("#{post}")),
+        "got: {}",
+        harness.last_text()
+    );
+}
+
+#[tokio::test]
+async fn duplicate_guest_submission_does_not_claim_a_new_review() {
+    let config = format!("{OPEN_CONFIG}\n[bot]\nguest_reputation = true");
+    let harness = harness(MockTransport::new(), &config);
+    harness.mock.script_copy(
+        "@night_art",
+        42,
+        CopiedMessage {
+            chat_id: GUEST,
+            message_id: 900,
+            media_group_id: None,
+            caption: Some("quiet harbour".into()),
+            files: vec![photo("f1")],
+        },
+    );
+
+    harness
+        .send(private_message(GUEST, 1, "https://t.me/night_art/42"))
+        .await;
+    let job = harness.claim_next_job().await;
+    let _ = nujijushi::jobs::run_job(&harness.state, &job)
+        .await
+        .unwrap();
+    let first = harness.last_text();
+    assert!(first.contains("submitted"), "got: {first}");
+    assert!(
+        first.contains("Waiting for an admin review"),
+        "got: {first}"
+    );
+
+    harness
+        .send(private_message(GUEST, 2, "https://t.me/night_art/42"))
+        .await;
+    let job = harness.claim_next_job().await;
+    let _ = nujijushi::jobs::run_job(&harness.state, &job)
+        .await
+        .unwrap();
+    let duplicate = harness.last_text();
+    assert!(
+        duplicate.contains("No new post was added"),
+        "got: {duplicate}"
+    );
+    assert!(
+        duplicate.contains("already waiting for an admin review"),
+        "got: {duplicate}"
+    );
+    assert!(
+        !duplicate.contains("<b>submitted</b>"),
+        "a duplicate is not a new submission: {duplicate}"
+    );
+}
+
+#[tokio::test]
+async fn failed_guest_import_does_not_claim_a_review() {
+    let config = r#"
+[telegram]
+bot_token = "1:test"
+[access]
+admins = [1]
+public = true
+allow_import = true
+[import]
+public_telegram_fallback = false
+"#;
+    let harness = harness(MockTransport::new(), config);
+    harness
+        .mock
+        .fail_copy("@night_art", 5, TgError::Permanent("chat not found".into()));
+    harness
+        .send(private_message(GUEST, 1, "https://t.me/night_art/5"))
+        .await;
+    let job = harness.claim_next_job().await;
+    let error = nujijushi::jobs::run_job(&harness.state, &job)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("cannot read that post"),
+        "got: {error}"
+    );
+    let receipt = harness.last_text();
+    assert!(receipt.contains("not imported"), "got: {receipt}");
+    assert!(receipt.contains("Nothing was added"), "got: {receipt}");
+    assert!(
+        receipt.contains("cannot read that post"),
+        "the reason is included: {receipt}"
+    );
+    assert!(
+        !receipt.contains("admin review"),
+        "a failure is not waiting for review: {receipt}"
+    );
 }
 
 #[tokio::test]
@@ -1368,7 +1603,10 @@ async fn a_guest_submission_is_reported_to_the_admins() {
     let body = &admin_dms[0].1;
     assert!(body.contains("@user99"), "who submitted: {body}");
     assert!(body.contains("pixiv.net/artworks/123"), "what: {body}");
-    assert!(body.contains("not"), "it must ask for a look: {body}");
+    assert!(
+        body.contains("for review"),
+        "it must ask for a look: {body}"
+    );
 }
 
 /// Admins import too; they do not need to be told about themselves.

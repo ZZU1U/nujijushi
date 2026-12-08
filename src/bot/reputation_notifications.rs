@@ -57,15 +57,12 @@ async fn deliver(state: &AppState) -> Result<()> {
             continue;
         }
         let sign = if event.delta > 0 { "+" } else { "" };
-        let mut html = format!(
-            "{}\nReputation {sign}{} · balance {}",
-            reply::esc(&event.reason),
-            reputation::format_points(event.delta),
-            reputation::format_points(event.balance)
+        let html = super::copy::reputation_change(
+            &event.reason,
+            &format!("{sign}{}", reputation::format_points(event.delta)),
+            &reputation::format_points(event.balance),
+            event.url.as_deref(),
         );
-        if let Some(url) = event.url {
-            html.push_str(&format!("\n{}", reply::esc(&url)));
-        }
         // A timeout can follow accepted delivery. Claim once to avoid sending it twice.
         let result = tokio::time::timeout(
             Duration::from_secs(5),

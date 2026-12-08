@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod commands;
+pub mod copy;
 pub mod handlers;
 pub(crate) mod menus;
 pub mod queue_alerts;

@@ -39,6 +39,24 @@ pub struct ImportQueuePayload {
     pub priority: i64,
 }
 
+/// What an import actually did, for a truthful bot receipt.
+///
+/// The bot interface decides the wording; the data stays here so an import
+/// outcome does not have to name a text module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportReceipt {
+    /// Archive data was written and a first-time review entry exists.
+    Submitted,
+    /// Archive data was written without an explicit review entry.
+    Added,
+    /// Nothing new was written; an existing archive entry was refreshed.
+    Updated,
+    /// Nothing was written; the same artwork is already waiting for review.
+    AwaitingReview,
+    /// Nothing was written; the artwork is already archived or published.
+    AlreadyKnown,
+}
+
 impl ImportOutcome {
     /// One short line for a job row, a bot reply or the CLI.
     ///
@@ -101,6 +119,28 @@ impl ImportOutcome {
             out.push_str(&format!(" · {note}"));
         }
         out
+    }
+
+    /// How a submitter should read this import. Used by the bot receipt so a
+    /// duplicate or a refresh never claims to have sent something new for review.
+    pub fn receipt(&self) -> ImportReceipt {
+        let pending_review = self
+            .suggestions
+            .iter()
+            .any(|suggestion| matches!(suggestion, Suggestion::Pending));
+        if self.created > 0 {
+            if pending_review {
+                ImportReceipt::Submitted
+            } else {
+                ImportReceipt::Added
+            }
+        } else if self.updated > 0 {
+            ImportReceipt::Updated
+        } else if pending_review {
+            ImportReceipt::AwaitingReview
+        } else {
+            ImportReceipt::AlreadyKnown
+        }
     }
 }
 
@@ -751,7 +791,7 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
                     }
                 })
                 .await?;
-            notify_submitter(state, job, true, &message).await;
+            notify_submitter(state, job, report).await;
         }
         Err(err) => {
             let message = err.to_string();
@@ -763,7 +803,7 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
                     move |conn| job_db::set_state(conn, id, "failed", Some(&message))
                 })
                 .await?;
-            notify_submitter(state, job, false, &message).await;
+            notify_submitter_failed(state, job, &message).await;
         }
     }
     result
@@ -889,25 +929,49 @@ fn published_post(outcome: &crate::tg::publish::PublishOutcome) -> Option<i64> {
 }
 
 /// Tell the Telegram user who asked; web and CLI jobs have no submitter.
-async fn notify_submitter(state: &AppState, job: &job_db::Job, ok: bool, message: &str) {
+async fn notify_submitter(state: &AppState, job: &job_db::Job, report: &JobReport) {
     let Some(user) = job.submitted_by else {
         return;
     };
     let target = job.payload.clone().unwrap_or_default();
-    let text = if ok {
-        format!(
-            "✅ <b>imported</b>\n{}\n<code>{}</code>",
-            htmlescape::encode_minimal(message),
-            htmlescape::encode_minimal(&target)
-        )
-    } else {
-        format!(
-            "⚠️ <b>import failed</b>\n{}\n<code>{}</code>",
-            htmlescape::encode_minimal(message),
-            htmlescape::encode_minimal(&target)
-        )
+    let guest = submitter_is_guest(state, user).await;
+    let text = match report {
+        JobReport::Import(outcome) => crate::bot::copy::import_finished(
+            !guest,
+            outcome.receipt(),
+            &outcome.summary(),
+            Some(&target),
+        ),
+        // Guest-visible jobs are imports; any other kind keeps the operator
+        // wording it had before.
+        _ => crate::bot::copy::import_finished(
+            true,
+            ImportReceipt::Added,
+            &report.message(),
+            Some(&target),
+        ),
     };
     notify(state, user, &text).await;
+}
+
+async fn notify_submitter_failed(state: &AppState, job: &job_db::Job, message: &str) {
+    let Some(user) = job.submitted_by else {
+        return;
+    };
+    let target = job.payload.clone().unwrap_or_default();
+    let guest = submitter_is_guest(state, user).await;
+    let text = crate::bot::copy::import_failed(!guest, &target, message);
+    notify(state, user, &text).await;
+}
+
+/// Whether this submitter is a guest. A config admin wins over a stale row.
+async fn submitter_is_guest(state: &AppState, user: i64) -> bool {
+    let cfg = state.cfg.clone();
+    state
+        .db
+        .call(move |conn| crate::db::reputation::is_guest(conn, &cfg.access, user))
+        .await
+        .unwrap_or(false)
 }
 
 async fn notify(state: &AppState, chat_id: i64, html: &str) {
