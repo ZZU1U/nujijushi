@@ -153,11 +153,13 @@ function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system:
       </p>
       : <p className="hint">Restorable sinks checked: {sinks.join(', ')}.</p>}
     <form className="post-tool-row" onSubmit={check}>
-      <label>Days since latest confirmed send to reclaim
-        <input type="number" min="1" step="1" required value={days} disabled={loading || active}
+      <label htmlFor="settings-prune-days">Days since latest confirmed send to reclaim</label>
+      <div className="settings-control-row">
+        <input id="settings-prune-days" type="number" min="1" step="1" required value={days}
+          disabled={loading || active}
           onChange={(event) => { setDays(event.target.value); setPreview(undefined) }} />
-      </label>
-      <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview reclamation'}</button>
+        <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview reclamation'}</button>
+      </div>
     </form>
     {error && <p role="alert" className="action-error">{error}</p>}
     {preview && report && <div aria-live="polite">
@@ -220,11 +222,13 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
       remote objects, and it can remove undo originals before any sink has archived them.
     </p>
     <form className="post-tool-row" onSubmit={check}>
-      <label>Days since latest confirmed send
-        <input type="number" min="0" step="1" required value={days} disabled={loading || active}
+      <label htmlFor="settings-cleanup-days">Days since latest confirmed send</label>
+      <div className="settings-control-row">
+        <input id="settings-cleanup-days" type="number" min="0" step="1" required value={days}
+          disabled={loading || active}
           onChange={(event) => { setDays(event.target.value); setPreview(undefined) }} />
-      </label>
-      <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview cleanup'}</button>
+        <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview cleanup'}</button>
+      </div>
     </form>
     {error && <p role="alert" className="action-error">{error}</p>}
     {preview && <div aria-live="polite">

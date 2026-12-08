@@ -646,3 +646,45 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   .bulkbar { position: relative; top: 0; }
   .mobile-nav nav { box-shadow: 0 10px 24px var(--shadow); }
 }
+
+/* The admin theme squares off its controls, cards and top navigation; the
+   settings jump links and system cards kept their rounded shared-theme shape
+   and read as a different surface. Put them on the same 2px rhythm. */
+.settings-nav a, .system-card { border-radius: 2px; }
+#defaults select { max-inline-size: 24rem; }
+.system-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.settings-subsection .setting-row { flex-wrap: wrap; gap: .55rem .75rem; }
+
+@media (min-width: 901px) {
+  .settings-grid > .settings-section { border-top: 0; padding-top: 0; }
+}
+@media (max-width: 760px) {
+  .system-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .system-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* A maintenance form holds one integer. The global full-width input rule
+   stretched that number into a panel-wide bar, so keep the control compact and
+   put the action beside it; the pair wraps only when the screen is very narrow. */
+.settings-subsection .post-tool-row {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  border-top: 0;
+  padding: .35rem 0;
+}
+.settings-subsection .post-tool-row label {
+  margin-bottom: 0;
+}
+.settings-subsection .settings-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .55rem .75rem;
+}
+.settings-subsection .post-tool-row input[type="number"] {
+  inline-size: 6.5rem;
+  max-inline-size: 100%;
+}

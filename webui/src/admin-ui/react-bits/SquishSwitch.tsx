@@ -50,6 +50,10 @@ const SWELL_SPRING = { stiffness: 520, damping: 34, mass: 0.6 };
 const MAX_STRETCH = 0.4;
 const STRETCH_SPEED = 600;
 const TAP_SLOP = { fine: 4, coarse: 8 };
+// Must match the .squish-switch__track border: motion `x` and the thumb's top
+// are padding-box offsets, while the design gap is measured from the track's
+// outer edge.
+const TRACK_BORDER = 1;
 
 const SquishSwitch: React.FC<SquishSwitchProps> = ({
   checked,
@@ -75,8 +79,8 @@ const SquishSwitch: React.FC<SquishSwitchProps> = ({
   const reduce = useReducedMotion();
   const inset = Math.max(3, Math.round(height * 0.11));
   const thumb = height - inset * 2;
-  const min = inset;
-  const max = width - inset - thumb;
+  const min = inset - TRACK_BORDER;
+  const max = width - inset - thumb - TRACK_BORDER;
   const mid = (min + max) / 2;
   const trackRadius = Math.min(radius, height / 2);
   const thumbRadius = Math.max(2, trackRadius - inset);
@@ -131,7 +135,7 @@ const SquishSwitch: React.FC<SquishSwitchProps> = ({
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
     const scale = rect.width / (el.offsetWidth || rect.width) || 1;
-    return (clientX - rect.left) / scale;
+    return (clientX - rect.left) / scale - TRACK_BORDER;
   };
   const down = (e: PointerEvent<HTMLButtonElement>) => {
     if (disabled || grip.current || e.button !== 0) return;
@@ -201,6 +205,7 @@ const SquishSwitch: React.FC<SquishSwitchProps> = ({
           {
             '--ss-w': `${width}px`,
             '--ss-h': `${height}px`,
+            '--ss-border': `${TRACK_BORDER}px`,
             '--ss-inset': `${inset}px`,
             '--ss-thumb': `${thumb}px`,
             '--ss-r': `${trackRadius}px`,

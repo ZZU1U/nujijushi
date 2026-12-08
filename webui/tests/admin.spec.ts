@@ -477,6 +477,38 @@ test('settings groups its sections and jumps between them', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'System', exact: true })).toBeInViewport()
 })
 
+test('settings keeps numeric fields compact and centers the shared switch thumb', async ({ page }) => {
+  await signIn(page, '/settings')
+  const numbers = page.getByRole('spinbutton')
+  await expect(numbers).toHaveCount(2)
+  async function checkWidths() {
+    for (const field of await numbers.all()) {
+      await expect(field).toBeVisible()
+      expect((await field.boundingBox())!.width).toBeLessThan(150)
+    }
+  }
+  await checkWidths()
+  await page.setViewportSize({ width: 360, height: 800 })
+  await checkWidths()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+
+  const toggle = page.getByRole('switch', { name: 'Use thumbnails for media previews' })
+  async function alignmentError(on: boolean) {
+    return toggle.evaluate((button, on) => {
+      const track = button.querySelector('.squish-switch__track')!.getBoundingClientRect()
+      const thumb = button.querySelector('.squish-switch__thumb')!.getBoundingClientRect()
+      const top = thumb.top - track.top
+      const side = on ? track.right - thumb.right : thumb.left - track.left
+      return Math.max(Math.abs(top - (track.bottom - thumb.bottom)), Math.abs(top - side))
+    }, on)
+  }
+  await expect(toggle).not.toBeChecked()
+  await expect.poll(() => alignmentError(false)).toBeLessThan(.6)
+  await toggle.press('Space')
+  await expect(toggle).toBeChecked()
+  await expect.poll(() => alignmentError(true)).toBeLessThan(.6)
+})
+
 test('reclaim mirrored media previews, confirms, and follows a separate job', async ({ page }) => {
   const settings = settingsFixture({
     storage_sinks: ['s3', 'local'], storage_restorable_sinks: ['s3', 'local'],
