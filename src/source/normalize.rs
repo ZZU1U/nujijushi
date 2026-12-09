@@ -263,7 +263,7 @@ fn looks_like_screen_name(raw: &str) -> bool {
 /// Last resort when the metadata has no usable handle. Twitter's non-profile
 /// paths (`/i/`, `/home`, …) answer `None`; a repost's URL names the account that
 /// posted it, which is the honest answer for a shape we cannot resolve.
-fn handle_from_url(url: &str) -> Option<String> {
+pub(super) fn handle_from_url(url: &str) -> Option<String> {
     let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     let (host, tail) = rest.split_once('/')?;
     let host = host.to_ascii_lowercase();
@@ -275,6 +275,40 @@ fn handle_from_url(url: &str) -> Option<String> {
         "" | "i" | "home" | "search" | "explore" | "hashtag" | "intent" | "share" | "login"
         | "settings" => None,
         handle if looks_like_screen_name(handle) => Some(handle.to_string()),
+        _ => None,
+    }
+}
+
+/// The original tweet id of a downloaded repost wrapper, if this metadata is one.
+///
+/// gallery-dl writes the activity wrapper's id to `tweet_id` and the reposted
+/// tweet's id to `retweet_id` when `extractor.twitter.retweets` includes
+/// reposts (a bare profile import and an explicit `/reposts` import both do).
+/// With `retweets = "original"` gallery-dl instead replaces the wrapper with the
+/// original and sets both ids to the same value, so equal ids are not a repost
+/// wrapper and must keep their ordinary mapping.
+pub(super) fn twitter_repost_id(meta: &Value) -> Option<String> {
+    let original = positive_twitter_id(meta.get("retweet_id"))?;
+    let wrapper =
+        positive_twitter_id(meta.get("tweet_id")).or_else(|| positive_twitter_id(meta.get("id")));
+    if wrapper.as_deref() == Some(original.as_str()) {
+        return None;
+    }
+    Some(original)
+}
+
+fn positive_twitter_id(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Number(number) => number
+            .as_u64()
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string()),
+        Value::String(text) => text
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string()),
         _ => None,
     }
 }
@@ -298,7 +332,22 @@ pub(super) fn same_handle(name: &str, handle: Option<&str>) -> bool {
 /// per item instead of being flattened into the post.
 pub fn sensitive(value: &Value) -> bool {
     // On FANBOX the post and the creator can each have a separate adult flag.
-    value.get("hasAdultContent").is_some_and(truthy) || has_sensitive_flag(value)
+    value.get("hasAdultContent").is_some_and(truthy)
+        || has_sensitive_flags(value)
+        || has_sensitive_flag(value)
+}
+
+/// The X extractor reports the original media's sensitive-media warnings (for
+/// example `["Nudity"]`) in a `sensitive_flags` list next to
+/// `possibly_sensitive`. It is a list, so the boolean flag scan above cannot
+/// see it, but a non-empty list is a positive warning.
+fn has_sensitive_flags(value: &Value) -> bool {
+    match value.get("sensitive_flags") {
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::String(flags)) => !flags.trim().is_empty(),
+        Some(other) => truthy(other),
+        None => false,
+    }
 }
 
 fn has_sensitive_flag(value: &Value) -> bool {
@@ -410,7 +459,12 @@ fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
     None
 }
 
-fn first_timestamp(value: &Value, keys: &[&str]) -> Option<DateTime<Utc>> {
+/// The first parseable timestamp among `keys`.
+///
+/// For a twitter repost wrapper `date` is the repost activity time while
+/// `date_original` is the original tweet's time: a watch checkpoint uses the
+/// former, the archived post the latter.
+pub(super) fn first_timestamp(value: &Value, keys: &[&str]) -> Option<DateTime<Utc>> {
     for key in keys {
         if let Some(v) = value.get(*key)
             && let Some(dt) = parse_timestamp(v)
@@ -419,6 +473,27 @@ fn first_timestamp(value: &Value, keys: &[&str]) -> Option<DateTime<Utc>> {
         }
     }
     None
+}
+
+/// X's snowflake ids encode their creation time. gallery-dl supplies
+/// `date_original` for a wrapper, but a hand-written sidecar may only have the
+/// id.
+fn twitter_snowflake_date(id: &str) -> Option<DateTime<Utc>> {
+    let id: i64 = id.parse().ok()?;
+    if id <= 0 {
+        return None;
+    }
+    Utc.timestamp_millis_opt((id >> 22) + 1_288_834_974_657)
+        .single()
+}
+
+/// gallery-dl decorates a repost's copied text with `RT @<author>: `; the
+/// archive stores the original post, so the wrapper's decoration is dropped.
+fn strip_repost_prefix(content: &str) -> &str {
+    let Some(rest) = content.strip_prefix("RT @") else {
+        return content;
+    };
+    rest.split_once(": ").map_or(content, |(_, body)| body)
 }
 
 /// Strip trailing hashtag spam blocks and collapse whitespace in descriptions.
@@ -489,6 +564,15 @@ pub fn from_gallery_metadata(
     } else {
         None
     };
+    let twitter = source == "twitter" || source == "x";
+    // gallery-dl's `retweet_id` names the original tweet of a downloaded
+    // repost wrapper. Equal ids are `retweets = "original"` output, which is
+    // the original post rather than a wrapper.
+    let repost_id = if twitter {
+        twitter_repost_id(meta)
+    } else {
+        None
+    };
 
     let mut source_id = first_string(
         meta,
@@ -512,6 +596,10 @@ pub fn from_gallery_metadata(
         // identity.
         source_id = patreon::numeric_id(&source_id)?;
     }
+    if let Some(original) = &repost_id {
+        // The archive stores the original post, not the repost activity.
+        source_id = original.clone();
+    }
 
     let mut post = NormalizedPost::new(source.clone(), source_id);
     if let Some((service, _, id)) = &pawchive {
@@ -525,6 +613,12 @@ pub fn from_gallery_metadata(
     }
     if let Some((service, user, id)) = &pawchive {
         post.url = Some(pawchive_api::post_url(service, user, id));
+    }
+    if let Some(id) = repost_id.as_deref().and_then(|id| id.parse::<u64>().ok()) {
+        // A profile import's fallback URL names the profile, and gallery-dl's
+        // twitter metadata has no post URL; the archived original must link to
+        // its own status instead of the account that reposted it.
+        post.url = Some(nujijushi_sources::twitter::status_url(id));
     }
 
     if source == "pixiv"
@@ -553,6 +647,13 @@ pub fn from_gallery_metadata(
         meta,
         &["description", "content", "commentary", "note", "caption"],
     )
+    .map(|text| {
+        if repost_id.is_some() {
+            strip_repost_prefix(&text).to_string()
+        } else {
+            text
+        }
+    })
     .and_then(|d| tidy_description(&d))
     .filter(|d| Some(d) != post.title.as_ref());
     if post.title.is_none() && post.description.is_none() {
@@ -598,6 +699,14 @@ pub fn from_gallery_metadata(
     if is_pawchive && post.rating == Rating::Sfw {
         post.rating = Rating::Questionable;
     }
+    // A repost wrapper is archived as the original tweet, but gallery-dl copies
+    // only the original's media and text — not `possibly_sensitive`. Even an
+    // explicit `false` on the wrapper says nothing about the original, so an
+    // otherwise-sfw wrapper stays at least Questionable. The automatic watch
+    // refetches the original independently and can rate it exactly.
+    if repost_id.is_some() && post.rating == Rating::Sfw {
+        post.rating = Rating::Questionable;
+    }
 
     // FANBOX retains the original ISO timestamp, including its timezone.
     let fanbox_date = if is_fanbox {
@@ -612,7 +721,12 @@ pub fn from_gallery_metadata(
     } else {
         None
     };
-    post.posted_at = patreon_date.or(fanbox_date).or_else(|| {
+    // A wrapper's `date` is when the account reposted the work; the archive
+    // stores the original, so `date_original` (or the id's embedded time) wins.
+    let repost_date = repost_id.as_deref().and_then(|id| {
+        first_timestamp(meta, &["date_original"]).or_else(|| twitter_snowflake_date(id))
+    });
+    post.posted_at = patreon_date.or(fanbox_date).or(repost_date).or_else(|| {
         first_timestamp(
             meta,
             &[
@@ -635,8 +749,18 @@ pub fn from_gallery_metadata(
     //   pixiv: `user.account` is the handle, `user.name` the display name.
     // So the handle and the name come from separate, source-aware lists, a
     // twitter handle has to *look* like one, and the URL is the last resort.
-    let twitter = source == "twitter" || source == "x";
-    let handle_keys: &[&str] = if twitter {
+    let handle_keys: &[&str] = if twitter && repost_id.is_some() {
+        &[
+            // A wrapper names the original poster in `author`; `user` is the
+            // account whose timeline produced it (the imported/watched artist).
+            // Only `author` may answer, or the repost would be misattributed.
+            "author.core.screen_name",
+            "author.legacy.screen_name",
+            "author.name",
+            "author.screen_name",
+            "author.username",
+        ]
+    } else if twitter {
         &[
             // raw GraphQL user (gallery-dl's default, `metadata-user = false`):
             // `{"core": {"screen_name": handle, "name": display}}`
@@ -670,8 +794,13 @@ pub fn from_gallery_metadata(
         ]
     };
     let author_handle = if twitter {
-        first_string_path_matching(meta, handle_keys, looks_like_screen_name)
-            .or_else(|| post.url.as_deref().and_then(handle_from_url))
+        let found = first_string_path_matching(meta, handle_keys, looks_like_screen_name);
+        if repost_id.is_some() {
+            // No URL fallback: the profile URL names the reposting account.
+            found
+        } else {
+            found.or_else(|| post.url.as_deref().and_then(handle_from_url))
+        }
     } else if is_fanbox {
         meta.get("creatorId")
             .and_then(Value::as_str)
@@ -680,7 +809,15 @@ pub fn from_gallery_metadata(
     } else {
         first_string_path(meta, handle_keys)
     };
-    let name_keys: &[&str] = if twitter {
+    let name_keys: &[&str] = if twitter && repost_id.is_some() {
+        &[
+            // only the original poster's display name; never `user.*`
+            "author.core.name",
+            "author.legacy.name",
+            "author.nick",
+            "author.name",
+        ]
+    } else if twitter {
         &[
             // raw GraphQL user: the display name sits next to the screen name
             "user.core.name",
@@ -714,21 +851,27 @@ pub fn from_gallery_metadata(
     let author_name = first_string_path_matching(meta, name_keys, |name| {
         !same_handle(name, author_handle.as_deref())
     });
-    let mut author_id = first_string_path(
-        meta,
-        &[
-            "user_id",
-            "userid",
-            "artist_id",
-            "creator_id",
-            "uid",
-            "author_id",
-            "user.id",
-            // raw GraphQL user: the numeric id is `rest_id`
-            "user.rest_id",
-            "author.rest_id",
-        ],
-    )
+    let mut author_id = if twitter && repost_id.is_some() {
+        // A wrapper's `user.rest_id` is the reposting account; only `author`
+        // identifies the original poster.
+        first_string_path(meta, &["author.rest_id", "author.id", "author.id_str"])
+    } else {
+        first_string_path(
+            meta,
+            &[
+                "user_id",
+                "userid",
+                "artist_id",
+                "creator_id",
+                "uid",
+                "author_id",
+                "user.id",
+                // raw GraphQL user: the numeric id is `rest_id`
+                "user.rest_id",
+                "author.rest_id",
+            ],
+        )
+    }
     .or_else(|| author_handle.clone());
     let mut author_url = first_string(
         meta,
@@ -962,6 +1105,202 @@ mod tests {
         assert_eq!(author.name, None);
         assert_eq!(author.source_id, "handle");
         assert_eq!(author.display(), "handle");
+    }
+
+    /// A downloaded repost wrapper is archived as the original tweet: the
+    /// wrapper id is repost activity, `user` is the importing/republishing
+    /// account, and the wrapper's `date` is when it was reposted.
+    #[test]
+    fn a_twitter_repost_wrapper_is_stored_as_the_original_post() {
+        let original_id = 1_900_000_000_000_000_000i64;
+        let wrapper_id = 2_000_000_000_000_000_000i64;
+        let meta = json!({
+            "category": "twitter",
+            "tweet_id": wrapper_id,
+            "retweet_id": original_id,
+            "date": "2026-12-09T18:00:00+00:00",
+            "date_original": "2024-05-01T12:00:00+00:00",
+            "author": {"id": 4242, "name": "original_handle", "nick": "Original Artist"},
+            "user": {"id": 77, "name": "reposting_handle", "nick": "Reposting Artist"},
+            "content": "RT @original_handle: a warm evening #art",
+            "hashtags": ["art"],
+            "possibly_sensitive": null,
+        });
+        let post = from_gallery_metadata(
+            &meta,
+            vec![],
+            "twitter",
+            Some("https://x.com/reposting_handle/reposts"),
+        )
+        .unwrap();
+        assert_eq!(post.source, "twitter");
+        assert_eq!(post.source_id, original_id.to_string());
+        assert_eq!(
+            post.url.as_deref(),
+            Some("https://x.com/i/web/status/1900000000000000000")
+        );
+        assert_eq!(
+            post.posted_at.unwrap().to_rfc3339(),
+            "2024-05-01T12:00:00+00:00",
+            "the archived date is the original's, not the repost activity"
+        );
+        assert_eq!(post.description.as_deref(), Some("a warm evening"));
+        // attribution is the original author, never the watched/imported account
+        let author = post.author.as_ref().unwrap();
+        assert_eq!(author.source_id, "4242");
+        assert_eq!(author.handle.as_deref(), Some("original_handle"));
+        assert_eq!(author.name.as_deref(), Some("Original Artist"));
+        assert_eq!(author.display(), "Original Artist");
+        // gallery-dl does not copy the original's `possibly_sensitive`
+        assert_eq!(post.rating, Rating::Questionable);
+    }
+
+    #[test]
+    fn a_repost_keeps_media_sensitivity_and_never_trusts_a_wrapper_false() {
+        assert!(sensitive(&json!({"sensitive_flags": ["Nudity"]})));
+        assert!(!sensitive(&json!({"sensitive_flags": []})));
+
+        let base = json!({
+            "category": "twitter",
+            "tweet_id": 2,
+            "retweet_id": 1,
+            "date": "2026-12-09T18:00:00+00:00",
+            "author": {"id": 1, "name": "orig", "nick": "Orig"},
+        });
+        let rating = |extra: Value| {
+            let mut meta = base.clone();
+            if let (Some(meta), Some(extra)) = (meta.as_object_mut(), extra.as_object()) {
+                meta.extend(extra.clone());
+            }
+            from_gallery_metadata(&meta, vec![], "twitter", None)
+                .unwrap()
+                .rating
+        };
+        assert_eq!(
+            rating(json!({"sensitive_flags": ["Nudity"]})),
+            Rating::Explicit
+        );
+        assert_eq!(
+            rating(json!({"possibly_sensitive": false})),
+            Rating::Questionable,
+            "an explicit false on the wrapper says nothing about the original"
+        );
+        assert_eq!(
+            rating(json!({"possibly_sensitive": true})),
+            Rating::Explicit
+        );
+        assert_eq!(rating(json!({"sensitive_flags": []})), Rating::Questionable);
+    }
+
+    #[test]
+    fn twitter_repost_id_requires_a_distinct_original() {
+        assert_eq!(
+            twitter_repost_id(&json!({"tweet_id": 2, "retweet_id": 1})),
+            Some("1".to_string())
+        );
+        assert_eq!(
+            twitter_repost_id(&json!({"tweet_id": "2", "retweet_id": "1"})),
+            Some("1".to_string())
+        );
+        assert_eq!(
+            twitter_repost_id(&json!({"retweet_id": 5})),
+            Some("5".to_string())
+        );
+        for meta in [
+            json!({"tweet_id": 1, "retweet_id": 1}),
+            json!({"tweet_id": 1, "retweet_id": null}),
+            json!({"tweet_id": 1, "retweet_id": 0}),
+            json!({"tweet_id": 1, "retweet_id": -2}),
+            json!({"tweet_id": 1, "retweet_id": "not-an-id"}),
+        ] {
+            assert_eq!(twitter_repost_id(&meta), None, "{meta}");
+        }
+    }
+
+    #[test]
+    fn a_repost_without_date_original_or_author_stays_canonical() {
+        let original_id = 1_900_000_000_000_000_000i64;
+        let meta = json!({
+            "category": "twitter",
+            "tweet_id": 2_000_000_000_000_000_000i64,
+            "retweet_id": original_id,
+            "date": "2026-12-09T18:00:00+00:00",
+            "user": {"id": 77, "name": "watched_handle", "nick": "Watched Artist"},
+        });
+        let post = from_gallery_metadata(
+            &meta,
+            vec![],
+            "twitter",
+            Some("https://x.com/watched_handle"),
+        )
+        .unwrap();
+        assert_eq!(post.source_id, original_id.to_string());
+        assert_eq!(
+            post.url.as_deref(),
+            Some("https://x.com/i/web/status/1900000000000000000")
+        );
+        assert_eq!(
+            post.posted_at.unwrap().timestamp_millis(),
+            (original_id >> 22) + 1_288_834_974_657,
+            "the original time comes from the snowflake, not the repost date"
+        );
+        assert!(
+            post.author.is_none(),
+            "the watched profile is not the original author"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_twitter_post_keeps_its_mapping() {
+        let meta = json!({
+            "category": "twitter",
+            "tweet_id": 100,
+            "date": "2024-01-01T00:00:00+00:00",
+            "author": {"id": 7, "name": "artist", "nick": "Artist Name"},
+            "user": {"id": 7, "name": "artist", "nick": "Artist Name"},
+            "content": "original post #art",
+            "possibly_sensitive": false,
+        });
+        let post =
+            from_gallery_metadata(&meta, vec![], "twitter", Some("https://x.com/artist")).unwrap();
+        assert_eq!(post.source_id, "100");
+        assert_eq!(post.url.as_deref(), Some("https://x.com/artist"));
+        assert_eq!(
+            post.posted_at.unwrap().to_rfc3339(),
+            "2024-01-01T00:00:00+00:00"
+        );
+        assert_eq!(post.rating, Rating::Sfw);
+        assert_eq!(post.description.as_deref(), Some("original post"));
+        let author = post.author.unwrap();
+        assert_eq!(author.source_id, "7");
+        assert_eq!(author.handle.as_deref(), Some("artist"));
+        assert_eq!(author.name.as_deref(), Some("Artist Name"));
+    }
+
+    #[test]
+    fn equal_retweet_and_tweet_ids_are_not_a_repost_wrapper() {
+        let meta = json!({
+            "category": "twitter",
+            "tweet_id": 100,
+            "retweet_id": 100,
+            "date": "2026-01-02T03:04:05+00:00",
+            "date_original": "2020-01-01T00:00:00+00:00",
+            "author": {"id": 1, "name": "orig", "nick": "Original"},
+            "user": {"id": 2, "name": "watched", "nick": "Watched"},
+            "possibly_sensitive": false,
+        });
+        let post = from_gallery_metadata(&meta, vec![], "twitter", None).unwrap();
+        assert_eq!(post.source_id, "100");
+        assert_eq!(
+            post.posted_at.unwrap().to_rfc3339(),
+            "2026-01-02T03:04:05+00:00"
+        );
+        assert_eq!(post.rating, Rating::Sfw);
+        assert_eq!(
+            post.author.unwrap().handle.as_deref(),
+            Some("watched"),
+            "equal ids are the original post and keep the ordinary mapping"
+        );
     }
 
     /// gallery-dl's twitter user object is `{name: <screen name>, nick: <display

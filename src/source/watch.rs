@@ -1,6 +1,6 @@
 //! Supported watched feeds and their stable post identities.
 
-use std::collections::HashSet;
+use std::{cmp::Reverse, collections::HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 use nujijushi_sources::patreon as patreon_api;
@@ -280,7 +280,7 @@ impl Feed {
             ),
             (
                 Some("x.com" | "www.x.com" | "twitter.com" | "www.twitter.com"),
-                [name] | [name, "media"],
+                [name] | [name, "media" | "reposts"],
             ) if token(name)
                 && ![
                     "i",
@@ -340,7 +340,13 @@ impl Feed {
         self.site.source()
     }
 
-    fn args(&self, cfg: &Config, initial: usize, since: Option<DateTime<Utc>>) -> Vec<String> {
+    fn args(
+        &self,
+        cfg: &Config,
+        initial: usize,
+        since: Option<DateTime<Utc>>,
+        reposts: bool,
+    ) -> Vec<String> {
         let mut args = vec![
             "--dump-json".into(),
             "--no-input".into(),
@@ -350,6 +356,11 @@ impl Feed {
         ];
         let site_options: &[&str] = match self.site {
             Site::Fanbox(_) => &[fanbox::DISABLE_EMBEDS],
+            Site::Twitter if reposts => &[
+                "extractor.twitter.pinned=false",
+                "extractor.twitter.retweets=true",
+                "extractor.twitter.quoted=false",
+            ],
             Site::Twitter => &[
                 "extractor.twitter.pinned=false",
                 "extractor.twitter.retweets=false",
@@ -384,6 +395,12 @@ impl Feed {
         }
         args.push(match &self.site {
             Site::Patreon(creator) => creator.gallery_dl_url(),
+            Site::Twitter if reposts => {
+                format!(
+                    "{}/reposts",
+                    self.url.strip_suffix("/media").unwrap_or(&self.url)
+                )
+            }
             _ => self.url.clone(),
         });
         args
@@ -407,13 +424,14 @@ impl Feed {
         }
     }
 
-    pub(crate) async fn discover_gallery_dl(
+    async fn scan_gallery_dl(
         &self,
         cfg: &Config,
         initial: usize,
         since: Option<DateTime<Utc>>,
+        reposts: bool,
     ) -> Result<Vec<Candidate>> {
-        let args = self.args(cfg, initial, since);
+        let args = self.args(cfg, initial, since, reposts);
         let output =
             gallerydl::run_with_timeout(&cfg.gallery_dl, &args, cfg.import_timeout_secs).await?;
         if !output.status.success() {
@@ -422,11 +440,7 @@ impl Feed {
                 output.status
             )));
         }
-        let mut items = self.parse_listing(&output.stdout)?;
-        if since.is_none() {
-            items.truncate(initial);
-        }
-        Ok(items)
+        self.parse_listing(&output.stdout)
     }
 
     /// Preferred discovery for a feed. Patreon answers natively when the client
@@ -443,7 +457,25 @@ impl Feed {
         {
             return Ok(candidates);
         }
-        self.discover_gallery_dl(cfg, initial, since).await
+        let mut items = self.scan_gallery_dl(cfg, initial, since, false).await?;
+        if matches!(self.site, Site::Twitter) {
+            // X's Media timeline does not enumerate native reposts. Scan the
+            // separate timeline before advancing the shared checkpoint, so a
+            // failed repost scan cannot silently lose activity on the next run.
+            let reposts = self
+                .scan_gallery_dl(cfg, initial, since, true)
+                .await
+                .map_err(|error| Error::other(format!("X repost scan: {error}")))?;
+            items.extend(reposts);
+            items.retain(|item| since.is_none_or(|since| item.published_at >= since));
+            items.sort_by_key(|item| Reverse(item.published_at));
+            let mut seen = HashSet::new();
+            items.retain(|item| seen.insert(item.source_id.clone()));
+        }
+        if since.is_none() {
+            items.truncate(initial);
+        }
+        Ok(items)
     }
 
     fn parse_listing(&self, bytes: &[u8]) -> Result<Vec<Candidate>> {
@@ -485,8 +517,17 @@ impl Feed {
                     let url = self.site.permalink(&post.source_id, meta).ok_or_else(|| {
                         Error::other("gallery-dl feed item has no valid post link")
                     })?;
-                    let published_at = post
-                        .posted_at
+                    // Reposting an old artwork is new activity. The archive
+                    // stores the original post and author, but the checkpoint
+                    // tracks when the watched account reposted it.
+                    let activity_at = if matches!(self.site, Site::Twitter)
+                        && normalize::twitter_repost_id(meta).is_some()
+                    {
+                        normalize::first_timestamp(meta, &["date", "created_at"])
+                    } else {
+                        post.posted_at
+                    };
+                    let published_at = activity_at
                         .filter(|date| *date <= Utc::now() + Duration::minutes(10))
                         .ok_or_else(|| {
                             Error::other("gallery-dl feed item has no valid publication time")
@@ -577,6 +618,58 @@ mod tests {
                     "2025-09-02T05:11:03+00:00"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn x_repost_listing_uses_original_identity_and_repost_activity_time() {
+        let feed = Feed::parse("https://x.com/artist/media").unwrap();
+        let records = serde_json::json!([[3, "https://example.com/image.jpg", {
+            "category": "twitter", "subcategory": "reposts", "tweet_id": 101, "retweet_id": 42,
+            "date": "2025-11-18 17:00:00", "date_original": "2022-01-02 03:00:00",
+            "author": {"id": 71, "name": "original_artist", "nick": "Original Artist"},
+            "user": {"id": 72, "name": "reposting_artist", "nick": "Reposting Artist"},
+            "extension": "jpg"
+        }]]);
+        let items = feed
+            .parse_listing(&serde_json::to_vec(&records).unwrap())
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source_id, "42");
+        assert_eq!(items[0].url, "https://x.com/i/web/status/42");
+        assert_eq!(
+            items[0].published_at.to_rfc3339(),
+            "2025-11-18T17:00:00+00:00"
+        );
+    }
+
+    #[test]
+    fn x_repost_listing_has_its_own_url_but_uses_the_same_checkpoint_and_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        cfg.ensure_layout().unwrap();
+        let cookie = cfg.cookies_dir().join("twitter.txt");
+        std::fs::write(&cookie, "").unwrap();
+        let feed = Feed::parse("https://twitter.com/Artist").unwrap();
+        assert_eq!(feed.url, "https://x.com/artist/media");
+        assert_eq!(
+            Feed::parse("https://x.com/artist/reposts").unwrap().url,
+            feed.url
+        );
+        for (reposts, path, retweets) in [(false, "media", "false"), (true, "reposts", "true")] {
+            let since = DateTime::from_timestamp(1001, 0).unwrap();
+            let args = feed.args(&cfg, 10, Some(since), reposts);
+            assert_eq!(
+                args.last().unwrap(),
+                &format!("https://x.com/artist/{path}")
+            );
+            assert!(args.contains(&format!("extractor.twitter.retweets={retweets}")));
+            assert!(args.contains(&"extractor.twitter.quoted=false".to_owned()));
+            assert!(args.windows(2).any(|args| args == ["--date-after", "1000"]));
+            assert!(
+                args.windows(2)
+                    .any(|args| args == ["--cookies", cookie.to_str().unwrap()])
+            );
         }
     }
 
@@ -784,7 +877,7 @@ mod tests {
         let cookie = config.cookies_dir().join("patreon.txt");
         std::fs::write(&cookie, "").unwrap();
         let feed = Feed::parse("https://www.patreon.com/c/someartist/posts").unwrap();
-        let args = feed.args(&config, 10, None);
+        let args = feed.args(&config, 10, None, false);
         assert!(args.windows(2).any(|args| args == ["--post-range", "1-10"]));
         assert!(
             args.windows(2)
@@ -844,7 +937,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
         let feed = Feed::parse("https://pawchive.pw/patreon/user/1").unwrap();
-        let args = feed.args(&cfg, 10, None);
+        let args = feed.args(&cfg, 10, None, false);
         let user_agent = nujijushi_sources::pawchive::DOWNLOAD_USER_AGENT;
         assert!(
             args.windows(2)
@@ -858,7 +951,7 @@ mod tests {
         );
 
         let feed = Feed::parse("https://pixiv.net/users/1").unwrap();
-        let args = feed.args(&cfg, 10, None);
+        let args = feed.args(&cfg, 10, None, false);
         assert!(
             !args
                 .iter()
@@ -875,7 +968,7 @@ mod tests {
         let cookie = config.cookies_dir().join("pixiv.txt");
         std::fs::write(&cookie, "").unwrap();
         let feed = Feed::parse("https://pixiv.net/users/8").unwrap();
-        let args = feed.args(&config, 10, None);
+        let args = feed.args(&config, 10, None, false);
         assert!(args.windows(2).any(|args| args == ["--post-range", "1-10"]));
         assert!(
             args.windows(2)
@@ -886,7 +979,7 @@ mod tests {
                 .any(|args| args == ["--cookies", cookie.to_str().unwrap()])
         );
         let since = DateTime::from_timestamp(1001, 0).unwrap();
-        let args = feed.args(&config, 10, Some(since));
+        let args = feed.args(&config, 10, Some(since), false);
         assert!(args.windows(2).any(|args| args == ["--date-after", "1000"]));
         assert!(!args.iter().any(|arg| arg == "--post-range"));
     }

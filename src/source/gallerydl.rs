@@ -1,5 +1,6 @@
 //! Import via the external `gallery-dl` helper (Pixiv, Twitter/X, Danbooru, ...).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -112,6 +113,13 @@ pub fn download_args(
     if is_pixiv_target(target) {
         args.extend(pixiv_animation_args(ffmpeg));
     }
+    if is_twitter_profile_target(target) {
+        // gallery-dl skips reposts by default. Enabling them on a bare profile
+        // makes it dispatch both the posts and reposts timelines; `/reposts`
+        // forces the same value internally, and setting it explicitly keeps
+        // the import independent of a user gallery-dl config.
+        args.extend(["-o".into(), "extractor.twitter.retweets=true".into()]);
+    }
     args.push(target.to_string());
     args
 }
@@ -123,6 +131,32 @@ fn is_pixiv_target(target: &str) -> bool {
         .ok()
         .and_then(|url| url.host_str().and_then(cookie_site))
         == Some("pixiv")
+}
+
+/// Does the target name an X/Twitter artist profile rather than one status?
+///
+/// A bare `/handle` and the explicit `/reposts` tab both download reposts; an
+/// individual status, `/media` (the watch target) and the other tabs keep their
+/// own behavior.
+fn is_twitter_profile_target(target: &str) -> bool {
+    let Ok(url) = url::Url::parse(target) else {
+        return false;
+    };
+    if !matches!(
+        url.host_str().map(str::to_ascii_lowercase).as_deref(),
+        Some("x.com" | "www.x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com")
+    ) {
+        return false;
+    }
+    let segments: Vec<&str> = url
+        .path()
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let profile = matches!(segments.as_slice(), [_] | [_, "reposts"]);
+    // `handle_from_url` applies the shared handle rules (reserved pages,
+    // `[A-Za-z0-9_]`, optional `@`), so this cannot drift from normalization.
+    profile && normalize::handle_from_url(target).is_some()
 }
 
 /// gallery-dl options that turn a Pixiv Ugoira archive into an MP4.
@@ -403,7 +437,8 @@ fn groups_to_posts(groups: Vec<Group>, url: &str) -> Vec<NormalizedPost> {
         .map(|h| normalize::normalize_source_name(&h))
         .unwrap_or_else(|| "unknown".to_string());
 
-    let mut posts = Vec::new();
+    let mut posts: Vec<NormalizedPost> = Vec::new();
+    let mut twitter_posts: HashMap<String, (usize, bool)> = HashMap::new();
     for group in groups {
         let files: Vec<PostFile> = group.files.clone();
         match group.meta.as_ref() {
@@ -411,6 +446,25 @@ fn groups_to_posts(groups: Vec<Group>, url: &str) -> Vec<NormalizedPost> {
                 if let Some(post) =
                     normalize::from_gallery_metadata(meta, files, &fallback_source, Some(url))
                 {
+                    // Normalize each download before deduplicating. Merging at
+                    // file-pairing time would append the same artwork twice and
+                    // could leave a repost wrapper's less complete metadata.
+                    if post.source == "twitter" {
+                        let wrapper = normalize::twitter_repost_id(meta).is_some();
+                        if let Some((index, previous_wrapper)) =
+                            twitter_posts.get_mut(&post.source_id)
+                        {
+                            if (*previous_wrapper && !wrapper)
+                                || (*previous_wrapper == wrapper
+                                    && post.files.len() > posts[*index].files.len())
+                            {
+                                posts[*index] = post;
+                                *previous_wrapper = wrapper;
+                            }
+                            continue;
+                        }
+                        twitter_posts.insert(post.source_id.clone(), (posts.len(), wrapper));
+                    }
                     posts.push(post);
                 }
             }
@@ -703,6 +757,44 @@ mod tests {
         assert!(!plain.iter().any(|a| a == "--cookies"));
         assert!(!plain.iter().any(|a| a == "--proxy"));
         assert!(!plain.iter().any(|a| a.starts_with("postprocessor.")));
+    }
+
+    #[test]
+    fn twitter_profile_imports_include_reposts_but_watch_and_status_targets_do_not() {
+        let staging = Path::new("/tmp/stage");
+        for target in [
+            "https://x.com/artist",
+            "https://x.com/artist/",
+            "https://twitter.com/Artist?ref=1",
+            "https://x.com/artist/reposts",
+            "https://mobile.twitter.com/artist/reposts/",
+        ] {
+            let args = download_args(staging, target, None, None, "ffmpeg");
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-o", "extractor.twitter.retweets=true"]),
+                "{target}: {args:?}"
+            );
+            assert_eq!(args.last().unwrap(), target);
+        }
+        for target in [
+            // a watch scans `/media` and controls retweets in its own args
+            "https://x.com/artist/media",
+            "https://x.com/artist/status/1",
+            "https://x.com/i/status/1",
+            "https://x.com/home",
+            "https://x.com/artist/likes",
+            "https://x.com/artist/reposts/extra",
+            "https://www.pixiv.net/users/1",
+        ] {
+            let args = download_args(staging, target, None, None, "ffmpeg");
+            assert!(
+                !args
+                    .windows(2)
+                    .any(|pair| pair == ["-o", "extractor.twitter.retweets=true"]),
+                "{target}: {args:?}"
+            );
+        }
     }
 
     #[test]
@@ -1202,5 +1294,130 @@ esac
                 "{mode}/{complete}: staged leftovers are removed"
             );
         }
+    }
+}
+
+/// A manual bare-profile import must ask gallery-dl for the reposts timeline
+/// and archive each downloaded wrapper as its original tweet.
+#[cfg(all(test, unix))]
+mod twitter_repost_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        home: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            std::fs::create_dir(&home).unwrap();
+            let script = dir.path().join("fake-gallery-dl");
+            std::fs::write(
+                &script,
+                r#"#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+printf '%s\n' "$@" >> "$dir/args.log"
+found=
+out=
+target=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -d) out=$2; shift 2 ;;
+    -o)
+      if [ "$2" = "extractor.twitter.retweets=true" ]; then found=1; fi
+      shift 2 ;;
+    --cookies|--proxy|--retries) shift 2 ;;
+    --no-input|--write-metadata|--no-mtime|--no-colors) shift ;;
+    -*) shift ;;
+    *) target=$1; shift ;;
+  esac
+done
+if [ -z "$found" ]; then
+  printf 'reposts were not enabled\n' >&2
+  exit 5
+fi
+if [ "$target" != "https://x.com/artist" ]; then
+  printf 'unexpected target %s\n' "$target" >&2
+  exit 3
+fi
+printf 'original' > "$out/101_1.png"
+printf '%s' '{"category":"twitter","tweet_id":101,"date":"2024-01-01T00:00:00+00:00","author":{"id":7,"name":"artist","nick":"Artist"},"user":{"id":7,"name":"artist","nick":"Artist"},"content":"original post"}' > "$out/101_1.png.json"
+printf 'repost' > "$out/202_1.png"
+printf '%s' '{"category":"twitter","tweet_id":202,"retweet_id":1900000000000000000,"date":"2026-12-09T18:00:00+00:00","date_original":"2024-05-01T12:00:00+00:00","author":{"id":42,"name":"original","nick":"Original Artist"},"user":{"id":7,"name":"artist","nick":"Artist"},"content":"RT @original: a warm evening"}' > "$out/202_1.png.json"
+printf 'original' > "$out/1000_1.png"
+printf '%s' '{"category":"twitter","tweet_id":1000,"retweet_id":101,"author":{"id":7,"name":"artist"},"content":"RT @artist: a copy of the ordinary tweet"}' > "$out/1000_1.png.json"
+printf 'repost' > "$out/203_1.png"
+printf '%s' '{"category":"twitter","tweet_id":203,"retweet_id":1900000000000000000,"author":{"id":42,"name":"original"},"content":"RT @original: another repost"}' > "$out/203_1.png.json"
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            Self { dir, home }
+        }
+
+        fn cfg(&self) -> Config {
+            let mut cfg = Config::load_from_home(self.home.clone()).unwrap();
+            cfg.gallery_dl = self
+                .dir
+                .path()
+                .join("fake-gallery-dl")
+                .display()
+                .to_string();
+            cfg
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.dir.path().join("args.log")).unwrap_or_default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bare_profile_import_downloads_and_canonicalizes_reposts() {
+        let fixture = Fixture::new();
+        let posts = GalleryDlSource::new(fixture.cfg())
+            .fetch("https://x.com/artist")
+            .await
+            .unwrap();
+        assert_eq!(posts.len(), 2, "{posts:?}");
+
+        let original = posts
+            .iter()
+            .find(|post| post.source_id == "101")
+            .expect("ordinary tweet");
+        assert_eq!(original.url.as_deref(), Some("https://x.com/artist"));
+        assert_eq!(
+            original.author.as_ref().unwrap().handle.as_deref(),
+            Some("artist")
+        );
+        assert_eq!(original.rating, crate::model::Rating::Sfw);
+        assert_eq!(original.files.len(), 1);
+        assert_eq!(original.description.as_deref(), Some("original post"));
+
+        let repost = posts
+            .iter()
+            .find(|post| post.source_id == "1900000000000000000")
+            .expect("wrapper normalized to the original id");
+        assert_eq!(
+            repost.url.as_deref(),
+            Some("https://x.com/i/web/status/1900000000000000000")
+        );
+        assert_eq!(
+            repost.posted_at.unwrap().to_rfc3339(),
+            "2024-05-01T12:00:00+00:00"
+        );
+        assert_eq!(repost.description.as_deref(), Some("a warm evening"));
+        let author = repost.author.as_ref().unwrap();
+        assert_eq!(author.handle.as_deref(), Some("original"));
+        assert_eq!(author.display(), "Original Artist");
+        assert_eq!(repost.rating, crate::model::Rating::Questionable);
+        assert_eq!(repost.files.len(), 1);
+
+        let log = fixture.log();
+        assert!(log.contains("extractor.twitter.retweets=true"), "{log}");
     }
 }

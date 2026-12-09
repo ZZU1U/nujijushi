@@ -106,9 +106,9 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
    ZIP, stages only the ordered frames from Pixiv's animation metadata, and encodes
    one MP4 with FFmpeg. The gallery-dl backend uses its Ugoira MP4 postprocessor.
    With `[import] twitter_backend = "native"` and an X session file, individual
-   X status URLs use the same crate's signed-in post client. X profile watches
-   use gallery-dl. With `[import] fanbox_backend = "native"`, individual FANBOX
-   post URLs are parsed in the crate and fetched through the system `curl`:
+    X status URLs use the same crate's signed-in post client. Manual X profile
+    imports include reposts through gallery-dl. With `[import] fanbox_backend = "native"`,
+    individual FANBOX post URLs are parsed in the crate and fetched through the system `curl`:
    FANBOX's Cloudflare edge rejects the rustls and gallery-dl fingerprints once
    a `FANBOXSESSID` cookie is attached, and its API pins the session to the IP
    that minted it, so the backend honours `[proxy]`. FANBOX watch scans stay on
@@ -337,6 +337,9 @@ ID cursor. The card badge identifies Telegram submissions from guests.
   A Patreon watch discovers through the native client first and lets the same
   `Feed` run the gallery-dl scan when the client returns `None`; the fallback
   keeps only image/video items and skips a post the session explicitly cannot view.
+  X watches scan `/media` and `/reposts` separately with gallery-dl and combine
+  both before advancing their checkpoint. Reposts use the repost activity time
+  for discovery but the original post ID and URL for downloads and deduplication.
   `duplicates.rs` indexes still images in batches for the duplicate inbox.
 * `jobs/tag_suggestions/` sends still images to FoidFinder on loopback. The optional
   Danbooru fallback resolves character names and franchise metadata. Reviews,

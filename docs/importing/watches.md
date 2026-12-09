@@ -10,4 +10,6 @@ Use `https://www.patreon.com/c/{creator}` for a Patreon watch; `/user?u={user_id
 
 Use `https://pawchive.pw/{service}/user/{creator}` for a Pawchive watch; a post link also watches its creator. Native is the default, so no cookie is needed. The watch uses the public API and keeps a publication-time checkpoint. Set `pawchive_backend = "gallery-dl"` to use the gallery-dl extractor for imports and watches instead; see [Pawchive](pawchive.md).
 
+Use `https://x.com/{artist}` for an X watch; the `/media` and `/reposts` tabs resolve to the same watch. The check scans both timelines with gallery-dl. The **First check limit** is shared across both timelines. Later checks compare when each work was posted or reposted against the saved checkpoint, so a new repost of old artwork can still be found. The original post is downloaded and credited once, even if several watched artists repost it. Existing watches keep their checkpoint; to bring in reposts from before that point, manually import `https://x.com/{artist}/reposts`. See [X](x.md) for session setup.
+
 Pixiv watches have extra checkpoint behavior for works that become visible later; see [Pixiv](pixiv.md).
