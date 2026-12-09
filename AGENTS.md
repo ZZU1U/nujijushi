@@ -28,6 +28,18 @@ on Ubuntu and macOS, and Playwright on Ubuntu. Build the frontend before Clippy
 and the Rust tests to match CI. A change is done when all three Rust checks pass
 locally. For admin UI changes, also run the browser suite after building the bundle.
 
+Run those checks in **check-only mode**. `cargo clippy --fix`, `cargo fix`, and
+formatters that rewrite the tree (`cargo fmt --all` while the tree carries
+someone else's uncommitted work, `prettier --write .`, `npm audit fix`) do not
+belong in the loop: they edit files you did not touch, bury your real diff in
+reformatting, and can sweep another agent's in-progress work into your change.
+Clippy never formats on its own — it only rewrites source when you pass `--fix`.
+
+When the tree is not clean, format just the files you changed
+(`rustfmt --edition 2024 src/path.rs`); leave `cargo fmt --all` for a clean tree.
+Either way, `git diff --stat` must list only files your change owns before you
+commit.
+
 ```bash
 NUJIJUSHI_REQUIRE_WEBUI=1 cargo build --locked
 npx --prefix webui playwright install chromium
@@ -59,13 +71,24 @@ tree. A missed `edit` echoes the full `old_string` back, so quoting a
 100-line block from memory doubles the cost of the attempt — and retrying
 with the same mental model just pays it again.
 
+Edit with the file tools: `read` the region, then `edit` it, and use
+`apply_patch` for one logical change across several files or separated regions
+(it fails atomically and leaves one reviewable diff). Scripted edits
+(`python`, `sed`, `perl`, `awk`) are the exception, not a shortcut: use them only
+for a purely mechanical transform — import rewrites, a rename, a uniform
+signature change — whose before and after you can state exactly, and only when
+you will read every changed line in `git diff` afterwards. Never script logic,
+SQL, string literals, or a mix of edits that need context, and never use a script
+to avoid reading the file.
+
 * Read the exact region before every edit of a file you did not change in
   the immediately preceding step, and always after `cargo fmt` or a commit
   touched the file.
 * After **one** failed edit, stop guessing: `grep` for the symbol, `read` the
-  region, then retry with a small unique anchor. Escalating to scripted
-  surgery (`python`/`sed` patching) on an unverified anchor is the same guess
-  with a bigger blast radius.
+  region, then retry with a small unique anchor. A script is not a recovery
+  strategy — if an edit is failing, the anchor is wrong, not the tool, and
+  scripted surgery on an unverified anchor is the same guess with a bigger
+  blast radius.
 * Keep anchors small: a five-line fragment that can appear only once beats a
   100-line block that must match byte-for-byte.
 * Write new modules in increments — one function, `cargo check`, then the
@@ -229,4 +252,11 @@ bot as a channel admin — that is the one part tests cannot cover; use `--dry-r
   deliberate: rustls instead of openssl, `rusqlite` bundled, no async DB layer);
 * leave `unwrap()`/`expect()` in request paths — only in tests and on checked invariants;
 * commit `target/`, `.pi/`, a real `config.toml`, tokens, cookies, or a data directory;
+* run auto-fixers that rewrite source (`cargo clippy --fix`, `cargo fix`, a
+  formatter over the whole tree, `npm audit fix`): they reformat unrelated code,
+  hide the real diff, and can commit another agent's work. Run the check-only
+  commands and fix findings by hand;
+* edit code with ad-hoc scripts (`python`/`sed`/`perl`/`awk`) instead of
+  `read`/`edit`/`apply_patch`, except for a mechanical transform whose diff you
+  review line by line;
 * leave the user guides describing a label, screen, or default that no longer exists.
