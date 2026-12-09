@@ -9,8 +9,8 @@ nujijushi's `/import` box. One URL per line, no duplicates, no typing.
 The default setup works as a standalone clipboard tool:
 
 * clipping and copying links need no server or token;
-* page buttons are injected on X, Pixiv, FANBOX, RedNote, and Xiaohongshu. The
-  keyboard shortcut uses `activeTab`;
+* page buttons are injected on X, Pixiv, FANBOX, Patreon, RedNote, and
+  Xiaohongshu. The keyboard shortcut uses `activeTab`;
 * paste the copied URLs into the admin **Import** page, which accepts one target
   per line and ignores blank lines and `#` comments. For the CLI, pass each URL
   as a separate argument.
@@ -42,8 +42,16 @@ It appears on the server’s **Import** page with the other import jobs.
 
 In **Watch artist**, choose **Use current tab** from an artist page or an open
 post. Check or edit the proposed profile URL and name, then select **Add watch**.
-You can also paste a supported profile URL. If the extension cannot read the tab,
+You can also paste a supported profile URL. **Initial posts** is the first-check
+limit; it defaults to 10 and accepts 1–3000. If the extension cannot read the tab,
 open the panel from the toolbar button on that tab and try again.
+
+Patreon creator feeds work the same way: **Use current tab** on `/c/<creator>/posts`,
+`/cw/<creator>/posts`, a legacy `/<creator>` page, or `/user?u=<id>` proposes the
+creator watch. From a post opened under `/<creator>/posts/<slug>-<id>` it uses that
+creator; for the standard `/posts/<slug>-<id>` permalink it reads the page's
+canonical link. A post with no creator in its URL and no readable canonical link
+asks you to paste the profile URL instead.
 
 ## Workflow
 
@@ -89,6 +97,7 @@ of these are one entry:
 |---|---|---|
 | X / Twitter | `x.com`, `twitter.com`, `mobile.`, `fxtwitter`, `vxtwitter`, `nitter`, `/i/web/status/<id>`, `/photo/1`, `?s=20&t=…` | `x:<status id>` |
 | pixiv | `/artworks/<id>`, `/en/artworks/<id>`, `/i/<id>`, `member_illust.php?illust_id=`, `?p=3` (page kept as a hint only) | `pixiv:<id>` |
+| Patreon | `/posts/<slug>-<id>`, `/posts/<id>`, `/<creator>/posts/<slug>-<id>`, `/c/<creator>/posts/<slug>-<id>`, `/cw/<creator>/posts/<slug>-<id>` (all copied as `/posts/<id>`) | `patreon:<id>` |
 | FANBOX | `<creator>.fanbox.cc/posts/<id>` and `www.fanbox.cc/@<creator>/posts/<id>` | `fanbox:<creator>:<id>` |
 | RedNote / Xiaohongshu | `/explore/<id>`, `/discovery/item/<id>`, `/user/profile/<author>/<id>`, and their `/en/` variants | `rednote:<id>` |
 | RedNote app share links | `xhslink.com` and `xhslink.cn` | short link until the importer resolves it |
@@ -106,6 +115,13 @@ URLs are also normalised before copying. An X post is written as
 
 RedNote links keep `xsec_token` and `xsec_source` in the copied URL. Paste a fresh
 share URL for an already clipped note to refresh its link.
+
+Patreon post links are rewritten to `https://www.patreon.com/posts/<id>`, the form
+the native importer and gallery-dl both accept, so the slug and the creator prefix
+never affect dedupe. Creator pages are not post clips; use the panel's watch form.
+Public posts import without cookies; export a signed-in session to
+`cookies/patreon.txt` for supporter-only posts (see
+[the Patreon guide](../docs/importing/patreon.md)).
 
 ## Adding a site
 
@@ -190,12 +206,15 @@ no harness — use `TESTING.md`.
   `data-app-version` on `<html>`) has no post test ids: rows are
   `div[role="link"][data-href="/<handle>/status/<id>"]`, quotes are nested
   `<article>`s, and the action bar exposes `[data-engagement-action]`. The `x`
-  adapter handles both. If those hooks change, only `content/sites/x.js` needs a
-  fix; everything else (canonicalizing, clipboard, panel) keeps working.
+  adapter handles both, including compact rows without `[role="group"]`. If those
+  hooks change, only `content/sites/x.js` needs a fix; everything else
+  (canonicalizing, clipboard, panel) keeps working.
 * Only top-level posts get a button. A quoted post is part of the outer post, so
   clipping the outer link is the one action.
-* Only the URLs matter, so a post whose link you clipped but which gallery-dl cannot
-  fetch will fail at import time in nujijushi, not here.
+* Patreon posts are clipped from the post page (pill, shortcut, context menu or
+  paste), not from cards in a creator feed. The feed itself is for **Watch artist**.
+* Only the URLs matter, so a post whose link you clipped but which nujijushi cannot
+  fetch will fail at import time, not here.
 * No icons shipped (Chrome shows the default puzzle piece). Add `icons/` and an
   `icons` block in the manifest if you want to publish it.
 * No "select all"/"harvest page" on purpose: a bookmarks feed contains mostly noise,

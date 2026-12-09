@@ -157,9 +157,12 @@
     const link = item.key ? item : root.canonical && root.canonical.canonicalize(item.url);
     if (!link) return;
 
+    const slot = item.slot || item.el;
+    if (item.actionRow && slot) slot.dataset.njsXRow = "1";
+    else if (slot) delete slot.dataset.njsXRow;
+
     let button = item.button || null;
     if (!button) {
-      const slot = item.slot || item.el;
       if (!slot) return;
       button = slot.querySelector(":scope > .njs-btn");
       if (!button) {
@@ -287,6 +290,17 @@
 
   // ---------------------------------------------------------------------- boot
 
+  /**
+   * Some sites serve a post at /posts/<slug>-<id> but name its creator only in
+   * the canonical link (Patreon). Hand that URL to the watch resolver.
+   */
+  function displayedPostUrl() {
+    const canonical = document.querySelector('link[rel="canonical"]');
+    if (!canonical?.href) return null;
+    const link = root.canonical?.canonicalize(canonical.href);
+    return link?.source === "patreon" ? canonical.href : null;
+  }
+
   async function boot() {
     if (started) return;
     started = true;
@@ -303,7 +317,10 @@
     if (sender.id !== chrome.runtime.id) return;
     if (message?.type === "refresh-bin") loadState().then(paint, () => {});
     if (message?.type === "watch-page") {
-      sendResponse({ url: location.href, permalink: root.displayedXStatus?.() });
+      sendResponse({
+        url: location.href,
+        permalink: root.displayedXStatus?.() || displayedPostUrl(),
+      });
     }
   });
 

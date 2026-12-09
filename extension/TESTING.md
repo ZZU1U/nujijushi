@@ -48,6 +48,11 @@ document.querySelectorAll('[data-testid="tweet"]').length // 0 on the rebuilt ap
    gets a button.
 6. Open `/i/web/status/<id>`, then use **Watch artist**: the proposed profile is
    the post author's `/<handle>/media`, not `@i`.
+7. Switch to X's compact layout (or narrow the window until the post column is
+   compact). The `+` must stay at the end of the like/repost/bookmark row; it must
+   not wrap onto a line of its own. Do this on both the timeline and a status page.
+   Also remove `role="group"` from that row in DevTools and scroll the post out and
+   back: the `+` must still land in the engagement row, not below the post.
 
 ## 3. virtualization (the risky one)
 
@@ -130,6 +135,27 @@ https://x.com/Artist/status/777%0Ahttps://x.com/Artist/status/888%0A
    single entry and the copied link includes `xsec_token` and `xsec_source` when present.
 3. Add an `xhslink.com` or `xhslink.cn` app share URL through the panel and verify
    that the copied URL opens the note.
+
+## Patreon
+
+1. Open a public post under `https://www.patreon.com/posts/<slug>-<id>`. The floating
+   pill appears bottom right; click it once. The row is stored as
+   `https://www.patreon.com/posts/<id>` (no slug).
+2. Open the same post as `https://www.patreon.com/<creator>/posts/<slug>-<id>` and
+   clip it: it is the same row, not a duplicate. A `/c/<creator>/posts/<slug>-<id>`
+   or `/cw/...` URL also lands on the same row.
+3. Open a creator feed (`/c/<creator>/posts`, `/cw/<creator>/posts`, legacy
+   `/<creator>`, or `/user?u=<id>`). No post pill should appear; the page is a feed.
+4. From the creator feed, **Watch artist → Use current tab** proposes
+   `https://www.patreon.com/c/<creator>/posts` and the creator name. Add it, then
+   repeat from a post under `/<creator>/posts/<id>`: the proposed watch is the same.
+5. From a standard `/posts/<slug>-<id>` post page, **Use current tab** should still
+   find the creator through the page's canonical link. If the page exposes no
+   creator, the panel asks for the profile URL instead of guessing.
+6. Enable direct import, click the pill on a Patreon post: one import job is queued
+   and the row is marked copied. A supporter-only post without
+   `cookies/patreon.txt` fails at import time with the server's cookie message; the
+   clip itself is kept.
 
 ## Direct import and watches
 

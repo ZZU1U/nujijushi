@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "nujijushi clip",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Clip artwork URLs or send posts directly to your nujijushi server.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -53,6 +53,8 @@
         "https://www.rednote.com/*",
         "https://xiaohongshu.com/*",
         "https://www.xiaohongshu.com/*",
+        "https://patreon.com/*",
+        "https://www.patreon.com/*",
         "https://*.fanbox.cc/*"
       ],
       "js": [

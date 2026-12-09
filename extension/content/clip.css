@@ -68,6 +68,17 @@
   opacity: 0.65 !important;
 }
 
+/* X's compact/rebuilt action rows can wrap their items, and the group-less
+   compact row has no [role="group"] to match. The X adapter marks the exact
+   engagement row it chose; only that row is kept on one line. Never apply this
+   to the article fallback or another provider's slot. */
+[data-njs-x-row]:has(> .njs-btn) {
+  flex-wrap: nowrap !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  grid-auto-flow: column;
+}
+
 .njs-status {
   position: fixed;
   bottom: 18px;

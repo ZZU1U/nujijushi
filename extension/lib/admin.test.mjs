@@ -45,3 +45,70 @@ test("watch candidates derive the artist and check handle-less X posts by status
   assert.equal(watchCandidate("https://bsky.app/profile/artist.example/post/abc").url, "https://bsky.app/profile/artist.example/media");
   assert.equal(watchCandidate("https://www.rednote.com/user/profile/5c31698d0000000007018a31"), null);
 });
+
+test("Patreon posts import directly and creator pages resolve to canonical watches", () => {
+  const creator = "https://www.patreon.com/c/SomeArtist/posts";
+  assert.equal(
+    pagePost("https://www.patreon.com/posts/one-roll-123456", creator).url,
+    "https://www.patreon.com/posts/123456",
+  );
+  assert.equal(pagePost("https://www.patreon.com/posts/123456", "https://x.com/home"), null);
+  assert.equal(pagePost("https://www.patreon.com/c/SomeArtist/posts", creator), null);
+
+  assert.deepEqual(watchCandidate(creator), {
+    url: "https://www.patreon.com/c/someartist/posts",
+    name: "SomeArtist",
+  });
+  assert.equal(
+    watchCandidate("https://www.patreon.com/cw/SomeArtist/posts").url,
+    "https://www.patreon.com/c/someartist/posts",
+  );
+  assert.equal(
+    watchCandidate("https://www.patreon.com/SomeArtist").url,
+    "https://www.patreon.com/c/someartist/posts",
+  );
+  assert.equal(
+    watchCandidate("https://www.patreon.com/SomeArtist/posts").url,
+    "https://www.patreon.com/c/someartist/posts",
+  );
+  assert.deepEqual(watchCandidate("https://www.patreon.com/user?u=00123456"), {
+    url: "https://www.patreon.com/user?u=123456",
+    name: "Patreon user 123456",
+  });
+  assert.equal(
+    watchCandidate("https://www.patreon.com/profile/creators?u=123456").url,
+    "https://www.patreon.com/user?u=123456",
+  );
+  assert.equal(watchCandidate("https://www.patreon.com/user?u=1&u=2"), null);
+});
+
+test("Patreon creator watches derive from post pages only when the creator is known", () => {
+  assert.equal(
+    watchCandidate("https://www.patreon.com/SomeArtist/posts/one-roll-123456").url,
+    "https://www.patreon.com/c/someartist/posts",
+  );
+  assert.equal(watchCandidate("https://www.patreon.com/posts/one-roll-123456"), null);
+  assert.equal(
+    watchCandidate(
+      "https://www.patreon.com/posts/one-roll-123456",
+      "https://www.patreon.com/SomeArtist/posts/one-roll-123456",
+    ).url,
+    "https://www.patreon.com/c/someartist/posts",
+  );
+  // The canonical link must name the same post, not a related/recommended one.
+  assert.equal(
+    watchCandidate(
+      "https://www.patreon.com/posts/one-roll-123456",
+      "https://www.patreon.com/SomeArtist/posts/another-post-999999",
+    ),
+    null,
+  );
+  for (const url of [
+    "https://www.patreon.com/home",
+    "https://www.patreon.com/posts",
+    "https://www.patreon.com/c/posts",
+    "https://www.patreon.com/user",
+  ]) {
+    assert.equal(watchCandidate(url), null, `watch for ${url}`);
+  }
+});

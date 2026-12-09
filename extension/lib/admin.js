@@ -9,7 +9,15 @@
     pixiv: /^(?:www\.)?pixiv\.net$/,
     rednote: /^(?:www\.)?(?:rednote|xiaohongshu)\.com$/,
     fanbox: /^(?:[a-z0-9_-]+\.)?fanbox\.cc$/,
+    patreon: /^(?:www\.)?patreon\.com$/,
   };
+
+  // Patreon reserves these path segments for pages that are not creators.
+  const PATREON_RESERVED = new Set([
+    "api", "about", "auth", "c", "cw", "collection", "create", "explore", "home",
+    "join", "login", "logout", "messages", "posts", "privacy", "profile", "search",
+    "settings", "signup", "terms", "user",
+  ]);
 
   function parseUrl(raw) {
     if (typeof raw !== "string" || raw.length > 8192) return null;
@@ -51,14 +59,75 @@
     return link;
   }
 
-  function watchCandidate(raw, displayedStatus) {
+  /** A positive Patreon u64 id, normalised the way the server stores it. */
+  function patreonId(raw) {
+    if (typeof raw !== "string" || !/^\d+$/.test(raw)) return null;
+    const id = raw.replace(/^0+(?=\d)/, "");
+    if (id === "0" || id.length > 20) return null;
+    try {
+      const value = BigInt(id);
+      return value <= 0n || value > 18446744073709551615n ? null : id;
+    } catch {
+      return null;
+    }
+  }
+
+  function patreonCreator(raw) {
+    if (typeof raw !== "string") return null;
+    const slug = raw.toLowerCase();
+    if (!/^[a-z0-9_-]{1,100}$/.test(slug) || PATREON_RESERVED.has(slug)) return null;
+    return { slug, name: raw };
+  }
+
+  /**
+   * A Patreon watch is a creator feed. Creator pages name it directly; a
+   * creator-scoped post URL (`/<creator>/posts/<id>`) still carries it, and the
+   * standard `/posts/<slug>-<id>` permalink borrows the page's canonical link.
+   */
+  function patreonWatch(url, displayedPost) {
+    const path = url.pathname.replace(/\/+$/, "");
+    const candidate = (creator) => creator && {
+      url: `https://www.patreon.com/c/${creator.slug}/posts`,
+      name: creator.name,
+    };
+
+    if (path === "/user" || path === "/user/posts" || path === "/profile/creators") {
+      const ids = url.searchParams.getAll("u");
+      const id = ids.length === 1 ? patreonId(ids[0]) : null;
+      return id ? { url: `https://www.patreon.com/user?u=${id}`, name: `Patreon user ${id}` } : null;
+    }
+
+    let m = path.match(/^\/(?:c|cw)\/([^/]+)(?:\/(?:posts|home))?$/);
+    if (m) return candidate(patreonCreator(m[1]));
+
+    m = path.match(/^\/(?:c|cw)\/([^/]+)\/posts\/[^/]+$/)
+      || path.match(/^\/([^/]+)\/posts\/[^/]+$/);
+    if (m) return candidate(patreonCreator(m[1]));
+
+    if (/^\/posts\/[^/]+$/.test(path)) {
+      const canonical = parseUrl(displayedPost);
+      if (!canonical || !postHosts.patreon.test(canonical.hostname)) return null;
+      const post = canonicalize(url.href);
+      const shown = canonicalize(canonical.href);
+      if (!post || post.source !== "patreon" || !shown || shown.key !== post.key) return null;
+      const scoped = canonical.pathname.replace(/\/+$/, "")
+        .match(/^\/(?:c|cw\/)?([^/]+)\/posts\/[^/]+$/);
+      return candidate(scoped && patreonCreator(scoped[1]));
+    }
+
+    // Legacy creator page: /<creator> or /<creator>/posts|home.
+    m = path.match(/^\/([^/]+)(?:\/(?:posts|home))?$/);
+    return m ? candidate(patreonCreator(m[1])) : null;
+  }
+
+  function watchCandidate(raw, displayedPost) {
     const url = parseUrl(raw);
     if (!url || url.port) return null;
     const host = url.hostname;
     const path = url.pathname.replace(/\/+$/, "");
     if (postHosts.x.test(host)) {
       const page = canonicalize(url.href);
-      const permalink = canonicalize(displayedStatus);
+      const permalink = canonicalize(displayedPost);
       const post = page?.source === "x" ? page : null;
       const named = post?.label === "@i" && permalink?.key === post.key ? permalink : post;
       const handle = post ? named.label.replace(/^@/, "") : path.match(/^\/([\w]+)(?:\/media)?$/)?.[1];
@@ -81,6 +150,7 @@
         return { url: `https://${creator.toLowerCase()}.fanbox.cc/posts`, name: creator };
       }
     }
+    if (postHosts.patreon.test(host)) return patreonWatch(url, displayedPost);
     if (host === "bsky.app") {
       const actor = path.match(/^\/profile\/([\w.:-]+)(?:\/media|\/post\/[A-Za-z0-9]+)?$/)?.[1];
       if (actor && (actor.includes(".") || actor.startsWith("did:"))) {

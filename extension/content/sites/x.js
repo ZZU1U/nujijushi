@@ -41,13 +41,15 @@
       for (const article of topLevelArticles(root)) {
         const located = locate(article, page);
         if (!located) continue;
+        const slot = actionBar(article);
         items.push({
           key: located.link.key,
           url: located.link.url,
           source: "x",
           label: located.link.label,
           el: located.row,
-          slot: actionBar(article),
+          slot: slot || article,
+          actionRow: !!slot,
         });
       }
       return items;
@@ -108,18 +110,31 @@
 
   /**
    * The action bar to append the toggle to. Legacy uses data-testid buttons;
-   * the rebuilt app uses [data-engagement-action]. Never pick a media seek bar
-   * just because it happens to be the first [role="group"].
+   * the rebuilt app uses [data-engagement-action]. Compact layouts can render
+   * the engagement row without a [role="group"], so the actions' closest common
+   * ancestor is the last fallback. Never pick a media seek bar just because it
+   * is a group, and return null when no engagement row was identified.
    */
   function actionBar(article) {
-    let last = null;
     for (const group of article.querySelectorAll('[role="group"]')) {
       if (group.closest("article") !== article) continue;
       if (group.closest(QUOTE)) continue;
-      last = group;
       if (group.querySelector(ENGAGEMENT)) return group;
     }
-    return last || article;
+    const actions = [];
+    for (const action of article.querySelectorAll(ENGAGEMENT)) {
+      if (action.closest("article") !== article) continue;
+      if (action.closest(QUOTE)) continue;
+      actions.push(action);
+    }
+    // Actions can sit at different depths (reply/like in the row, bookmark and
+    // share in a nested group), so the row is their closest common ancestor.
+    let row = actions[0]?.parentElement || null;
+    while (row && row !== article) {
+      if (actions.every((action) => row.contains(action))) return row;
+      row = row.parentElement;
+    }
+    return null;
   }
 
   /**

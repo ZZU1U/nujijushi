@@ -32,6 +32,38 @@ const cases = [
   ["https://www.pixiv.net/member_illust.php?illust_id=456", "pixiv:456", "https://www.pixiv.net/artworks/456", "pixiv", null],
   ["https://www.pixiv.net/i/456", "pixiv:456", "https://www.pixiv.net/artworks/456", "pixiv", null],
 
+  // --- Patreon: every post permalink converts to the canonical /posts/<id> ---
+  ["https://www.patreon.com/posts/123456", "patreon:123456", "https://www.patreon.com/posts/123456", "patreon", null],
+  [
+    "https://www.patreon.com/posts/some-title-123456?utm_medium=clipboard_copy&utm_source=copyLink#here",
+    "patreon:123456",
+    "https://www.patreon.com/posts/123456",
+    "patreon",
+    null,
+  ],
+  ["https://patreon.com/posts/000123456", "patreon:123456", "https://www.patreon.com/posts/123456", "patreon", null],
+  [
+    "https://www.patreon.com/SomeArtist/posts/one-roll-123456",
+    "patreon:123456",
+    "https://www.patreon.com/posts/123456",
+    "patreon",
+    null,
+  ],
+  [
+    "https://www.patreon.com/c/SomeArtist/posts/one-roll-123456",
+    "patreon:123456",
+    "https://www.patreon.com/posts/123456",
+    "patreon",
+    null,
+  ],
+  [
+    "https://www.patreon.com/cw/SomeArtist/posts/one-roll-123456/",
+    "patreon:123456",
+    "https://www.patreon.com/posts/123456",
+    "patreon",
+    null,
+  ],
+
   // --- RedNote: one note identity, with the original route and share values ---
   [
     "https://www.rednote.com/discovery/item/674051740000000007027A15?xsec_token=fixture%2Bvalue=&utm_source=demo&xsec_source=pc_feed#here",
@@ -145,6 +177,32 @@ test("the same post pasted in different shapes has one key", () => {
   ];
   const keys = new Set(shapes.map((shape) => canonicalize(shape).key));
   assert.equal(keys.size, 1, `got ${[...keys].join(", ")}`);
+});
+
+test("Patreon post permalinks collapse to the canonical post id", () => {
+  const shapes = [
+    "https://www.patreon.com/posts/some-title-123456",
+    "https://patreon.com/posts/123456?utm_source=copyLink",
+    "https://www.patreon.com/SomeArtist/posts/one-roll-123456",
+    "https://www.patreon.com/c/SomeArtist/posts/123456",
+    "https://www.patreon.com/cw/SomeArtist/posts/one-roll-123456/",
+  ];
+  const keys = new Set(shapes.map((shape) => canonicalize(shape).key));
+  assert.deepEqual([...keys], ["patreon:123456"]);
+});
+
+test("Patreon creator pages and incomplete post links stay unclipped", () => {
+  for (const url of [
+    "https://www.patreon.com/c/SomeArtist/posts",
+    "https://www.patreon.com/SomeArtist",
+    "https://www.patreon.com/user?u=123456",
+    "https://www.patreon.com/posts/",
+    "https://www.patreon.com/posts/not-a-post",
+    "https://www.patreon.com/user/posts/123456",
+    "https://www.patreon.com/c/posts/123456",
+  ]) {
+    assert.equal(canonicalize(url).source, "web", `source for ${url}`);
+  }
 });
 
 test("non-links are rejected rather than turned into junk identities", () => {

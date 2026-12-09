@@ -49,10 +49,18 @@
   const X_HOSTS =
     /(^|\.)(x|twitter)\.com$|(^|\.)(fxtwitter|vxtwitter|fixupx|fixvx|girlcockx)\.com$|(^|\.)nitter\.[a-z.]+$|(^|\.)xcancel\.com$/;
   const PIXIV_HOSTS = /(^|\.)pixiv\.net$/;
+  const PATREON_HOSTS = /(^|\.)patreon\.com$/;
   const BOORU_HOSTS = /(^|\.)(gelbooru\.com|safebooru\.org|rule34\.xxx)$/;
   const TELEGRAM_HOSTS = /(^|\.)(t\.me|telegram\.me|telegram\.dog)$/;
   const REDNOTE_HOSTS = /^(?:www\.)?(?:rednote|xiaohongshu)\.com$/;
   const REDNOTE_SHARE_HOSTS = /^xhslink\.(?:com|cn)$/;
+
+  // Segments a creator post URL cannot start with (reserved Patreon pages).
+  const PATREON_RESERVED = new Set([
+    "api", "about", "auth", "c", "cw", "collection", "create", "explore", "home",
+    "join", "login", "logout", "messages", "posts", "privacy", "profile", "search",
+    "settings", "signup", "terms", "user",
+  ]);
 
   const RESERVED_X_SEGMENTS = new Set([
     "i",
@@ -94,6 +102,7 @@
     return (
       matchX(host, path) ||
       matchPixiv(host, path, query) ||
+      matchPatreon(host, path) ||
       matchFanbox(host, path) ||
       matchBooru(host, path, query) ||
       matchArt(host, path) ||
@@ -140,6 +149,18 @@
     return { key, url, source, label: label || "", page: page || null };
   }
 
+  /** Patreon ids are positive u64s; normalize away leading zeroes. */
+  function numericId(raw) {
+    if (typeof raw !== "string" || !/^\d+$/.test(raw)) return null;
+    try {
+      const value = BigInt(raw);
+      if (value <= 0n || value > 18446744073709551615n) return null;
+      return value.toString();
+    } catch {
+      return null;
+    }
+  }
+
   // -------------------------------------------------------------------- sites
 
   function matchX(host, path) {
@@ -176,6 +197,31 @@
     if (!id) return null;
     const page = Math.max(0, parseInt(query.get("p") || "", 10) || 0) || null;
     return link("pixiv", `pixiv:${id}`, `https://www.pixiv.net/artworks/${id}`, `artworks/${id}`, page);
+  }
+
+  /**
+   * Patreon post links, canonicalised to the form both the native importer and
+   * gallery-dl accept. Creator pages are deliberately not posts: they only get
+   * a watch proposal, never a clip button.
+   *
+   *   /posts/<slug>-<id>                  standard permalink
+   *   /<creator>/posts/<slug>-<id>        legacy/creator-scoped permalink
+   *   /c|/cw/<creator>/posts/<slug>-<id>  rebuilt creator layout
+   */
+  function matchPatreon(host, path) {
+    if (!PATREON_HOSTS.test(host)) return null;
+    let id = null;
+    const direct = path.match(/^\/posts\/(?:[^/]+-)?(\d+)\/?$/);
+    if (direct) {
+      id = numericId(direct[1]);
+    } else {
+      const scoped =
+        path.match(/^\/(?:c|cw)\/([^/]+)\/posts\/(?:[^/]+-)?(\d+)\/?$/) ||
+        path.match(/^\/([^/]+)\/posts\/(?:[^/]+-)?(\d+)\/?$/);
+      if (scoped && !PATREON_RESERVED.has(scoped[1].toLowerCase())) id = numericId(scoped[2]);
+    }
+    if (!id) return null;
+    return link("patreon", `patreon:${id}`, `https://www.patreon.com/posts/${id}`, `post ${id}`);
   }
 
   function matchRedNote(url) {
