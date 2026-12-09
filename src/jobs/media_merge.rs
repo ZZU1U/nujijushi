@@ -1,4 +1,5 @@
 //! Run image edits outside the request and commit only against their selected gallery.
+use crate::db::sql::TransactionBehavior;
 
 use crate::db::{
     jobs::Job,
@@ -281,7 +282,7 @@ pub(super) async fn auto_fit(state: &AppState, post_id: i64) -> Result<usize> {
             outputs.push(Some((path, thumb_path)));
         }
         db.with(|conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let saved =
                 media_merges::apply_batch_compression(&tx, &store, post_id, &version, &outputs)?;
             tx.commit()?;

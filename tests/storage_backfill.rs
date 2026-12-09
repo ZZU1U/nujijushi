@@ -107,7 +107,7 @@ async fn media_blobs(state: &AppState, post_id: i64) -> Vec<(i64, String, PathBu
             )?;
             let rows =
                 stmt.query_map([post_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            rows.collect::<nujijushi::error::Result<Vec<_>>>()
         })
         .await
         .unwrap();
@@ -126,7 +126,7 @@ async fn mark_ledger_archived(state: &AppState, post_id: i64) {
             conn.execute(
                 "UPDATE mirror_files SET archived_at = ?1
                   WHERE post_id = ?2 AND sink = 'local'",
-                rusqlite::params![nujijushi::db::fmt_ts(chrono::Utc::now()), post_id],
+                nujijushi::params![nujijushi::db::fmt_ts(chrono::Utc::now()), post_id],
             )?;
             Ok(())
         })

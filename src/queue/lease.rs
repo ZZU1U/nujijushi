@@ -1,4 +1,5 @@
 //! The lease protocol that keeps publishing idempotent across restarts.
+use crate::db::sql::TransactionBehavior;
 
 use chrono::{Duration, Utc};
 
@@ -39,7 +40,7 @@ pub async fn acquire_for_gallery(
     let claimed = state
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if !queue_db::matches_target(&tx, queue_id, post_id, &target)?
                 || crate::db::media_merges::current_revision(&tx, post_id)? != revision
                 || crate::db::media_merges::active_gallery_edit(&tx, post_id)?

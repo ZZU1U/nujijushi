@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
+use crate::db::sql::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use chrono::{DateTime, TimeDelta, Utc};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::error::{Error, Result};
 use crate::source::pixiv::CreatorScan;
@@ -29,7 +29,7 @@ pub struct Watch {
     pub(crate) pixiv_baselined: bool,
 }
 
-fn from_row(row: &Row<'_>) -> rusqlite::Result<Watch> {
+fn from_row(row: &Row) -> Result<Watch> {
     Ok(Watch {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -45,9 +45,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Watch> {
 
 pub fn list(conn: &Connection) -> Result<Vec<Watch>> {
     let mut stmt = conn.prepare("SELECT * FROM watched_sources ORDER BY name, id")?;
-    Ok(stmt
-        .query_map([], from_row)?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map([], from_row)?.collect::<Result<_>>()
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Watch> {
@@ -122,7 +120,7 @@ pub(crate) fn enqueue_due(conn: &mut Connection, now: DateTime<Utc>, kind: &str)
              ORDER BY julianday(w.last_run_at), w.id",
         )?;
         stmt.query_map(params![cutoff, kind], |row| row.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+            .collect::<Result<Vec<_>>>()?
     };
     for watch_id in due {
         queue_check(&tx, watch_id, kind, &watch_id.to_string())?;
@@ -141,13 +139,19 @@ fn queue_check(conn: &Connection, watch_id: i64, kind: &str, payload: &str) -> R
 }
 
 pub(crate) fn start_check(conn: &Connection, id: i64, at: DateTime<Utc>) -> Result<Watch> {
-    conn.query_row(
-        "UPDATE watched_sources SET last_run_at = ?2 WHERE id = ?1 RETURNING *",
+    // MySQL has no UPDATE … RETURNING: update, then read the row back.
+    let updated = conn.execute(
+        "UPDATE watched_sources SET last_run_at = ?2 WHERE id = ?1",
         params![id, fmt_ts(at)],
+    )?;
+    if updated == 0 {
+        return Err(Error::NotFound(format!("watch {id}")));
+    }
+    conn.query_row(
+        "SELECT * FROM watched_sources WHERE id = ?1",
+        params![id],
         from_row,
     )
-    .optional()?
-    .ok_or_else(|| Error::NotFound(format!("watch {id}")))
 }
 
 pub fn record_scan(
@@ -169,9 +173,8 @@ pub fn record_scan(
 
 pub(crate) fn pixiv_seen(conn: &Connection, watch_id: i64) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare("SELECT source_id FROM watched_pixiv_seen WHERE watch_id = ?1")?;
-    Ok(stmt
-        .query_map([watch_id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map([watch_id], |row| row.get(0))?
+        .collect::<Result<_>>()
 }
 
 pub(crate) fn record_pixiv_scan(
@@ -215,7 +218,7 @@ fn update_pixiv_absences(
         .query_map([watch_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()?;
     let mut update = conn.prepare(
         "UPDATE watched_items SET pixiv_missing_scans = ?3
          WHERE watch_id = ?1 AND source_id = ?2",
@@ -279,12 +282,11 @@ pub fn pending(
          AND (NOT ?3 OR pixiv_missing_scans < ?4)
          ORDER BY last_attempt_job_id, published_at, source_id LIMIT ?2",
     )?;
-    Ok(stmt
-        .query_map(
-            params![watch_id, limit, defer_absent, PIXIV_MISSING_LIMIT],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map(
+        params![watch_id, limit, defer_absent, PIXIV_MISSING_LIMIT],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?
+    .collect::<Result<_>>()
 }
 
 pub fn attempted(
@@ -303,20 +305,20 @@ pub fn attempted(
 }
 
 pub fn pending_count(conn: &Connection, watch_id: i64) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*) FROM watched_items WHERE watch_id = ?1 AND handled = 0",
         [watch_id],
         |row| row.get(0),
-    )?)
+    )
 }
 
 pub(crate) fn pixiv_deferred_count(conn: &Connection, watch_id: i64) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*) FROM watched_items WHERE watch_id = ?1 AND handled = 0
          AND pixiv_missing_scans >= ?2",
         params![watch_id, PIXIV_MISSING_LIMIT],
         |row| row.get(0),
-    )?)
+    )
 }
 
 #[cfg(test)]

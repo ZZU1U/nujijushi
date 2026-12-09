@@ -3,7 +3,7 @@
 mod publications;
 mod suggestions;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::db::sql::{Connection, OptionalExtension, params};
 
 use crate::config::AccessConfig;
 use crate::error::{Error, Result};
@@ -94,12 +94,12 @@ pub fn review(
 }
 
 pub fn reviewable(conn: &Connection, post_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM reputation_posts p
          JOIN reputation_subjects s ON s.id = p.subject_id WHERE p.post_id = ?1 AND s.reviewable)",
         [post_id],
         |row| row.get(0),
-    )?)
+    )
 }
 
 fn settle(conn: &Connection, subject: i64, previous: Option<i64>, total: i64) -> Result<()> {
@@ -111,7 +111,7 @@ fn settle(conn: &Connection, subject: i64, previous: Option<i64>, total: i64) ->
     )?;
     let users: Vec<i64> = stmt
         .query_map([subject], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<Result<_>>()?;
     let count = users.len() as i64;
     let reason = match (previous, total.is_positive()) {
         (None, true) => "Your suggestion was approved.",
@@ -230,15 +230,35 @@ pub struct Notification {
 }
 
 pub fn claim_notification(conn: &Connection) -> Result<Option<Notification>> {
-    Ok(conn.query_row(
+    // MySQL has no UPDATE … RETURNING, so read the row to claim first and then
+    // claim it with the same predicate. A lost race (affected == 0) simply
+    // means another worker owns it and should deliver.
+    let next = conn
+        .query_row(
+            "SELECT id, user_id, delta, balance, reason, message_url
+             FROM reputation_events WHERE notification_claimed = 0 ORDER BY id LIMIT 1",
+            [],
+            |row| {
+                Ok(Notification {
+                    id: row.get(0)?,
+                    user_id: row.get(1)?,
+                    delta: row.get(2)?,
+                    balance: row.get(3)?,
+                    reason: row.get(4)?,
+                    url: row.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(notification) = next else {
+        return Ok(None);
+    };
+    let claimed = conn.execute(
         "UPDATE reputation_events SET notification_claimed = 1
-         WHERE id = (SELECT id FROM reputation_events WHERE notification_claimed = 0 ORDER BY id LIMIT 1)
-         RETURNING id, user_id, delta, balance, reason, message_url",
-        [], |row| Ok(Notification {
-            id: row.get(0)?, user_id: row.get(1)?, delta: row.get(2)?, balance: row.get(3)?,
-            reason: row.get(4)?, url: row.get(5)?,
-        }),
-    ).optional()?)
+         WHERE id = ?1 AND notification_claimed = 0",
+        [notification.id],
+    )?;
+    Ok((claimed > 0).then_some(notification))
 }
 
 #[cfg(test)]

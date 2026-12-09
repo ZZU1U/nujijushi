@@ -1,4 +1,5 @@
 //! Import orchestration: source -> blob store -> database, plus job bookkeeping.
+use crate::db::sql::TransactionBehavior;
 
 mod media_merge;
 pub mod tag_suggestions;
@@ -246,7 +247,7 @@ pub async fn known_telegram_submission(
     state
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let matched = if reputation::is_guest(&tx, &cfg.access, user)? {
                 reputation::known_message(&tx, &targets, message, user)?
             } else {
@@ -534,7 +535,7 @@ pub(crate) async fn create_import_jobs_reusing_active(
     state
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut ids = Vec::with_capacity(targets.len());
             for target in targets {
                 let id = match job_db::find_active_operator_import(&tx, &target)? {
@@ -677,7 +678,7 @@ async fn enqueue_unique(
     state
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if job_db::find_active(&tx, kind, &payload)?.is_some() {
                 return Ok(None);
             }
@@ -1257,7 +1258,6 @@ mod tests {
                     [post_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .map_err(Error::from)
             })
             .await
             .unwrap();
@@ -1271,7 +1271,6 @@ mod tests {
                         [hash],
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
-                    .map_err(Error::from)
                 }
             })
             .await
@@ -1288,17 +1287,13 @@ mod tests {
                     [poster_hash],
                     |row| row.get(0),
                 )
-                .map_err(Error::from)
             })
             .await
             .unwrap();
         assert_eq!(poster_ext, "jpg");
         let blob_rows: i64 = state
             .db
-            .call(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM blobs", [], |row| row.get(0))
-                    .map_err(Error::from)
-            })
+            .call(|conn| conn.query_row("SELECT COUNT(*) FROM blobs", [], |row| row.get(0)))
             .await
             .unwrap();
         assert_eq!(blob_rows, 2, "one media blob and its poster");

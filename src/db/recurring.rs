@@ -10,8 +10,8 @@
 
 use std::collections::HashSet;
 
+use crate::db::sql::{Connection, OptionalExtension, TransactionBehavior, params};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::media_merges;
 use crate::error::Result;
@@ -54,7 +54,7 @@ pub fn list(conn: &Connection) -> Result<Vec<RecurringRule>> {
          FROM recurring_media r LEFT JOIN authors a ON a.id = r.author_id
          ORDER BY r.created_at, r.blob_hash, r.author_id",
     )?;
-    Ok(statement
+    statement
         .query_map([], |row| {
             let created_at: String = row.get(3)?;
             Ok(RecurringRule {
@@ -62,17 +62,13 @@ pub fn list(conn: &Connection) -> Result<Vec<RecurringRule>> {
                 author_id: row.get(1)?,
                 author_name: row.get(2)?,
                 created_at: super::parse_ts(&created_at).ok_or_else(|| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        3,
-                        rusqlite::types::Type::Text,
-                        Box::new(std::io::Error::other(format!(
-                            "bad recurring_media.created_at: {created_at}"
-                        ))),
-                    )
+                    crate::error::Error::DbType(format!(
+                        "bad recurring_media.created_at: {created_at}"
+                    ))
                 })?,
             })
         })?
-        .collect::<rusqlite::Result<_>>()?)
+        .collect::<Result<_>>()
 }
 
 /// Hide every source item of one post whose `(post author, blob)` has a rule.
@@ -92,7 +88,7 @@ pub(crate) fn apply_to_post(conn: &Connection, post_id: i64) -> Result<usize> {
     let rules: HashSet<String> = conn
         .prepare("SELECT blob_hash FROM recurring_media WHERE author_id = ?1")?
         .query_map([author_id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<Result<_>>()?;
     if rules.is_empty() {
         return Ok(0);
     }
@@ -123,7 +119,7 @@ pub(crate) fn apply_to_author(conn: &Connection, author_id: i64, blob_hash: &str
              ORDER BY p.id",
         )?
         .query_map(params![author_id, blob_hash], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<Result<_>>()?;
     let mut inserted = 0;
     for post_id in post_ids {
         inserted += apply_to_post(conn, post_id)?;
@@ -196,7 +192,6 @@ mod tests {
                         [source_id],
                         |row| row.get(0),
                     )
-                    .map_err(Into::into)
                 })
                 .unwrap()
         }
@@ -208,9 +203,9 @@ mod tests {
                         "SELECT blob_hash, occurrence FROM media_hidden_sources
                          WHERE post_id = ?1 ORDER BY blob_hash, occurrence",
                     )?;
-                    Ok(statement
+                    statement
                         .query_map([post_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                        .collect::<rusqlite::Result<_>>()?)
+                        .collect::<Result<_>>()
                 })
                 .unwrap()
         }

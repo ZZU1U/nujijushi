@@ -36,6 +36,8 @@ pub struct Config {
     pub secure_cookies: bool,
     /// Where imported posts are mirrored (local folder, WebDAV, Telegram).
     pub storage: StorageConfig,
+    /// Metadata store: SQLite by default, PostgreSQL or MySQL server optionally.
+    pub database: DatabaseUrl,
     pub tag_suggestions: TagSuggestionsConfig,
     /// Proxy for Telegram, storage uploads and the t.me embed fallback.
     pub proxy_url: Option<String>,
@@ -68,6 +70,109 @@ pub struct Config {
     pub max_concurrent_imports: usize,
     pub caption_limit: usize,
     pub max_upload_bytes: u64,
+}
+
+/// Where the metadata store lives.
+///
+/// The default is a SQLite file inside `$NUJIJUSHI_HOME`. Setting
+/// `NUJIJUSHI_DATABASE_URL` or `[database] url` switches the whole application
+/// (CLI, admin UI, bot and jobs) to another backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DatabaseUrl {
+    Sqlite(PathBuf),
+    Postgres(String),
+    MySql(String),
+}
+
+const DEFAULT_DB_FILE: &str = "nujijushi.sqlite3";
+
+impl DatabaseUrl {
+    /// Parse `[database] url`. An empty value means the default SQLite file.
+    ///
+    /// * `sqlite:<path>` or a bare path → SQLite (relative paths are resolved
+    ///   against the nujijushi home, not the process working directory),
+    /// * `postgres://…` / `postgresql://…` → PostgreSQL,
+    /// * `mysql://…` → MySQL.
+    pub fn parse(raw: &str, home: &Path) -> Result<Self> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Ok(Self::Sqlite(home.join(DEFAULT_DB_FILE)));
+        }
+        if let Some(path) = raw.strip_prefix("sqlite:") {
+            // Accept `sqlite:/abs/path`, `sqlite:///abs/path` and
+            // `sqlite:relative/path`.
+            let path = path.strip_prefix("//").unwrap_or(path);
+            if path.trim().is_empty() {
+                return Err(Error::config("sqlite database URL needs a file path"));
+            }
+            return Ok(Self::Sqlite(resolve_sqlite_path(path, home)));
+        }
+        if raw.starts_with("postgres://")
+            || raw.starts_with("postgresql://")
+            || raw.starts_with("mysql://")
+        {
+            let parsed = url::Url::parse(raw)
+                .map_err(|err| Error::config(format!("database URL is not a valid URL: {err}")))?;
+            if parsed.host_str().is_none() {
+                return Err(Error::config(format!(
+                    "database URL {} has no host",
+                    parsed.scheme()
+                )));
+            }
+            return Ok(if parsed.scheme() == "mysql" {
+                Self::MySql(raw.to_string())
+            } else {
+                Self::Postgres(raw.to_string())
+            });
+        }
+        if !raw.contains("://") && !raw.contains(':') {
+            return Ok(Self::Sqlite(resolve_sqlite_path(raw, home)));
+        }
+        Err(Error::config(format!(
+            "[database] url must start with sqlite:, postgres:// or mysql://, got {raw:?}"
+        )))
+    }
+
+    /// Name for status output, with any password removed.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Sqlite(path) => path.display().to_string(),
+            Self::Postgres(url) | Self::MySql(url) => redact_credentials(url),
+        }
+    }
+
+    pub fn is_sqlite(&self) -> bool {
+        matches!(self, Self::Sqlite(_))
+    }
+
+    pub fn scheme(&self) -> &'static str {
+        match self {
+            Self::Sqlite(_) => "sqlite",
+            Self::Postgres(_) => "postgres",
+            Self::MySql(_) => "mysql",
+        }
+    }
+}
+
+fn resolve_sqlite_path(raw: &str, home: &Path) -> PathBuf {
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        home.join(path)
+    }
+}
+
+fn redact_credentials(raw: &str) -> String {
+    match url::Url::parse(raw) {
+        Ok(mut url) => {
+            if url.password().is_some() {
+                let _ = url.set_password(Some("***"));
+            }
+            url.to_string()
+        }
+        Err(_) => "<unparseable database URL>".to_string(),
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -263,6 +368,8 @@ struct FileConfig {
     #[serde(default)]
     storage: StorageSection,
     #[serde(default)]
+    database: DatabaseSection,
+    #[serde(default)]
     tag_suggestions: TagSuggestionsConfig,
     #[serde(default)]
     access: AccessSection,
@@ -345,6 +452,11 @@ struct StorageS3Section {
 struct StorageTelegramSection {
     enabled: Option<bool>,
     chat_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DatabaseSection {
+    url: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -474,6 +586,14 @@ impl Config {
             None => file.web.secure_cookies.unwrap_or(false),
         };
 
+        let database = DatabaseUrl::parse(
+            env_str("NUJIJUSHI_DATABASE_URL")
+                .or(file.database.url)
+                .as_deref()
+                .unwrap_or_default(),
+            &home,
+        )?;
+
         Ok(Config {
             home,
             bot_token,
@@ -498,6 +618,7 @@ impl Config {
             web_base_path,
             secure_cookies,
             storage: parse_storage(&file.storage)?,
+            database,
             tag_suggestions: file.tag_suggestions,
             proxy_url: env_str("NUJIJUSHI_PROXY")
                 .or(file.proxy.url)
@@ -576,8 +697,21 @@ impl Config {
         }
     }
 
+    /// SQLite file that backs the metadata store. For server backends this is
+    /// the conventional default path, which does not exist on disk.
     pub fn db_path(&self) -> PathBuf {
-        self.home.join("nujijushi.sqlite3")
+        match &self.database {
+            DatabaseUrl::Sqlite(path) => path.clone(),
+            _ => self.home.join("nujijushi.sqlite3"),
+        }
+    }
+
+    /// The SQLite file when SQLite is configured, `None` for server backends.
+    pub fn sqlite_path(&self) -> Option<&Path> {
+        match &self.database {
+            DatabaseUrl::Sqlite(path) => Some(path.as_path()),
+            _ => None,
+        }
     }
 
     pub fn blobs_dir(&self) -> PathBuf {
@@ -697,6 +831,12 @@ online_fallback = false
 [limits]
 caption_chars = 1024
 max_upload_bytes = 52428800
+
+[database]
+# Metadata store; unset keeps $NUJIJUSHI_HOME/nujijushi.sqlite3.
+# url = "sqlite:archive.sqlite3"   # relative to the home directory
+# url = "postgres://user:pass@host:5432/nujijushi?sslmode=prefer"
+# url = "mysql://user:pass@host:3306/nujijushi?sslmode=require"
 
 [storage]
 # Mirror every imported post to the sinks below (`nujijushi storage sync` backfills).
@@ -1637,6 +1777,88 @@ mod tests {
     fn parses_id_lists() {
         assert_eq!(parse_ids("1, 2;3 x 4"), vec![1, 2, 3, 4]);
         assert!(parse_ids("").is_empty());
+    }
+
+    #[test]
+    fn database_url_defaults_to_the_home_sqlite_file() {
+        let home = Path::new("/srv/nujijushi");
+        let url = DatabaseUrl::parse("", home).unwrap();
+        assert_eq!(url, DatabaseUrl::Sqlite(home.join("nujijushi.sqlite3")));
+        assert!(url.is_sqlite());
+        assert_eq!(url.label(), "/srv/nujijushi/nujijushi.sqlite3");
+    }
+
+    #[test]
+    fn database_url_accepts_sqlite_paths() {
+        let home = Path::new("/srv/nujijushi");
+        assert_eq!(
+            DatabaseUrl::parse("sqlite:archive.db", home).unwrap(),
+            DatabaseUrl::Sqlite(home.join("archive.db"))
+        );
+        assert_eq!(
+            DatabaseUrl::parse("sqlite:/var/lib/nujijushi/archive.db", home).unwrap(),
+            DatabaseUrl::Sqlite(PathBuf::from("/var/lib/nujijushi/archive.db"))
+        );
+        assert_eq!(
+            DatabaseUrl::parse("sqlite:///var/lib/archive.db", home).unwrap(),
+            DatabaseUrl::Sqlite(PathBuf::from("/var/lib/archive.db"))
+        );
+        // A bare path is a SQLite file, not a scheme error.
+        assert_eq!(
+            DatabaseUrl::parse("bak/archive.db", home).unwrap(),
+            DatabaseUrl::Sqlite(home.join("bak/archive.db"))
+        );
+    }
+
+    #[test]
+    fn database_url_accepts_server_backends() {
+        let home = Path::new("/srv/nujijushi");
+        let pg =
+            DatabaseUrl::parse("postgres://user:secret@db.example.com/nujijushi", home).unwrap();
+        assert_eq!(pg.scheme(), "postgres");
+        assert!(!pg.is_sqlite());
+        let mysql =
+            DatabaseUrl::parse("mysql://user:secret@db.example.com/nujijushi", home).unwrap();
+        assert_eq!(mysql.scheme(), "mysql");
+        assert_eq!(
+            DatabaseUrl::parse("postgresql://db/nujijushi", home)
+                .unwrap()
+                .scheme(),
+            "postgres"
+        );
+        // Credentials never reach status output.
+        let label = pg.label();
+        assert!(label.contains("db.example.com"));
+        assert!(!label.contains("secret"), "{label}");
+        assert!(label.contains("***"));
+    }
+
+    #[test]
+    fn database_url_rejects_unknown_schemes_and_empty_hosts() {
+        let home = Path::new("/srv/nujijushi");
+        assert!(DatabaseUrl::parse("mongodb://db/nujijushi", home).is_err());
+        assert!(DatabaseUrl::parse("postgres://", home).is_err());
+        assert!(DatabaseUrl::parse("sqlite:", home).is_err());
+    }
+
+    #[test]
+    fn database_section_parses_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[database]\nurl = \"sqlite:archive.db\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert_eq!(
+            cfg.database,
+            DatabaseUrl::Sqlite(dir.path().join("archive.db"))
+        );
+        assert_eq!(cfg.db_path(), dir.path().join("archive.db"));
+        assert_eq!(
+            cfg.sqlite_path(),
+            Some(dir.path().join("archive.db").as_path())
+        );
     }
 
     #[test]

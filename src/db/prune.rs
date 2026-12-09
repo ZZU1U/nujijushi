@@ -7,8 +7,8 @@
 //! [`crate::storage::prune`] against the mirror ledger; this module only
 //! narrows the search and protects shared blobs.
 
+use crate::db::sql::{Connection, OptionalExtension, params};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, params};
 
 use super::fmt_ts;
 use crate::error::Result;
@@ -19,22 +19,6 @@ pub struct FileKey {
     pub role: String,
     pub hash: String,
     pub key: String,
-}
-
-impl FileKey {
-    fn json(files: &[FileKey]) -> String {
-        serde_json::to_string(
-            &files
-                .iter()
-                .map(|file| {
-                    serde_json::json!({
-                        "role": file.role, "hash": file.hash, "key": file.key
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_else(|_| "[]".into())
-    }
 }
 
 /// Posts whose local media may be reclaimed, oldest delivery first.
@@ -67,7 +51,7 @@ pub fn candidates(conn: &Connection, cutoff: DateTime<Utc>, limit: i64) -> Resul
         params![fmt_ts(cutoff), fmt_ts(Utc::now()), limit.max(1)],
         |row| row.get(0),
     )?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    rows.collect::<Result<Vec<_>>>()
 }
 
 /// Every eligible post, oldest delivery first.
@@ -80,7 +64,7 @@ pub fn candidates_all(conn: &Connection, cutoff: DateTime<Utc>) -> Result<Vec<i6
     let rows = stmt.query_map(params![fmt_ts(cutoff), fmt_ts(Utc::now())], |row| {
         row.get(0)
     })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    rows.collect::<Result<Vec<_>>>()
 }
 
 /// Blobs that must keep their local file even though the given posts are being
@@ -90,24 +74,43 @@ pub fn protected_hashes(
     conn: &Connection,
     pruning: &[i64],
 ) -> Result<std::collections::HashSet<String>> {
-    let ids = serde_json::to_string(pruning)
-        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
     let mut out = std::collections::HashSet::new();
-    let union = "SELECT DISTINCT m.blob_hash FROM media m
-                    WHERE m.post_id NOT IN (SELECT value FROM json_each(?1))
+    // No posts are being pruned: every reference is a protected one.
+    let exclusion = |column: &str| -> String {
+        if pruning.is_empty() {
+            "1 = 1".to_string()
+        } else {
+            format!(
+                "{column} NOT IN ({})",
+                crate::db::sql::placeholders(1, pruning.len())
+            )
+        }
+    };
+    let union = format!(
+        "SELECT DISTINCT m.blob_hash FROM media m
+                    WHERE {m}
                  UNION SELECT DISTINCT s.blob_hash FROM media_merge_sources s
-                    WHERE s.post_id NOT IN (SELECT value FROM json_each(?1))
+                    WHERE {s}
                  UNION SELECT DISTINCT g.blob_hash FROM media_merges g
-                    WHERE g.post_id NOT IN (SELECT value FROM json_each(?1))
+                    WHERE {g}
                  UNION SELECT DISTINCT c.blob_hash FROM media_compressions c
-                    WHERE c.post_id NOT IN (SELECT value FROM json_each(?1))
+                    WHERE {c}
                  UNION SELECT DISTINCT c.poster_hash FROM media_compressions c
                     WHERE c.poster_hash IS NOT NULL
                  UNION SELECT DISTINCT m.poster_hash FROM media m WHERE m.poster_hash IS NOT NULL
                  UNION SELECT DISTINCT s.poster_hash FROM media_merge_sources s
-                    WHERE s.poster_hash IS NOT NULL";
-    let mut stmt = conn.prepare(union)?;
-    let rows = stmt.query_map(params![ids], |row| row.get::<_, String>(0))?;
+                    WHERE s.poster_hash IS NOT NULL",
+        m = exclusion("m.post_id"),
+        s = exclusion("s.post_id"),
+        g = exclusion("g.post_id"),
+        c = exclusion("c.post_id"),
+    );
+    let values: Vec<crate::db::sql::Value> = pruning
+        .iter()
+        .map(|id| crate::db::sql::Value::Integer(*id))
+        .collect();
+    let mut stmt = conn.prepare(&union)?;
+    let rows = stmt.query_map(values, |row| row.get::<_, String>(0))?;
     for hash in rows {
         out.insert(hash?);
     }
@@ -133,7 +136,7 @@ pub fn owned_hashes(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
               WHERE post_id = ?1 AND poster_hash IS NOT NULL",
     )?;
     let rows = stmt.query_map([post_id], |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    rows.collect::<Result<Vec<_>>>()
 }
 
 /// Eligible posts whose completed mirror predates the file ledger: the mirror
@@ -143,32 +146,57 @@ pub fn owned_hashes(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
 /// local until `storage sync --refresh` rebuilds the ledger. The count is the
 /// actionable hint for that rebuild; it is never turned into coverage.
 pub fn done_without_ledger(conn: &Connection, pruning: &[i64], sinks: &[String]) -> Result<usize> {
-    let posts = serde_json::to_string(pruning)
-        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
-    let sinks = serde_json::to_string(sinks)
-        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    let sink_start = 1 + pruning.len();
+    let mut values: Vec<crate::db::sql::Value> = pruning
+        .iter()
+        .map(|id| crate::db::sql::Value::Integer(*id))
+        .chain(
+            sinks
+                .iter()
+                .map(|sink| crate::db::sql::Value::Text(sink.clone())),
+        )
+        .collect();
+    values.reserve(0);
     let count: i64 = conn.query_row(
-        "SELECT COUNT(DISTINCT m.post_id) FROM mirrors m
-          WHERE m.state = 'done'
-            AND m.sink IN (SELECT value FROM json_each(?2))
-            AND m.post_id IN (SELECT value FROM json_each(?1))
-            AND NOT EXISTS (SELECT 1 FROM mirror_files f
-                             WHERE f.post_id = m.post_id AND f.sink = m.sink)",
-        params![posts, sinks],
+        &format!(
+            "SELECT COUNT(DISTINCT m.post_id) FROM mirrors m
+              WHERE m.state = 'done'
+                AND m.sink IN {}
+                AND m.post_id IN {}
+                AND NOT EXISTS (SELECT 1 FROM mirror_files f
+                                 WHERE f.post_id = m.post_id AND f.sink = m.sink)",
+            crate::db::sql::in_list(sink_start, sinks.len()),
+            crate::db::sql::in_list(1, pruning.len())
+        ),
+        values,
         |row| row.get(0),
     )?;
     Ok(count.max(0) as usize)
 }
 
-/// The `EXISTS` filter matching the given files, binding the JSON payload at
-/// `?json`.
-fn file_filter(json_param: &str) -> String {
+/// `<columns> IN ((…), …>` for the given files, starting at parameter `start`,
+/// or a never-matching predicate when the list is empty.
+fn file_filter(start: usize, files: &[FileKey]) -> String {
+    if files.is_empty() {
+        return "1 = 0".to_string();
+    }
     format!(
-        "EXISTS (SELECT 1 FROM json_each({json_param}) j
-           WHERE j.value ->> '$.role' = mirror_files.role
-             AND j.value ->> '$.hash' = mirror_files.blob_hash
-             AND j.value ->> '$.key' = mirror_files.object_key)"
+        "(mirror_files.role, mirror_files.blob_hash, mirror_files.object_key) IN {}",
+        crate::db::sql::tuple_in_list(start, files.len(), 3)
     )
+}
+
+fn file_values(files: &[FileKey]) -> Vec<crate::db::sql::Value> {
+    files
+        .iter()
+        .flat_map(|file| {
+            [
+                crate::db::sql::Value::Text(file.role.clone()),
+                crate::db::sql::Value::Text(file.hash.clone()),
+                crate::db::sql::Value::Text(file.key.clone()),
+            ]
+        })
+        .collect()
 }
 
 /// Mark files as archived: the sinks now hold the only copy. Idempotent; the
@@ -177,12 +205,14 @@ pub fn mark_archived(conn: &Connection, post_id: i64, files: &[FileKey]) -> Resu
     let sql = format!(
         "UPDATE mirror_files SET archived_at = ?2
           WHERE post_id = ?1 AND {}",
-        file_filter("?3")
+        file_filter(3, files)
     );
-    Ok(conn.execute(
-        &sql,
-        params![post_id, fmt_ts(Utc::now()), FileKey::json(files)],
-    )?)
+    let mut values = vec![
+        crate::db::sql::Value::Integer(post_id),
+        crate::db::sql::Value::Text(fmt_ts(Utc::now())),
+    ];
+    values.extend(file_values(files));
+    conn.execute(&sql, values)
 }
 
 /// Take the archived mark back, e.g. when removing the local file failed or a
@@ -191,21 +221,21 @@ pub fn clear_archived(conn: &Connection, post_id: i64, files: &[FileKey]) -> Res
     let sql = format!(
         "UPDATE mirror_files SET archived_at = NULL
           WHERE post_id = ?1 AND {}",
-        file_filter("?2")
+        file_filter(2, files)
     );
-    Ok(conn.execute(&sql, params![post_id, FileKey::json(files)])?)
+    let mut values = vec![crate::db::sql::Value::Integer(post_id)];
+    values.extend(file_values(files));
+    conn.execute(&sql, values)
 }
 
 /// The extension of one blob, for paths written by a restore.
 pub fn blob_ext(conn: &Connection, hash: &str) -> Result<Option<String>> {
-    use rusqlite::OptionalExtension;
-    Ok(conn
-        .query_row(
-            "SELECT ext FROM blobs WHERE hash = ?1",
-            params![hash],
-            |row| row.get(0),
-        )
-        .optional()?)
+    conn.query_row(
+        "SELECT ext FROM blobs WHERE hash = ?1",
+        params![hash],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// Keep a restored post's files local until `until`, so the retention sweep

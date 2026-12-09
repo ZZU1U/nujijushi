@@ -1,4 +1,5 @@
 //! HTTP handlers.
+use crate::db::sql::{Connection, TransactionBehavior};
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -989,7 +990,7 @@ fn grid_filter(query: &PostFilter, limit: i64) -> post_db::PostFilter {
 }
 
 fn next_card_cursor(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     cards: &[crate::model::PostCard],
 ) -> crate::error::Result<Option<String>> {
     cards
@@ -1005,7 +1006,7 @@ struct CardDecoration {
 }
 
 fn grid_decorations(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     cards: &[crate::model::PostCard],
 ) -> crate::error::Result<HashMap<i64, CardDecoration>> {
     let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
@@ -1385,8 +1386,7 @@ async fn posts_bulk(
             let enabled = app.cfg.guest_reputation;
             app.db
                 .call(move |conn| {
-                    let tx =
-                        conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     for id in ids_for_db {
                         crate::db::reputation::review(&tx, id, state, enabled, true, None)?;
                     }
@@ -1439,8 +1439,7 @@ async fn posts_bulk(
             let ids_for_db = ids.clone();
             app.db
                 .call(move |conn| {
-                    let tx =
-                        conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     for id in &ids_for_db {
                         if post_is_sending(&tx, *id)? {
                             return Err(Error::invalid(
@@ -1835,7 +1834,7 @@ async fn post_update(
     }
     app.db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if form.title.is_some() || form.description.is_some() {
                 post_db::edit_text(&tx, id, form.title.as_deref(), form.description.as_deref())?;
             }
@@ -1882,7 +1881,7 @@ async fn post_update(
     Ok(action_result(&back, "Changes saved"))
 }
 
-fn post_is_sending(conn: &rusqlite::Connection, id: i64) -> crate::error::Result<bool> {
+fn post_is_sending(conn: &Connection, id: i64) -> crate::error::Result<bool> {
     Ok(queue_db::for_post(conn, id)?
         .iter()
         .any(|(_, _, state)| *state == QueueState::Sending))
@@ -1916,7 +1915,7 @@ async fn post_delete(
         .db
         .call(move |conn| {
             // Keep the delivery check and deletion atomic with lease acquisition.
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let post = post_db::get(&tx, id)?;
             if post.imported_at != form.imported_at {
                 return Err(Error::invalid(
@@ -2410,7 +2409,7 @@ async fn channel_schedule(
     ws.app
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let channel = channel_db::get(&tx, id)?;
             if !channel.enabled {
                 return Err(Error::invalid(
@@ -2538,12 +2537,12 @@ async fn queue_page(
 }
 
 fn guarded_queue_edit(
-    conn: &mut rusqlite::Connection,
+    conn: &mut Connection,
     id: i64,
     allowed: impl FnOnce(QueueState) -> bool,
-    action: impl FnOnce(&rusqlite::Connection) -> crate::error::Result<()>,
+    action: impl FnOnce(&Connection) -> crate::error::Result<()>,
 ) -> crate::error::Result<()> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let item = queue_db::get(&tx, id)?;
     if !allowed(item.state) {
         return Err(Error::invalid(format!(
@@ -2868,7 +2867,7 @@ struct StorageJobConfirmation {
 }
 
 pub(super) fn job_views(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     jobs: &[job_db::Job],
     now: chrono::DateTime<chrono::Utc>,
 ) -> crate::error::Result<Vec<JobView>> {

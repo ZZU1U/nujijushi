@@ -8,6 +8,7 @@
 //! `edits/` (merge and compression outputs), and [`db::archive`] classifies
 //! which blob plays which role. The Telegram sink mirrors the published
 //! gallery only.
+use crate::db::sql::TransactionBehavior;
 
 pub mod cleanup;
 pub mod local;
@@ -371,8 +372,7 @@ pub async fn drain_scoped(
         let post = state
             .db
             .call(move |conn| {
-                let tx =
-                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let post = crate::db::media_merges::outgoing_post(&tx, post_id)?;
                 if post.media.is_empty() {
                     mirror_db::block_empty(&tx, post_id, &sink_name)?;

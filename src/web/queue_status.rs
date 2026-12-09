@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use crate::db::sql::Connection;
 use axum::{
     Json,
     extract::{Path, State},
 };
-use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::db::{channels, jobs, queue};

@@ -1,9 +1,11 @@
 //! Background job bookkeeping and job history.
+use crate::db::sql::{
+    Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter, types::Value,
+};
 
 use std::collections::HashMap;
 
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 
 use crate::error::Result;
 
@@ -36,7 +38,7 @@ impl Job {
 const COLUMNS: &str = "id, kind, payload, state, progress, total, message, post_id, submitted_by,
      created_at, updated_at, started_at, finished_at";
 
-fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
+fn from_row(row: &Row) -> Result<Job> {
     Ok(Job {
         id: row.get("id")?,
         kind: row.get("kind")?,
@@ -72,7 +74,7 @@ pub fn create_for(
          VALUES (?1, ?2, 'pending', 0, ?3, ?4, ?5, ?5)",
         params![kind, payload, total, submitted_by, now],
     )?;
-    Ok(conn.last_insert_rowid())
+    conn.last_insert_rowid()
 }
 
 pub fn set_state(conn: &Connection, id: i64, state: &str, message: Option<&str>) -> Result<()> {
@@ -118,27 +120,25 @@ pub fn attach_post(conn: &Connection, id: i64, post_id: i64) -> Result<()> {
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Job>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM jobs WHERE id = ?1"),
-            [id],
-            from_row,
-        )
-        .optional()?)
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM jobs WHERE id = ?1"),
+        [id],
+        from_row,
+    )
+    .optional()
 }
 
 pub fn latest_kind(conn: &Connection, kind: &str) -> Result<Option<Job>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM jobs WHERE kind = ?1 ORDER BY id DESC LIMIT 1"),
-            [kind],
-            from_row,
-        )
-        .optional()?)
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM jobs WHERE kind = ?1 ORDER BY id DESC LIMIT 1"),
+        [kind],
+        from_row,
+    )
+    .optional()
 }
 
 pub(crate) fn enqueue_cleanup(conn: &mut Connection, payload: &str) -> Result<Option<i64>> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let active: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM jobs WHERE kind = 'storage_cleanup' AND state IN ('pending', 'running'))",
         [],
@@ -175,15 +175,23 @@ pub(crate) fn related(conn: &Connection, jobs: &[Job]) -> Result<HashMap<i64, Jo
     if jobs.is_empty() {
         return Ok(HashMap::new());
     }
-    let ids = serde_json::to_string(&jobs.iter().map(|job| job.id).collect::<Vec<_>>())?;
-    let mut stmt = conn.prepare_cached(
+    let ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
+    let dialect = conn.dialect();
+    let number = format!(
+        "CASE WHEN {} THEN {} END",
+        dialect.integer_like("j.payload"),
+        dialect.as_int("j.payload")
+    );
+    let import_channel = format!(
+        "CASE WHEN j.kind = 'import_queue' THEN {} END",
+        dialect.json_int("j.payload", "channel_id")
+    );
+    let sql = format!(
         "WITH targets AS (
             SELECT j.*,
-                CASE WHEN j.payload = CAST(CAST(j.payload AS INTEGER) AS TEXT)
-                     THEN CAST(j.payload AS INTEGER) END AS number,
-                CASE WHEN j.kind = 'import_queue' AND json_valid(j.payload)
-                     THEN json_extract(j.payload, '$.channel_id') END AS import_channel
-            FROM json_each(?1) AS requested JOIN jobs j ON j.id = requested.value
+                {number} AS number,
+                {import_channel} AS import_channel
+            FROM jobs j WHERE j.id IN ({})
          )
          SELECT j.id, c.id, c.title, p.id, w.id, w.name
          FROM targets j
@@ -199,9 +207,11 @@ pub(crate) fn related(conn: &Connection, jobs: &[Job]) -> Result<HashMap<i64, Jo
             CASE WHEN j.kind = 'suggest_tags' THEN j.number END)
             AND julianday(p.imported_at) <= julianday(COALESCE(j.finished_at, j.updated_at))
          LEFT JOIN watched_sources w ON j.kind = 'watch_check' AND w.id = j.number",
-    )?;
-    let rows = stmt.query_map([ids], |row| {
-        let destination = |id, title| -> rusqlite::Result<Option<JobDestination>> {
+        crate::db::sql::placeholders(1, ids.len())
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map(params_from_iter(ids), |row| {
+        let destination = |id, title| -> Result<Option<JobDestination>> {
             Ok(match row.get::<_, Option<i64>>(id)? {
                 Some(id) => Some(JobDestination {
                     id,
@@ -219,7 +229,7 @@ pub(crate) fn related(conn: &Connection, jobs: &[Job]) -> Result<HashMap<i64, Jo
             },
         ))
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    rows.collect::<Result<_>>()
 }
 
 /// Newest jobs with an exclusive id cursor. New arrivals at the top therefore
@@ -314,7 +324,7 @@ pub fn count_after(
     clauses.push("id > ?".into());
     values.push(Value::Integer(after));
     let sql = format!("SELECT COUNT(*) FROM jobs WHERE {}", clauses.join(" AND "));
-    Ok(conn.query_row(&sql, params_from_iter(values), |row| row.get(0))?)
+    conn.query_row(&sql, params_from_iter(values), |row| row.get(0))
 }
 
 fn job_filter(kind: Option<&str>, state: Option<&str>) -> (Vec<String>, Vec<Value>) {
@@ -349,15 +359,14 @@ fn find_active_job(
     payload: &str,
     operator_only: bool,
 ) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT id FROM jobs WHERE kind = ?1 AND payload = ?2
+    conn.query_row(
+        "SELECT id FROM jobs WHERE kind = ?1 AND payload = ?2
                AND state IN ('pending', 'running') AND (NOT ?3 OR submitted_by IS NULL)
                ORDER BY id DESC LIMIT 1",
-            params![kind, payload, operator_only],
-            |row| row.get(0),
-        )
-        .optional()?)
+        params![kind, payload, operator_only],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// Active publishing work and five recent results for one channel.
@@ -377,18 +386,17 @@ pub fn channel_publish_activity(conn: &Connection, channel_id: i64) -> Result<Ve
              WHERE state NOT IN ('pending', 'running') ORDER BY id DESC LIMIT 5)
          ORDER BY id DESC"
     ))?;
-    Ok(stmt
-        .query_map([channel_id], from_row)?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map([channel_id], from_row)?
+        .collect::<Result<_>>()
 }
 
 /// How many jobs of this kind are waiting for a worker slot (`pending`).
 pub fn count_pending(conn: &Connection, kind: &str) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*) FROM jobs WHERE kind = ?1 AND state = 'pending'",
         [kind],
         |row| row.get(0),
-    )?)
+    )
 }
 
 /// Fail jobs left pending or running by a previous process. The restart time
@@ -400,35 +408,33 @@ pub fn reconcile_except(conn: &Connection, kinds: &[&str]) -> Result<usize> {
          WHERE state IN ('pending', 'running') AND kind NOT IN ({placeholders})"
     );
     let now = fmt_ts(Utc::now());
-    Ok(conn.execute(
+    conn.execute(
         &sql,
-        rusqlite::params_from_iter(std::iter::once(now.as_str()).chain(kinds.iter().copied())),
-    )?)
+        params_from_iter(std::iter::once(now.as_str()).chain(kinds.iter().copied())),
+    )
 }
 
 pub fn interrupt_kind(conn: &Connection, kind: &str) -> Result<usize> {
-    Ok(conn.execute(
+    conn.execute(
         "UPDATE jobs SET state = 'failed', message = 'interrupted by restart', updated_at = ?1
          WHERE kind = ?2 AND state = 'running'",
         params![fmt_ts(Utc::now()), kind],
-    )?)
+    )
 }
 
 pub fn running_of(conn: &Connection, kind: &str) -> Result<Vec<Job>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM jobs WHERE kind = ?1 AND state = 'running'"
     ))?;
-    Ok(stmt
-        .query_map([kind], from_row)?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map([kind], from_row)?.collect::<Result<_>>()
 }
 
 pub fn interrupt_running(conn: &Connection, id: i64) -> Result<usize> {
-    Ok(conn.execute(
+    conn.execute(
         "UPDATE jobs SET state = 'failed', message = 'interrupted by restart', updated_at = ?2
          WHERE id = ?1 AND state = 'running'",
         params![id, fmt_ts(Utc::now())],
-    )?)
+    )
 }
 
 /// Atomically take up to `limit` pending jobs of any kind (state -> running).
@@ -460,11 +466,11 @@ fn claim_matching(conn: &Connection, filter: &str, kinds: &[&str], limit: i64) -
         let mut stmt = conn.prepare(&sql)?;
         let bound = kinds
             .iter()
-            .map(|kind| rusqlite::types::Value::Text(kind.to_string()))
-            .chain(std::iter::once(rusqlite::types::Value::Integer(limit)));
-        let rows = stmt.query_map(rusqlite::params_from_iter(bound), |row| {
-            row.get::<_, i64>(0)
-        })?;
+            .map(|kind| crate::db::sql::types::Value::Text(kind.to_string()))
+            .chain(std::iter::once(crate::db::sql::types::Value::Integer(
+                limit,
+            )));
+        let rows = stmt.query_map(params_from_iter(bound), |row| row.get::<_, i64>(0))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -473,7 +479,7 @@ fn claim_matching(conn: &Connection, filter: &str, kinds: &[&str], limit: i64) -
     };
     // A worker only receives the claims if this whole batch is committed.
     // A full SQLite disk midway through must not strand earlier rows as running.
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut claimed = Vec::new();
     for id in ids {
         let updated = tx.execute(
@@ -585,7 +591,7 @@ mod tests {
         db().with(|conn| {
             let first = create(conn, "import", "first", 0)?;
             let second = create(conn, "import", "second", 0)?;
-            let pages: u32 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+            let pages: u32 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
             conn.pragma_update(None, "max_page_count", pages)?;
             // Force an SQLite allocation failure on the second claim only.
             conn.execute_batch(&format!(

@@ -1,6 +1,6 @@
 //! Match guest imports to a stable artwork identity.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::db::sql::{Connection, OptionalExtension, params};
 
 use crate::config::AccessConfig;
 use crate::db::{posts, users};
@@ -58,13 +58,12 @@ fn media_key<'a>(hashes: impl IntoIterator<Item = &'a str>) -> Option<String> {
 }
 
 pub(super) fn lookup_key(conn: &Connection, kind: &str, identity: &str) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT subject_id FROM reputation_keys WHERE kind = ?1 AND identity = ?2",
-            params![kind, identity],
-            |row| row.get(0),
-        )
-        .optional()?)
+    conn.query_row(
+        "SELECT subject_id FROM reputation_keys WHERE kind = ?1 AND identity = ?2",
+        params![kind, identity],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 pub(super) fn set_key(conn: &Connection, subject: i64, kind: &str, identity: &str) -> Result<()> {
@@ -77,23 +76,21 @@ pub(super) fn set_key(conn: &Connection, subject: i64, kind: &str, identity: &st
 }
 
 fn subject_for_post(conn: &Connection, post_id: i64) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT subject_id FROM reputation_posts WHERE post_id = ?1",
-            [post_id],
-            |row| row.get(0),
-        )
-        .optional()?)
+    conn.query_row(
+        "SELECT subject_id FROM reputation_posts WHERE post_id = ?1",
+        [post_id],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 pub(super) fn post_for_subject(conn: &Connection, subject: i64) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT post_id FROM reputation_posts WHERE subject_id = ?1 ORDER BY post_id LIMIT 1",
-            [subject],
-            |row| row.get(0),
-        )
-        .optional()?)
+    conn.query_row(
+        "SELECT post_id FROM reputation_posts WHERE subject_id = ?1 ORDER BY post_id LIMIT 1",
+        [subject],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn attach_post(conn: &Connection, post: i64, subject: i64) -> Result<()> {
@@ -102,11 +99,10 @@ fn attach_post(conn: &Connection, post: i64, subject: i64) -> Result<()> {
 }
 
 fn new_subject(conn: &Connection, reviewable: bool) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.insert_returning_id(
         "INSERT INTO reputation_subjects (reviewable) VALUES (?1) RETURNING id",
         [reviewable],
-        |row| row.get(0),
-    )?)
+    )
 }
 
 fn add_keys(

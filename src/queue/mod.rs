@@ -1,4 +1,5 @@
 //! Queue mechanics: when to publish, which post, and how to keep it idempotent.
+use crate::db::sql::TransactionBehavior;
 
 pub mod lease;
 pub mod scheduler;
@@ -70,7 +71,7 @@ async fn enqueue(
     state
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let rules = crate::db::tags::TagRules::load(&tx)?;
             let post = crate::db::media_merges::outgoing_post(&tx, post_id)?;
             let decision = crate::nsfw::evaluate(&post, &channel, &rules);

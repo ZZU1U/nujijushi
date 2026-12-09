@@ -1,8 +1,10 @@
 //! Queue persistence, including the lease protocol that keeps publishing idempotent.
+use crate::db::sql::{
+    Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter,
+};
 
+use crate::db::sql::types::Value;
 use chrono::{DateTime, Utc};
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::error::{Error, Result};
 use crate::model::{PostCard, QueueItem, QueueState};
@@ -12,7 +14,7 @@ use super::{fmt_ts, get_bool, get_ts, get_ts_required, posts};
 const COLUMNS: &str = "id, post_id, channel_id, state, priority, pinned, lease_token, lease_at,
     attempts, last_error, sent_at, tg_message_ids, added_at";
 
-fn from_row(row: &Row<'_>) -> rusqlite::Result<QueueItem> {
+fn from_row(row: &Row) -> Result<QueueItem> {
     Ok(QueueItem {
         id: row.get("id")?,
         post_id: row.get("post_id")?,
@@ -57,57 +59,85 @@ pub(crate) fn enqueue_with_state(
     priority: i64,
     state: QueueState,
 ) -> Result<Option<i64>> {
-    Ok(conn
+    let values = params![
+        post_id,
+        channel_id,
+        state.as_str(),
+        priority,
+        fmt_ts(Utc::now())
+    ];
+    if conn.dialect() == crate::db::sql::Dialect::MySql {
+        // INSERT IGNORE has no RETURNING: affected tells us whether the row is
+        // new, otherwise the existing row is looked up by its unique key.
+        let inserted = conn.execute(
+            "INSERT INTO queue (post_id, channel_id, state, priority, pinned, added_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5)
+             ON CONFLICT (post_id, channel_id) DO NOTHING",
+            values,
+        )?;
+        if inserted > 0 {
+            let id = conn.last_insert_rowid()?;
+            super::queue_alerts::rearm_empty_for_channel(conn, channel_id)?;
+            return Ok(Some(id));
+        }
+        return conn
+            .query_row(
+                "SELECT id FROM queue WHERE post_id = ?1 AND channel_id = ?2",
+                params![post_id, channel_id],
+                |row| row.get(0),
+            )
+            .optional();
+    }
+    let id: Option<i64> = conn
         .query_row(
             "INSERT INTO queue (post_id, channel_id, state, priority, pinned, added_at)
          VALUES (?1, ?2, ?3, ?4, 0, ?5)
          ON CONFLICT (post_id, channel_id) DO NOTHING
          RETURNING id",
-            params![
-                post_id,
-                channel_id,
-                state.as_str(),
-                priority,
-                fmt_ts(Utc::now())
-            ],
+            values,
             |row| row.get(0),
         )
-        .optional()?)
+        .optional()?;
+    if id.is_some() {
+        super::queue_alerts::rearm_empty_for_channel(conn, channel_id)?;
+    }
+    Ok(id)
 }
 
 /// Move a reviewed post into the publishable queue. The caller checks policy
 /// and enables the destination in the same transaction.
 pub fn release_held(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
+    let updated = conn.execute(
         "UPDATE queue SET state = 'queued' WHERE id = ?1 AND state = 'held'",
         [id],
     )?;
+    if updated > 0 {
+        super::queue_alerts::rearm_empty_for_item(conn, id)?;
+    }
     Ok(())
 }
 
 pub fn has_confirmed_delivery(conn: &Connection) -> Result<bool> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM queue WHERE state = 'sent')
              OR EXISTS(SELECT 1 FROM sends WHERE ok = 1)",
         [],
         |row| row.get(0),
-    )?)
-}
-
-pub fn count_successful_sends(conn: &Connection) -> Result<i64> {
-    Ok(
-        conn.query_row("SELECT COUNT(*) FROM sends WHERE ok = 1", [], |row| {
-            row.get(0)
-        })?,
     )
 }
 
+pub fn count_successful_sends(conn: &Connection) -> Result<i64> {
+    conn.query_row("SELECT COUNT(*) FROM sends WHERE ok = 1", [], |row| {
+        row.get(0)
+    })
+}
+
 pub fn count_all(conn: &Connection, state: QueueState) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*) FROM queue WHERE state = ?1",
         [state.as_str()],
         |row| row.get(0),
-    )?)
+    )
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<QueueItem> {
@@ -137,7 +167,11 @@ pub fn list(
     }
     sql.push_str(&format!(
         " ORDER BY pinned DESC, priority DESC, added_at ASC, id ASC LIMIT {}",
-        if limit > 0 { limit } else { -1 }
+        if limit > 0 {
+            limit.to_string()
+        } else {
+            conn.dialect().limit_all().to_string()
+        }
     ));
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(values), from_row)?;
@@ -182,7 +216,7 @@ pub fn queued_after(
         params![channel_id, pinned, priority, added_at, after, limit.max(1)],
         from_row,
     )?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    rows.collect::<Result<_>>()
 }
 
 /// Queue items joined with their post cards, in publish order.
@@ -246,40 +280,41 @@ pub struct UnconfirmedDelivery {
 }
 
 pub fn unconfirmed(conn: &Connection, channel_id: Option<i64>) -> Result<Vec<UnconfirmedDelivery>> {
-    let mut stmt = conn.prepare(
+    let channel_param = conn.dialect().as_int("?1");
+    let mut stmt = conn.prepare(&format!(
         "SELECT q.id, q.channel_id, q.post_id, q.last_error, c.title, q.tg_message_ids,
                 COALESCE(q.delivery_target, c.tg_id), q.delivery_chat_id, q.delivery_username
          FROM queue q JOIN channels c ON c.id = q.channel_id
-         WHERE q.state = 'unknown' AND (?1 IS NULL OR q.channel_id = ?1) ORDER BY q.id DESC LIMIT 200",
-    )?;
-    Ok(stmt
-        .query_map([channel_id], |row| {
-            let target: String = row.get(6)?;
-            let chat: Option<i64> = row.get(7)?;
-            let username: Option<String> = row.get(8)?;
-            let username = username
-                .as_deref()
-                .or_else(|| target.strip_prefix('@'))
-                .filter(|name| {
-                    !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                });
-            let chat = chat.or_else(|| target.parse().ok());
-            let ids: Option<String> = row.get(5)?;
-            let messages = super::reputation::parse_message_ids(ids.as_deref().unwrap_or_default())
-                .into_iter()
-                .filter_map(|id| super::reputation::message_link(chat, username, id))
-                .collect();
-            Ok(UnconfirmedDelivery {
-                id: row.get(0)?,
-                channel_id: row.get(1)?,
-                post_id: row.get(2)?,
-                error: row.get(3)?,
-                channel: row.get(4)?,
-                messages,
-                public_channel: username.map(|name| format!("https://t.me/{name}")),
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+         WHERE q.state = 'unknown' AND ({channel_param} IS NULL OR q.channel_id = {channel_param})
+         ORDER BY q.id DESC LIMIT 200"
+    ))?;
+    stmt.query_map([channel_id], |row| {
+        let target: String = row.get(6)?;
+        let chat: Option<i64> = row.get(7)?;
+        let username: Option<String> = row.get(8)?;
+        let username = username
+            .as_deref()
+            .or_else(|| target.strip_prefix('@'))
+            .filter(|name| {
+                !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            });
+        let chat = chat.or_else(|| target.parse().ok());
+        let ids: Option<String> = row.get(5)?;
+        let messages = super::reputation::parse_message_ids(ids.as_deref().unwrap_or_default())
+            .into_iter()
+            .filter_map(|id| super::reputation::message_link(chat, username, id))
+            .collect();
+        Ok(UnconfirmedDelivery {
+            id: row.get(0)?,
+            channel_id: row.get(1)?,
+            post_id: row.get(2)?,
+            error: row.get(3)?,
+            channel: row.get(4)?,
+            messages,
+            public_channel: username.map(|name| format!("https://t.me/{name}")),
+        })
+    })?
+    .collect::<Result<_>>()
 }
 
 /// Channel and queue state badges for the posts on the current grid page.
@@ -292,7 +327,7 @@ pub fn card_states(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, i64, Stri
         "SELECT q.post_id, c.id, c.alias, q.state FROM queue q
          JOIN channels c ON c.id = q.channel_id WHERE q.post_id IN ({slots}) ORDER BY c.alias"
     ))?;
-    Ok(statement
+    statement
         .query_map(params_from_iter(ids), |row| {
             Ok((
                 row.get(0)?,
@@ -301,7 +336,7 @@ pub fn card_states(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, i64, Stri
                 QueueState::parse(&row.get::<_, String>(3)?),
             ))
         })?
-        .collect::<rusqlite::Result<_>>()?)
+        .collect::<Result<_>>()
 }
 
 /// Take the lease for a queue item. False when another worker got there first.
@@ -330,12 +365,12 @@ pub(crate) fn matches_target(
     post_id: i64,
     target: &str,
 ) -> Result<bool> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM queue q JOIN channels c ON c.id = q.channel_id
          WHERE q.id = ?1 AND q.post_id = ?2 AND c.tg_id = ?3)",
         params![id, post_id, target],
         |row| row.get(0),
-    )?)
+    )
 }
 
 pub fn mark_partial(
@@ -351,6 +386,7 @@ pub fn mark_partial(
             delivery_chat_id = ?3, delivery_username = ?4, lease_token = NULL, lease_at = NULL WHERE id = ?5",
         params![error, ids, chat, username, id],
     )?;
+    super::queue_alerts::rearm_unconfirmed(conn, id)?;
     Ok(())
 }
 
@@ -368,6 +404,7 @@ pub fn mark_uncertain(
             delivery_chat_id = ?2, delivery_username = ?3, lease_token = NULL, lease_at = NULL WHERE id = ?4",
         params![error, chat, username, id],
     )?;
+    super::queue_alerts::rearm_unconfirmed(conn, id)?;
     Ok(())
 }
 
@@ -417,12 +454,15 @@ pub fn mark_failed(conn: &Connection, id: i64, error: &str) -> Result<()> {
 
 /// Hand a leased item back without consuming an attempt.
 pub fn release(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
+    let updated = conn.execute(
         "UPDATE queue SET state = 'queued', lease_token = NULL, lease_at = NULL,
             attempts = MAX(attempts - 1, 0)
          WHERE id = ?1 AND state = 'sending'",
         [id],
     )?;
+    if updated > 0 {
+        super::queue_alerts::rearm_empty_for_item(conn, id)?;
+    }
     Ok(())
 }
 
@@ -444,6 +484,9 @@ pub fn requeue(conn: &Connection, id: i64) -> Result<()> {
     )?;
     if updated == 0 && get(conn, id).is_ok_and(|item| item.state == QueueState::Held) {
         return Err(Error::invalid("confirm the held post from its preview"));
+    }
+    if updated > 0 {
+        super::queue_alerts::rearm_empty_for_item(conn, id)?;
     }
     Ok(())
 }
@@ -472,13 +515,25 @@ pub fn delete(conn: &Connection, id: i64) -> Result<bool> {
 /// Those become `unknown`: never silently re-sent. A missing `lease_at` on a
 /// `sending` row is equally dead (the lease is always stamped on acquire).
 pub fn reconcile_stale(conn: &Connection, cutoff: DateTime<Utc>) -> Result<usize> {
-    Ok(conn.execute(
+    let stale = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM queue WHERE state = 'sending'
+               AND (lease_at IS NULL OR julianday(lease_at) < julianday(?1))",
+        )?;
+        stmt.query_map([fmt_ts(cutoff)], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>>>()?
+    };
+    let updated = conn.execute(
         "UPDATE queue SET state = 'unknown', lease_token = NULL,
             last_error = COALESCE(last_error, 'interrupted while sending; delivery unconfirmed')
          WHERE state = 'sending'
            AND (lease_at IS NULL OR julianday(lease_at) < julianday(?1))",
         [fmt_ts(cutoff)],
-    )?)
+    )?;
+    for id in stale {
+        super::queue_alerts::rearm_unconfirmed(conn, id)?;
+    }
+    Ok(updated)
 }
 
 /// Resolve an `unknown` item by hand.
@@ -488,7 +543,7 @@ pub fn resolve_unknown(
     delivered: bool,
     message_ids: Option<&str>,
 ) -> Result<()> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let item = get(&tx, id)?;
     if item.state != QueueState::Unknown {
         return Err(Error::invalid("only an unconfirmed send can be resolved"));
@@ -531,17 +586,18 @@ pub fn resolve_unknown(
              WHERE id = ?1",
             [id],
         )?;
+        super::queue_alerts::rearm_empty_for_item(&tx, id)?;
     }
     tx.commit()?;
     Ok(())
 }
 
 pub fn count_state(conn: &Connection, channel_id: i64, state: QueueState) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*) FROM queue WHERE channel_id = ?1 AND state = ?2",
         params![channel_id, state.as_str()],
         |row| row.get(0),
-    )?)
+    )
 }
 
 /// Queue states that mean "Telegram probably has this": a `sending` row may have
@@ -559,7 +615,7 @@ pub fn counts_submitted(conn: &Connection, tg_id: i64) -> Result<(i64, i64)> {
            FROM queue q JOIN posts p ON p.id = q.post_id
           WHERE p.submitted_by = ?1"
     );
-    Ok(conn.query_row(&sql, [tg_id], |row| Ok((row.get(0)?, row.get(1)?)))?)
+    conn.query_row(&sql, [tg_id], |row| Ok((row.get(0)?, row.get(1)?)))
 }
 pub fn counts(conn: &Connection, channel_id: i64) -> Result<Vec<(String, i64)>> {
     let mut stmt = conn.prepare(
@@ -589,19 +645,19 @@ pub fn recent_authors(conn: &Connection, channel_id: i64, limit: i64) -> Result<
 }
 
 pub fn count_sends(conn: &Connection, channel_id: i64) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*) FROM sends WHERE channel_id = ?1",
         [channel_id],
         |row| row.get(0),
-    )?)
+    )
 }
 
 pub fn sends_since(conn: &Connection, channel_id: i64, since: DateTime<Utc>) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*) FROM sends WHERE channel_id = ?1 AND ok = 1 AND sent_at >= ?2",
         params![channel_id, fmt_ts(since)],
         |row| row.get(0),
-    )?)
+    )
 }
 
 /// One row in the send audit log.
@@ -707,30 +763,29 @@ pub struct DeliveryAttempt {
 }
 
 pub fn latest_attempt(conn: &Connection, channel_id: i64) -> Result<Option<DeliveryAttempt>> {
-    Ok(conn
-        .query_row(
-            "SELECT s.id, s.post_id, s.ok, s.error, q.state FROM sends s
+    conn.query_row(
+        "SELECT s.id, s.post_id, s.ok, s.error, q.state FROM sends s
          LEFT JOIN queue q ON q.id = s.queue_id AND q.channel_id = s.channel_id
          WHERE s.channel_id = ?1 ORDER BY s.id DESC LIMIT 1",
-            [channel_id],
-            |row| {
-                let queue_state: Option<String> = row.get(4)?;
-                let state = if get_bool(row, "ok")? {
-                    "Sent"
-                } else if queue_state.as_deref() == Some("unknown") {
-                    "Delivery unconfirmed"
-                } else {
-                    "Failed"
-                };
-                Ok(DeliveryAttempt {
-                    id: row.get(0)?,
-                    post_id: row.get(1)?,
-                    state,
-                    error: row.get(3)?,
-                })
-            },
-        )
-        .optional()?)
+        [channel_id],
+        |row| {
+            let queue_state: Option<String> = row.get(4)?;
+            let state = if get_bool(row, "ok")? {
+                "Sent"
+            } else if queue_state.as_deref() == Some("unknown") {
+                "Delivery unconfirmed"
+            } else {
+                "Failed"
+            };
+            Ok(DeliveryAttempt {
+                id: row.get(0)?,
+                post_id: row.get(1)?,
+                state,
+                error: row.get(3)?,
+            })
+        },
+    )
+    .optional()
 }
 
 pub fn recent_sends(conn: &Connection, limit: i64) -> Result<Vec<crate::model::SendLog>> {
@@ -759,8 +814,8 @@ pub fn send_stats_since(
     channel_id: i64,
     since: DateTime<Utc>,
 ) -> Result<SendStats> {
-    Ok(conn.query_row(
-        "SELECT COALESCE(SUM(ok = 1), 0), COALESCE(SUM(ok = 0), 0)
+    conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN ok = 1 THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0)
          FROM sends WHERE channel_id = ?1 AND sent_at >= ?2",
         params![channel_id, fmt_ts(since)],
         |row| {
@@ -769,7 +824,7 @@ pub fn send_stats_since(
                 failed: row.get(1)?,
             })
         },
-    )?)
+    )
 }
 
 pub fn recent_sends_for(
@@ -790,7 +845,7 @@ pub fn recent_sends_for(
     Ok(out)
 }
 
-fn send_from_row(row: &Row<'_>) -> rusqlite::Result<crate::model::SendLog> {
+fn send_from_row(row: &Row) -> Result<crate::model::SendLog> {
     Ok(crate::model::SendLog {
         id: row.get("id")?,
         channel_id: row.get("channel_id")?,

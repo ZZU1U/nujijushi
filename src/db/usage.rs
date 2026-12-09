@@ -1,7 +1,7 @@
 //! Per-user daily quota counters.
 
+use crate::db::sql::{Connection, params};
 use chrono::Utc;
-use rusqlite::{Connection, params};
 
 use crate::error::Result;
 
@@ -12,9 +12,10 @@ pub fn today() -> String {
 /// Count one action for `tg_id` today. `false` when the quota is already used up.
 pub fn bump(conn: &Connection, tg_id: i64, kind: &str, limit: u32) -> Result<bool> {
     let day = today();
+    let usage = conn.dialect().quote("usage");
     let current: i64 = conn
         .query_row(
-            "SELECT count FROM usage WHERE tg_id = ?1 AND day = ?2 AND kind = ?3",
+            &format!("SELECT count FROM {usage} WHERE tg_id = ?1 AND day = ?2 AND kind = ?3"),
             params![tg_id, day, kind],
             |row| row.get(0),
         )
@@ -22,19 +23,30 @@ pub fn bump(conn: &Connection, tg_id: i64, kind: &str, limit: u32) -> Result<boo
     if limit > 0 && current as u32 >= limit {
         return Ok(false);
     }
-    conn.execute(
-        "INSERT INTO usage (tg_id, day, kind, count) VALUES (?1, ?2, ?3, 1)
-         ON CONFLICT (tg_id, day, kind) DO UPDATE SET count = count + 1",
+    // INSERT OR IGNORE + UPDATE keeps the increment portable: PostgreSQL
+    // cannot disambiguate an unqualified `count` inside DO UPDATE, and MySQL
+    // has no conditional ON DUPLICATE KEY UPDATE form we would need elsewhere.
+    let inserted = conn.execute(
+        &format!("INSERT OR IGNORE INTO {usage} (tg_id, day, kind, count) VALUES (?1, ?2, ?3, 1)"),
         params![tg_id, day, kind],
     )?;
+    if inserted == 0 {
+        conn.execute(
+            &format!(
+                "UPDATE {usage} SET count = count + 1 WHERE tg_id = ?1 AND day = ?2 AND kind = ?3"
+            ),
+            params![tg_id, day, kind],
+        )?;
+    }
     Ok(true)
 }
 
 pub fn count(conn: &Connection, tg_id: i64, kind: &str) -> Result<u32> {
     let day = today();
+    let usage = conn.dialect().quote("usage");
     let current: i64 = conn
         .query_row(
-            "SELECT count FROM usage WHERE tg_id = ?1 AND day = ?2 AND kind = ?3",
+            &format!("SELECT count FROM {usage} WHERE tg_id = ?1 AND day = ?2 AND kind = ?3"),
             params![tg_id, day, kind],
             |row| row.get(0),
         )
@@ -45,9 +57,12 @@ pub fn count(conn: &Connection, tg_id: i64, kind: &str) -> Result<u32> {
 /// Give one unit back when the action it paid for could not start.
 pub fn refund(conn: &Connection, tg_id: i64, kind: &str) -> Result<()> {
     let day = today();
+    let usage = conn.dialect().quote("usage");
     conn.execute(
-        "UPDATE usage SET count = MAX(count - 1, 0)
-         WHERE tg_id = ?1 AND day = ?2 AND kind = ?3",
+        &format!(
+            "UPDATE {usage} SET count = MAX(count - 1, 0)
+             WHERE tg_id = ?1 AND day = ?2 AND kind = ?3"
+        ),
         params![tg_id, day, kind],
     )?;
     Ok(())

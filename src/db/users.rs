@@ -1,7 +1,7 @@
 //! Bot users and their roles (config admins always win at resolution time).
+use crate::db::sql::{Connection, OptionalExtension, Row, params};
 
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::config::AccessConfig;
 use crate::error::Result;
@@ -31,7 +31,7 @@ impl User {
 
 const COLUMNS: &str = "tg_id, username, first_name, role, created_at, last_seen_at";
 
-fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
+fn from_row(row: &Row) -> Result<User> {
     Ok(User {
         tg_id: row.get("tg_id")?,
         username: row.get("username")?,
@@ -43,13 +43,12 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
 }
 
 pub fn get(conn: &Connection, tg_id: i64) -> Result<Option<User>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM users WHERE tg_id = ?1"),
-            [tg_id],
-            from_row,
-        )
-        .optional()?)
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM users WHERE tg_id = ?1"),
+        [tg_id],
+        from_row,
+    )
+    .optional()
 }
 
 pub(super) fn is_admin(conn: &Connection, access: &AccessConfig, tg_id: i64) -> Result<bool> {
@@ -100,7 +99,7 @@ pub fn list(conn: &Connection, limit: i64) -> Result<Vec<User>> {
 }
 
 pub fn count(conn: &Connection) -> Result<i64> {
-    Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?)
+    conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
 }
 
 #[cfg(test)]

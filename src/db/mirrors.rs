@@ -2,8 +2,10 @@
 
 use std::collections::HashSet;
 
+use crate::db::sql::{
+    Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter,
+};
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::error::Result;
 
@@ -29,7 +31,7 @@ impl Mirror {
 
 const COLUMNS: &str = "post_id, sink, state, external_id, bytes, attempts, error";
 
-fn from_row(row: &Row<'_>) -> rusqlite::Result<Mirror> {
+fn from_row(row: &Row) -> Result<Mirror> {
     Ok(Mirror {
         post_id: row.get("post_id")?,
         sink: row.get("sink")?,
@@ -43,15 +45,24 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Mirror> {
 
 /// Queue a post for a sink unless it is already there or already done.
 pub fn enqueue(conn: &Connection, post_id: i64, sink: &str) -> Result<bool> {
+    // No conditional upsert: MySQL has no `ON DUPLICATE KEY UPDATE … WHERE`,
+    // and PostgreSQL needs the target qualifier that MySQL rejects. Insert, then
+    // reopen the row unless the sink already holds it.
+    let now = fmt_ts(Utc::now());
     let inserted = conn.execute(
-        "INSERT INTO mirrors (post_id, sink, state, updated_at) VALUES (?1, ?2, 'pending', ?3)
-         ON CONFLICT (post_id, sink) DO UPDATE SET
-            state = CASE WHEN mirrors.state = 'done' THEN 'done' ELSE 'pending' END,
-            updated_at = excluded.updated_at
-         WHERE mirrors.state != 'done'",
-        params![post_id, sink, fmt_ts(Utc::now())],
+        "INSERT OR IGNORE INTO mirrors (post_id, sink, state, updated_at)
+         VALUES (?1, ?2, 'pending', ?3)",
+        params![post_id, sink, now],
     )?;
-    Ok(inserted > 0)
+    if inserted > 0 {
+        return Ok(true);
+    }
+    let reopened = conn.execute(
+        "UPDATE mirrors SET state = 'pending', updated_at = ?3
+         WHERE post_id = ?1 AND sink = ?2 AND state <> 'done'",
+        params![post_id, sink, now],
+    )?;
+    Ok(reopened > 0)
 }
 
 /// Queue several posts for the given sinks, returning how many mirror rows
@@ -69,13 +80,12 @@ pub fn enqueue_many(conn: &Connection, post_ids: &[i64], sinks: &[&str]) -> Resu
 }
 
 pub fn get(conn: &Connection, post_id: i64, sink: &str) -> Result<Option<Mirror>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM mirrors WHERE post_id = ?1 AND sink = ?2"),
-            params![post_id, sink],
-            from_row,
-        )
-        .optional()?)
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM mirrors WHERE post_id = ?1 AND sink = ?2"),
+        params![post_id, sink],
+        from_row,
+    )
+    .optional()
 }
 
 /// A failed upload is retried only after this delay. Without it a permanently
@@ -94,11 +104,12 @@ pub(crate) fn pending_at(
     limit: i64,
     now: DateTime<Utc>,
 ) -> Result<Vec<Mirror>> {
+    let sink_param = conn.dialect().as_text("?1");
     let sql = format!(
         "SELECT {COLUMNS} FROM mirrors
          WHERE (state = 'pending'
                 OR (state = 'failed' AND julianday(updated_at) <= julianday(?2)))
-           AND (?1 IS NULL OR sink = ?1)
+           AND ({sink_param} IS NULL OR sink = {sink_param})
          ORDER BY CASE state WHEN 'pending' THEN 0 ELSE 1 END, post_id, sink
          LIMIT {}",
         limit.max(1)
@@ -106,7 +117,7 @@ pub(crate) fn pending_at(
     let cutoff = fmt_ts(now - Duration::seconds(FAILED_RETRY_SECS));
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![sink, cutoff], from_row)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    rows.collect::<Result<Vec<_>>>()
 }
 
 pub fn mark_done(
@@ -171,11 +182,11 @@ pub fn block_empty(conn: &Connection, post_id: i64, sink: &str) -> Result<()> {
 }
 
 pub fn has_blocked(conn: &Connection, post_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM mirrors WHERE post_id = ?1 AND state = 'blocked')",
         [post_id],
         |row| row.get(0),
-    )?)
+    )
 }
 
 pub fn unblock(conn: &Connection, post_id: i64) -> Result<()> {
@@ -229,7 +240,7 @@ pub fn record_files(
 ) -> Result<()> {
     // `new_unchecked` is the established pattern for `&Connection` helpers
     // (see `BlobStore::gc_matching`); the caller owns the db lock.
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     record_files_in(&tx, post_id, sink, plan)?;
     tx.commit()?;
     Ok(())
@@ -242,25 +253,31 @@ fn record_files_in(
     sink: &str,
     plan: &[super::archive::PlannedFile<'_>],
 ) -> Result<()> {
-    let payload = serde_json::to_string(
-        &plan
-            .iter()
-            .map(|file| {
-                serde_json::json!({
-                    "role": file.role, "hash": file.blob_hash, "key": file.object_key
-                })
-            })
-            .collect::<Vec<_>>(),
-    )?;
+    let mut values = vec![
+        crate::db::sql::Value::Integer(post_id),
+        crate::db::sql::Value::Text(sink.to_string()),
+    ];
+    for file in plan {
+        values.push(crate::db::sql::Value::Text(file.role.to_string()));
+        values.push(crate::db::sql::Value::Text(file.blob_hash.to_string()));
+        values.push(crate::db::sql::Value::Text(file.object_key.to_string()));
+    }
+    // An empty plan re-records nothing, so every pending ledger row for the
+    // post/sink goes (the old json_each form behaved the same way).
+    let exclusion = if plan.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " AND (mirror_files.role, mirror_files.blob_hash, mirror_files.object_key) NOT IN {}",
+            crate::db::sql::tuple_in_list(3, plan.len(), 3)
+        )
+    };
     conn.execute(
-        "DELETE FROM mirror_files WHERE post_id = ?1 AND sink = ?2
-         AND archived_at IS NULL
-         AND NOT EXISTS (
-             SELECT 1 FROM json_each(?3) j
-              WHERE j.value ->> '$.role' = mirror_files.role
-                AND j.value ->> '$.hash' = mirror_files.blob_hash
-                AND j.value ->> '$.key' = mirror_files.object_key)",
-        params![post_id, sink, payload],
+        &format!(
+            "DELETE FROM mirror_files WHERE post_id = ?1 AND sink = ?2
+             AND archived_at IS NULL{exclusion}"
+        ),
+        values,
     )?;
     let mut insert = conn.prepare(
         "INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes)
@@ -293,7 +310,7 @@ pub fn complete_upload(
     bytes: i64,
     plan: &[super::archive::PlannedFile<'_>],
 ) -> Result<()> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     mark_done(&tx, post_id, sink, external_id, bytes)?;
     record_files_in(&tx, post_id, sink, plan)?;
     tx.commit()?;
@@ -387,7 +404,7 @@ pub fn files(conn: &Connection, post_id: i64, sink: &str) -> Result<Vec<MirrorFi
             archived_at: row.get(4)?,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    rows.collect::<Result<_>>()
 }
 
 /// The files one sink holds for a post, any role.
@@ -406,7 +423,7 @@ pub fn files_by_post(conn: &Connection, post_id: i64) -> Result<Vec<MirrorFileRo
             archived_at: row.get(4)?,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    rows.collect::<Result<_>>()
 }
 
 /// One exact place a restorable sink is recorded to hold a blob:
@@ -427,20 +444,22 @@ pub fn copies_of_hash(conn: &Connection, hash: &str, sinks: &[&str]) -> Result<V
     if sinks.is_empty() {
         return Ok(Vec::new());
     }
-    let sinks = serde_json::to_string(sinks)?;
-    let mut stmt = conn.prepare(
+    let mut values: Vec<&str> = vec![hash];
+    values.extend(sinks.iter().copied());
+    let mut stmt = conn.prepare(&format!(
         "SELECT DISTINCT sink, object_key FROM mirror_files
           WHERE blob_hash = ?1
-            AND sink IN (SELECT value FROM json_each(?2))
+            AND sink IN {}
           ORDER BY sink, object_key",
-    )?;
-    let rows = stmt.query_map(params![hash, sinks], |row| {
+        crate::db::sql::in_list(2, sinks.len())
+    ))?;
+    let rows = stmt.query_map(params_from_iter(values), |row| {
         Ok(MirrorCopy {
             sink: row.get(0)?,
             object_key: row.get(1)?,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    rows.collect::<Result<_>>()
 }
 
 /// The subset of `hashes` that at least one of `sinks` records as an exact
@@ -453,26 +472,30 @@ pub fn recorded_hashes(
     if hashes.is_empty() || sinks.is_empty() {
         return Ok(HashSet::new());
     }
-    let hashes = serde_json::to_string(hashes)?;
-    let sinks = serde_json::to_string(sinks)?;
-    let mut stmt = conn.prepare(
+    let sink_start = 1;
+    let hash_start = sink_start + sinks.len();
+    let mut values: Vec<&str> = sinks.to_vec();
+    values.extend(hashes.iter().copied());
+    let mut stmt = conn.prepare(&format!(
         "SELECT DISTINCT blob_hash FROM mirror_files
-          WHERE sink IN (SELECT value FROM json_each(?1))
-            AND blob_hash IN (SELECT value FROM json_each(?2))",
-    )?;
-    let rows = stmt.query_map(params![sinks, hashes], |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+          WHERE sink IN {}
+            AND blob_hash IN {}",
+        crate::db::sql::in_list(sink_start, sinks.len()),
+        crate::db::sql::in_list(hash_start, hashes.len())
+    ))?;
+    let rows = stmt.query_map(params_from_iter(values), |row| row.get(0))?;
+    rows.collect::<Result<_>>()
 }
 
 /// Set a completed mirror back to pending so it re-uploads, e.g. after a
 /// gallery edit changed what the sink should hold. Returns how many rows
 /// were reset.
 pub fn requeue_post(conn: &Connection, post_id: i64) -> Result<usize> {
-    Ok(conn.execute(
+    conn.execute(
         "UPDATE mirrors SET state = 'pending', error = NULL, updated_at = ?2
           WHERE post_id = ?1 AND state = 'done'",
         params![post_id, fmt_ts(Utc::now())],
-    )?)
+    )
 }
 
 /// Reset completed mirrors so they re-upload and rebuild their file ledger
@@ -489,23 +512,25 @@ pub fn requeue_done_scoped(
     post: Option<i64>,
     limit: i64,
 ) -> Result<usize> {
-    let mut stmt = conn.prepare(
+    // No rowid and no RETURNING: the composite key selects the batch and the
+    // affected-row count is the answer (MySQL needs the derived table so the
+    // LIMIT is allowed inside the subquery).
+    let sink_param = conn.dialect().as_text("?1");
+    let post_param = conn.dialect().as_int("?2");
+    let sql = format!(
         "UPDATE mirrors SET state = 'pending', error = NULL, updated_at = ?4
-          WHERE rowid IN (
-              SELECT rowid FROM mirrors
-               WHERE state = 'done'
-                 AND (?1 IS NULL OR sink = ?1)
-                 AND (?2 IS NULL OR post_id = ?2)
-               ORDER BY updated_at, post_id, sink
-               LIMIT ?3
-          )
-          RETURNING post_id",
-    )?;
-    let rows = stmt.query_map(
-        params![sink, post, limit.max(1), fmt_ts(Utc::now())],
-        |row| row.get::<_, i64>(0),
-    )?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.len())
+          WHERE (post_id, sink) IN (
+              SELECT post_id, sink FROM (
+                  SELECT post_id, sink FROM mirrors
+                   WHERE state = 'done'
+                     AND ({sink_param} IS NULL OR sink = {sink_param})
+                     AND ({post_param} IS NULL OR post_id = {post_param})
+                   ORDER BY updated_at, post_id, sink
+                   LIMIT ?3
+              ) AS queued
+          )"
+    );
+    conn.execute(&sql, params![sink, post, limit.max(1), fmt_ts(Utc::now())])
 }
 
 /// How many completed mirrors `storage sync --refresh --dry-run` would reset
@@ -516,15 +541,19 @@ pub fn refresh_target_count(
     post: Option<i64>,
     limit: i64,
 ) -> Result<usize> {
+    let sink_param = conn.dialect().as_text("?1");
+    let post_param = conn.dialect().as_int("?2");
     let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM (
-             SELECT rowid FROM mirrors
-              WHERE state = 'done'
-                AND (?1 IS NULL OR sink = ?1)
-                AND (?2 IS NULL OR post_id = ?2)
-              ORDER BY updated_at, post_id, sink
-              LIMIT ?3
-         )",
+        &format!(
+            "SELECT COUNT(*) FROM (
+                 SELECT post_id FROM mirrors
+                  WHERE state = 'done'
+                    AND ({sink_param} IS NULL OR sink = {sink_param})
+                    AND ({post_param} IS NULL OR post_id = {post_param})
+                  ORDER BY updated_at, post_id, sink
+                  LIMIT ?3
+             ) AS scoped"
+        ),
         params![sink, post, limit.max(1)],
         |row| row.get::<_, i64>(0),
     )?;
@@ -553,13 +582,32 @@ pub fn backfill_targets(
     only_post: Option<i64>,
     limit: i64,
 ) -> Result<Vec<i64>> {
-    let sinks = serde_json::to_string(sinks)?;
-    let restorable = serde_json::to_string(restorable)?;
-    let mut stmt = conn.prepare(
-        "WITH wanted(sink) AS (SELECT value FROM json_each(?1)),
-              restore(sink) AS (SELECT value FROM json_each(?2))
+    let restore_start = 1 + sinks.len();
+    let only_post_at = restore_start + restorable.len();
+    let limit_at = only_post_at + 1;
+    let only_post_param = conn.dialect().as_int(&format!("?{only_post_at}"));
+    let wanted_cte = crate::db::sql::cte_values("sink", 1, sinks.len());
+    let restore_cte = crate::db::sql::cte_values("sink", restore_start, restorable.len());
+    let mut values: Vec<crate::db::sql::Value> = Vec::new();
+    values.extend(
+        sinks
+            .iter()
+            .map(|sink| crate::db::sql::Value::Text((*sink).to_string())),
+    );
+    values.extend(
+        restorable
+            .iter()
+            .map(|sink| crate::db::sql::Value::Text((*sink).to_string())),
+    );
+    values.push(only_post.map_or(crate::db::sql::Value::Null, |id| {
+        crate::db::sql::Value::Integer(id)
+    }));
+    values.push(crate::db::sql::Value::Integer(limit.max(1)));
+    let mut stmt = conn.prepare(&format!(
+        "WITH wanted(sink) AS ({wanted_cte}),
+              restore(sink) AS ({restore_cte})
          SELECT p.id FROM posts p
-          WHERE (?3 IS NULL OR p.id = ?3)
+          WHERE ({only_post_param} IS NULL OR p.id = {only_post_param})
             AND (
               EXISTS (SELECT 1 FROM wanted w
                        WHERE NOT EXISTS (
@@ -577,12 +625,10 @@ pub fn backfill_targets(
                      (SELECT MAX(m.updated_at) FROM mirrors m WHERE m.post_id = p.id),
                      ''),
                    p.imported_at, p.id
-          LIMIT ?4",
-    )?;
-    let rows = stmt.query_map(params![sinks, restorable, only_post, limit.max(1)], |row| {
-        row.get::<_, i64>(0)
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+          LIMIT ?{limit_at}"
+    ))?;
+    let rows = stmt.query_map(values, |row| row.get::<_, i64>(0))?;
+    rows.collect::<Result<Vec<_>>>()
 }
 
 /// Re-open completed restorable mirrors whose file ledger is entirely missing,
@@ -592,22 +638,30 @@ pub fn requeue_unbackfilled(conn: &Connection, post_ids: &[i64], sinks: &[&str])
     if post_ids.is_empty() || sinks.is_empty() {
         return Ok(0);
     }
-    let posts = serde_json::to_string(post_ids)?;
-    let sinks = serde_json::to_string(sinks)?;
-    let mut stmt = conn.prepare(
-        "UPDATE mirrors SET state = 'pending', error = NULL, updated_at = ?3
+    let sink_start = 1 + post_ids.len();
+    let updated_at = post_ids.len() + sinks.len() + 1;
+    let mut values: Vec<crate::db::sql::Value> = post_ids
+        .iter()
+        .map(|id| crate::db::sql::Value::Integer(*id))
+        .chain(
+            sinks
+                .iter()
+                .map(|sink| crate::db::sql::Value::Text((*sink).to_string())),
+        )
+        .collect();
+    values.push(crate::db::sql::Value::Text(fmt_ts(Utc::now())));
+    let sql = format!(
+        "UPDATE mirrors SET state = 'pending', error = NULL, updated_at = ?{updated_at}
           WHERE state = 'done'
-            AND post_id IN (SELECT value FROM json_each(?1))
-            AND sink IN (SELECT value FROM json_each(?2))
+            AND post_id IN {}
+            AND sink IN {}
             AND NOT EXISTS (
               SELECT 1 FROM mirror_files f
-               WHERE f.post_id = mirrors.post_id AND f.sink = mirrors.sink)
-          RETURNING post_id",
-    )?;
-    let rows = stmt.query_map(params![posts, sinks, fmt_ts(Utc::now())], |row| {
-        row.get::<_, i64>(0)
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.len())
+               WHERE f.post_id = mirrors.post_id AND f.sink = mirrors.sink)",
+        crate::db::sql::in_list(1, post_ids.len()),
+        crate::db::sql::in_list(sink_start, sinks.len())
+    );
+    conn.execute(&sql, values)
 }
 
 /// One ledger file considered by `storage remote rm`.
@@ -632,7 +686,8 @@ pub fn files_for_cleanup(
     post: Option<i64>,
     include_published: bool,
 ) -> Result<Vec<CleanupRow>> {
-    let mut stmt = conn.prepare(
+    let post_param = conn.dialect().as_int("?2");
+    let mut stmt = conn.prepare(&format!(
         "SELECT post_id, role, blob_hash, object_key, bytes,
                 (SELECT COUNT(*) FROM mirror_files o
                   WHERE o.post_id = mirror_files.post_id
@@ -640,17 +695,17 @@ pub fn files_for_cleanup(
                     AND o.blob_hash = mirror_files.blob_hash) AS other_copies
            FROM mirror_files
           WHERE sink = ?1
-            AND (?2 IS NULL OR post_id = ?2)
+            AND ({post_param} IS NULL OR post_id = {post_param})
             AND (role = ?3
-                 OR (?4 AND role = 'published'
+                 OR (?4 = 1 AND role = 'published'
                      AND (EXISTS (SELECT 1 FROM media_merges g
                                    WHERE g.post_id = mirror_files.post_id
                                      AND g.blob_hash = mirror_files.blob_hash)
                           OR EXISTS (SELECT 1 FROM media_compressions c
                                        WHERE c.post_id = mirror_files.post_id
                                          AND c.blob_hash = mirror_files.blob_hash))))
-          ORDER BY post_id, object_key",
-    )?;
+          ORDER BY post_id, object_key"
+    ))?;
     let rows = stmt.query_map(params![sink, post, role, include_published], |row| {
         Ok(CleanupRow {
             post_id: row.get(0)?,
@@ -661,7 +716,7 @@ pub fn files_for_cleanup(
             other_copies: row.get(5)?,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    rows.collect::<Result<_>>()
 }
 
 /// Forget the ledger rows of files deleted from one sink.
@@ -670,24 +725,24 @@ pub fn remove_files(
     sink: &str,
     files: &[(i64, &str, &str, &str)],
 ) -> Result<usize> {
-    let payload = serde_json::to_string(
-        &files
-            .iter()
-            .map(|(post_id, role, hash, key)| {
-                serde_json::json!({
-                    "post": post_id, "role": role, "hash": hash, "key": key
-                })
-            })
-            .collect::<Vec<_>>(),
-    )?;
+    if files.is_empty() {
+        return Ok(0);
+    }
+    let mut values = vec![crate::db::sql::Value::Text(sink.to_string())];
+    for (post_id, role, hash, key) in files {
+        values.push(crate::db::sql::Value::Integer(*post_id));
+        values.push(crate::db::sql::Value::Text((*role).to_string()));
+        values.push(crate::db::sql::Value::Text((*hash).to_string()));
+        values.push(crate::db::sql::Value::Text((*key).to_string()));
+    }
     let removed = conn.execute(
-        "DELETE FROM mirror_files WHERE sink = ?1 AND EXISTS (
-             SELECT 1 FROM json_each(?2) j
-              WHERE j.value ->> '$.post' = mirror_files.post_id
-                AND j.value ->> '$.role' = mirror_files.role
-                AND j.value ->> '$.hash' = mirror_files.blob_hash
-                AND j.value ->> '$.key' = mirror_files.object_key)",
-        params![sink, payload],
+        &format!(
+            "DELETE FROM mirror_files WHERE sink = ?1
+             AND (mirror_files.post_id, mirror_files.role, mirror_files.blob_hash, mirror_files.object_key)
+                 IN {}",
+            crate::db::sql::tuple_in_list(2, files.len(), 4)
+        ),
+        values,
     )?;
     Ok(removed)
 }
@@ -1250,7 +1305,7 @@ mod tests {
                 let mut stmt =
                     conn.prepare("SELECT post_id, state FROM mirrors ORDER BY post_id")?;
                 let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                rows.collect::<Result<Vec<_>>>()
             })
             .unwrap();
         assert_eq!(

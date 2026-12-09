@@ -1,4 +1,5 @@
 //! Admin pages for watched feeds and duplicate review.
+use crate::db::sql::Connection;
 
 use std::sync::Arc;
 
@@ -309,7 +310,7 @@ pub async fn retry_duplicates(
 }
 
 fn post_side(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     id: i64,
     channels: &[crate::model::Channel],
 ) -> Result<DuplicatePost> {

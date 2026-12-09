@@ -1,4 +1,5 @@
 //! Command handlers. Everything the bot can do is one method here.
+use crate::db::sql::TransactionBehavior;
 
 use crate::bot::Bot;
 use crate::bot::access::{Access, Perm, QuotaKind, Role};
@@ -885,8 +886,7 @@ impl<'a> Bot<'a> {
             .state
             .db
             .call(move |conn| {
-                let tx =
-                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 for id in ids {
                     crate::db::reputation::review(
                         &tx,

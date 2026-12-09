@@ -157,7 +157,7 @@ async fn failures_are_recorded_and_retried() {
             move |conn| {
                 conn.execute(
                     "UPDATE mirrors SET updated_at = ?1 WHERE post_id = ?2 AND sink = 'local'",
-                    rusqlite::params![
+                    nujijushi::params![
                         nujijushi::db::fmt_ts(
                             chrono::Utc::now()
                                 - chrono::Duration::seconds(
@@ -564,12 +564,12 @@ async fn confirm_old_send(state: &AppState, post_id: i64, channel_id: i64, days_
             let at = fmt_ts(chrono::Utc::now() - chrono::Duration::days(days_ago));
             conn.execute(
                 "UPDATE posts SET imported_at = ?2 WHERE id = ?1",
-                rusqlite::params![post_id, at],
+                nujijushi::params![post_id, at],
             )?;
             conn.execute(
                 "INSERT INTO queue (post_id, channel_id, state, sent_at, added_at)
                  VALUES (?1, ?2, 'sent', ?3, ?3)",
-                rusqlite::params![post_id, channel_id, at],
+                nujijushi::params![post_id, channel_id, at],
             )?;
             Ok(())
         })
@@ -591,7 +591,7 @@ async fn post_blobs(state: &AppState, post_id: i64) -> Vec<(String, String, std:
                 .query_map([post_id], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+                .collect::<nujijushi::error::Result<Vec<_>>>()?;
             Ok(rows)
         })
         .await
@@ -982,18 +982,18 @@ secret_key = "s"
                 let hash = "ab".repeat(32);
                 conn.execute(
                     "INSERT OR IGNORE INTO blobs (hash, ext, bytes, created_at) VALUES (?1, 'png', 3, '2026-01-01')",
-                    rusqlite::params![hash],
+                    nujijushi::params![hash],
                 )?;
                 // the compressed rendition replaced the published panel
                 conn.execute(
                     "INSERT INTO media_compressions (post_id, first_ordinal, blob_hash, width, height)
                      VALUES (?1, 1, ?2, 8, 8)",
-                    rusqlite::params![post_id, published_hash],
+                    nujijushi::params![post_id, published_hash],
                 )?;
                 conn.execute(
                     "INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes)
                      VALUES (?1, 's3', 'edits', ?2, ?3, 3)",
-                    rusqlite::params![post_id, hash, key.trim_start_matches("/art/nujijushi/")],
+                    nujijushi::params![post_id, hash, key.trim_start_matches("/art/nujijushi/")],
                 )?;
                 Ok(())
             }
@@ -1154,7 +1154,7 @@ async fn seed_posts(state: &AppState, channel_id: i64, specs: &[SeedPost]) -> Ve
                 conn.execute(
                     "INSERT OR IGNORE INTO blobs (hash, ext, bytes, created_at)
                      VALUES (?1, 'png', 10, ?2)",
-                    rusqlite::params![hash, imported],
+                    nujijushi::params![hash, imported],
                 )?;
                 let mut post = NormalizedPost::new("pixiv", source_id.clone());
                 post.title = Some("x".into());
@@ -1173,13 +1173,13 @@ async fn seed_posts(state: &AppState, channel_id: i64, specs: &[SeedPost]) -> Ve
                 let (id, _) = nujijushi::db::posts::upsert(conn, &post, &media)?;
                 conn.execute(
                     "UPDATE posts SET imported_at = ?2, updated_at = ?2 WHERE id = ?1",
-                    rusqlite::params![id, imported],
+                    nujijushi::params![id, imported],
                 )?;
                 let sent = fmt_ts(chrono::Utc::now() - chrono::Duration::days(*days_ago));
                 conn.execute(
                     "INSERT INTO queue (post_id, channel_id, state, sent_at, added_at)
                      VALUES (?1, ?2, 'sent', ?3, ?3)",
-                    rusqlite::params![id, channel_id, sent],
+                    nujijushi::params![id, channel_id, sent],
                 )?;
                 if *ledger {
                     let key = format!("pixiv/unknown/{source_id}/00.png");
@@ -1187,14 +1187,14 @@ async fn seed_posts(state: &AppState, channel_id: i64, specs: &[SeedPost]) -> Ve
                         "INSERT INTO mirror_files
                          (post_id, sink, role, blob_hash, object_key, bytes)
                          VALUES (?1, 'local', 'published', ?2, ?3, 10)",
-                        rusqlite::params![id, hash, key],
+                        nujijushi::params![id, hash, key],
                     )?;
                 }
                 if *legacy_done {
                     conn.execute(
                         "INSERT INTO mirrors (post_id, sink, state, updated_at)
                          VALUES (?1, 'local', 'done', ?2)",
-                        rusqlite::params![id, sent],
+                        nujijushi::params![id, sent],
                     )?;
                 }
                 ids.push(id);
@@ -1376,12 +1376,12 @@ async fn a_shared_blob_across_the_limit_is_marked_for_every_owner() {
         .state
         .db
         .call(move |conn| {
-            Ok(conn.query_row(
+            conn.query_row(
                 "SELECT COUNT(*) FROM mirror_files
                   WHERE post_id IN (?1, ?2) AND archived_at IS NULL",
-                rusqlite::params![a, b],
+                nujijushi::params![a, b],
                 |row| row.get(0),
-            )?)
+            )
         })
         .await
         .unwrap();
@@ -1420,12 +1420,12 @@ async fn an_unmirrored_owner_keeps_a_shared_blob_even_inside_the_limit() {
         .state
         .db
         .call(move |conn| {
-            Ok(conn.query_row(
+            conn.query_row(
                 "SELECT COUNT(*) FROM mirror_files
                   WHERE post_id IN (?1, ?2) AND archived_at IS NOT NULL",
-                rusqlite::params![a, b],
+                nujijushi::params![a, b],
                 |row| row.get(0),
-            )?)
+            )
         })
         .await
         .unwrap();
@@ -1454,12 +1454,12 @@ async fn an_unmirrored_owner_keeps_a_shared_blob_even_inside_the_limit() {
         .state
         .db
         .call(move |conn| {
-            Ok(conn.query_row(
+            conn.query_row(
                 "SELECT COUNT(*) FROM mirror_files
                   WHERE post_id IN (?1, ?2) AND archived_at IS NOT NULL",
-                rusqlite::params![a, b],
+                nujijushi::params![a, b],
                 |row| row.get(0),
-            )?)
+            )
         })
         .await
         .unwrap();
@@ -1542,12 +1542,12 @@ async fn a_failed_unlink_clears_every_shared_mark_and_reports_nothing_freed() {
         .state
         .db
         .call(move |conn| {
-            Ok(conn.query_row(
+            conn.query_row(
                 "SELECT COUNT(*) FROM mirror_files
                   WHERE post_id IN (?1, ?2) AND archived_at IS NULL",
-                rusqlite::params![a, b],
+                nujijushi::params![a, b],
                 |row| row.get(0),
-            )?)
+            )
         })
         .await
         .unwrap();

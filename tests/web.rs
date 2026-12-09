@@ -2759,7 +2759,7 @@ async fn mirrored_sent_post(h: &mut Harness, label: &str) -> i64 {
         .with(|conn| {
             conn.execute(
                 "UPDATE posts SET imported_at = ?1 WHERE id = ?2",
-                rusqlite::params![(sent - chrono::Duration::days(1)).to_rfc3339(), post_id],
+                nujijushi::params![(sent - chrono::Duration::days(1)).to_rfc3339(), post_id],
             )?;
             let queue = nujijushi::db::queue::enqueue_new(conn, post_id, channel.id, 0)?.unwrap();
             nujijushi::db::queue::mark_sent(conn, queue, "11", sent)
@@ -3004,7 +3004,7 @@ async fn sent_cleanup_keeps_batch_edits_hides_and_saved_tags_and_rechecks_the_pr
     let id = archive_test_images(&h.state, "local", "sent", &input);
     archive_test_images(&h.state, "local", "shared", &[(&shared, "png")]);
     let original = h.state.db.with(|conn| posts::get(conn, id)).unwrap();
-    let version = |conn: &rusqlite::Connection| gallery::current_revision(conn, id);
+    let version = |conn: &nujijushi::db::sql::Connection<'_>| gallery::current_revision(conn, id);
     let old_version = h.state.db.with(|conn| version(conn)).unwrap();
     let merge = nujijushi::jobs::create_merge_media_job(
         &h.state,
@@ -3281,11 +3281,11 @@ async fn duplicate_index_retries_missing_blobs_and_reports_progress_across_resta
         reopened
             .db
             .with(|conn| {
-                Ok(conn.query_row(
+                conn.query_row(
                     "SELECT attempts FROM duplicate_fingerprint_failures",
                     [],
                     |row| row.get::<_, i64>(0),
-                )?)
+                )
             })
             .unwrap()
     };
@@ -5619,7 +5619,7 @@ async fn a_stale_sending_row_is_resolvable_from_the_queue_page() {
             conn.execute(
                 "UPDATE queue SET state = 'sending', lease_token = 'dead', lease_at = ?1
                  WHERE id = ?2",
-                rusqlite::params![
+                nujijushi::params![
                     (chrono::Utc::now() - chrono::Duration::hours(1))
                         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                     queue_id
@@ -6787,9 +6787,9 @@ async fn job_elapsed_time_excludes_queue_wait_and_stops_at_completion() {
             let pending = job_db::create(conn, "import", "pending", 0)?;
             conn.execute(
                 "UPDATE jobs SET created_at = ?1, started_at = ?2, updated_at = ?3 WHERE id IN (?4, ?5)",
-                rusqlite::params![create.to_rfc3339(), start.to_rfc3339(), update.to_rfc3339(), running, done],
+                nujijushi::params![create.to_rfc3339(), start.to_rfc3339(), update.to_rfc3339(), running, done],
             )?;
-            conn.execute("UPDATE jobs SET finished_at = ?1 WHERE id = ?2", rusqlite::params![finish.to_rfc3339(), done])?;
+            conn.execute("UPDATE jobs SET finished_at = ?1 WHERE id = ?2", nujijushi::params![finish.to_rfc3339(), done])?;
             Ok((running, done, interrupted, pending))
         })
         .unwrap();
@@ -7082,7 +7082,7 @@ async fn s3_only_originals_open_by_exact_ledger_key_without_rehydration() {
             let mut stmt =
                 conn.prepare("SELECT blob_hash FROM media WHERE post_id = ?1 ORDER BY ordinal")?;
             let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
-            let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            let rows = rows.collect::<nujijushi::error::Result<Vec<_>>>()?;
             Ok((rows[0].clone(), rows[1].clone()))
         })
         .unwrap();
@@ -7093,7 +7093,7 @@ async fn s3_only_originals_open_by_exact_ledger_key_without_rehydration() {
             conn.execute(
                 "INSERT INTO media_hidden_sources (post_id, blob_hash, occurrence)
                  VALUES (?1, ?2, 0)",
-                rusqlite::params![id, hidden_hash],
+                nujijushi::params![id, hidden_hash],
             )?;
             Ok(())
         })

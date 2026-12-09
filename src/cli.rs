@@ -1,5 +1,7 @@
 //! Command line interface: thin handlers over the feature modules.
 
+use crate::db::sql::TransactionBehavior;
+
 use std::path::PathBuf;
 
 use chrono::{DateTime, Local, Utc};
@@ -903,7 +905,7 @@ fn cmd_init(cfg: Config, bot_token: Option<String>, force: bool) -> Result<()> {
     }
     let wrote = effective.write_default_config(token.as_deref())?;
 
-    let db = crate::db::Db::open(cfg.db_path())?;
+    let db = crate::db::Db::connect(&cfg.database)?;
     let version = db.schema_version()?;
 
     println!("nujijushi {} initialized", crate::VERSION);
@@ -913,10 +915,7 @@ fn cmd_init(cfg: Config, bot_token: Option<String>, force: bool) -> Result<()> {
         config_path.display(),
         if wrote { " (created)" } else { " (existing)" }
     );
-    println!(
-        "  database  {} (schema v{version})",
-        cfg.db_path().display()
-    );
+    println!("  database  {} (schema v{version})", db.label());
     println!("  blobs     {}", cfg.blobs_dir().display());
     println!(
         "  bot token {}",
@@ -996,7 +995,7 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
     });
 
     let mut channels: Vec<Channel> = Vec::new();
-    match crate::db::Db::open(cfg.db_path()) {
+    match crate::db::Db::connect(&cfg.database) {
         Ok(db) => {
             let version = db.schema_version()?;
             let posts = db.with(|conn| crate::db::posts::count(conn, None))?;
@@ -1005,7 +1004,8 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
                 level: Level::Ok,
                 label: "database".into(),
                 detail: format!(
-                    "schema v{version}, {} post(s), {} channel(s)",
+                    "{} schema v{version}, {} post(s), {} channel(s)",
+                    db.label(),
                     posts,
                     channels.len()
                 ),
@@ -1041,7 +1041,7 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
             detail: err.to_string(),
         }),
     }
-    if let Ok(db) = crate::db::Db::open(cfg.db_path()) {
+    if let Ok(db) = crate::db::Db::connect(&cfg.database) {
         let discovered = db
             .with(|conn| crate::db::channels::list_discovered(conn))
             .map(|channels| channels.iter().filter(|c| !c.enabled).count())
@@ -1675,7 +1675,7 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
         detail,
     });
 
-    if let Ok(db) = crate::db::Db::open(cfg.db_path()) {
+    if let Ok(db) = crate::db::Db::connect(&cfg.database) {
         for stale in db.with(|conn| crate::db::jobs::list(conn, 5))? {
             if stale.is_active() {
                 checks.push(Check {
@@ -1691,7 +1691,6 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
                 [],
                 |row| row.get::<_, i64>(0),
             )
-            .map_err(Into::into)
         })?;
         if unknown > 0 {
             checks.push(Check {
@@ -2193,7 +2192,7 @@ async fn cmd_set_state(
     state
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for id in ids {
                 crate::db::reputation::review(&tx, id, target, enabled, true, points)?;
             }
@@ -2845,15 +2844,19 @@ async fn cmd_export(cfg: Config, out: Option<PathBuf>, with_media: bool) -> Resu
     let dir = out.unwrap_or_else(|| cfg.export_dir().join(format!("backup-{stamp}")));
     std::fs::create_dir_all(&dir)?;
 
-    // consistent database snapshot
+    // Consistent database snapshot. Server backends have no file to snapshot,
+    // so the JSONL metadata below is the backup for them.
     let db_target = dir.join("nujijushi.sqlite3");
-    {
+    let snapshotted = if cfg.sqlite_path().is_some() {
         let target = db_target.display().to_string();
-        db.with(|conn| {
+        db.with_sqlite(|conn| {
             conn.execute("VACUUM INTO ?1", [target])?;
             Ok(())
         })?;
-    }
+        true
+    } else {
+        false
+    };
 
     // metadata as JSONL, plus a channels file
     let posts = db.with(|conn| {
@@ -2923,7 +2926,14 @@ async fn cmd_export(cfg: Config, out: Option<PathBuf>, with_media: bool) -> Resu
     }
 
     println!("backup written to {}", dir.display());
-    println!("  database  {}", db_target.display());
+    if snapshotted {
+        println!("  database  {}", db_target.display());
+    } else {
+        println!(
+            "  database  {} (metadata only, no SQLite snapshot)",
+            db.label()
+        );
+    }
     println!(
         "  metadata  posts.jsonl ({} post(s)), channels.json",
         posts.len()
@@ -2945,7 +2955,9 @@ async fn cmd_export_progress(cfg: Config, out: Option<PathBuf>, with_media: bool
     std::fs::create_dir_all(&dir)?;
     let bundle_path = dir.join("progress.sqlite");
 
-    state.db.with(|conn| {
+    // VACUUM INTO is SQLite-only; a bundle export is only meaningful for a
+    // SQLite archive.
+    state.db.with_sqlite(|conn| {
         conn.execute("VACUUM INTO ?1", [bundle_path.display().to_string()])?;
         Ok(())
     })?;
@@ -2973,7 +2985,7 @@ async fn cmd_export_progress(cfg: Config, out: Option<PathBuf>, with_media: bool
         let thumbs = dir.join("thumbs");
         let refs = state
             .db
-            .with(|conn| crate::db::merge::referenced_blobs(conn))?;
+            .with_sqlite(|conn| crate::db::merge::referenced_blobs(conn))?;
         for hash in refs {
             let ext = state.db.with(|conn| {
                 Ok(conn
@@ -2996,7 +3008,7 @@ async fn cmd_export_progress(cfg: Config, out: Option<PathBuf>, with_media: bool
     }
 
     let posts = state.db.with(|conn| {
-        Ok(conn.query_row("SELECT COUNT(*) FROM posts", [], |row| row.get::<_, i64>(0))?)
+        conn.query_row("SELECT COUNT(*) FROM posts", [], |row| row.get::<_, i64>(0))
     })?;
     println!("progress bundle written to {}", dir.display());
     println!(
@@ -3022,7 +3034,7 @@ async fn cmd_merge(cfg: Config, dir: PathBuf, dry_run: bool) -> Result<()> {
     }
     let report = state
         .db
-        .with(|conn| crate::db::merge::merge_progress(conn, &bundle_path, dry_run))?;
+        .with_sqlite(|conn| crate::db::merge::merge_progress(conn, &bundle_path, dry_run))?;
 
     let mut media_files = 0;
     let mut media_note = String::new();
