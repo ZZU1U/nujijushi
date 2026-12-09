@@ -10,6 +10,7 @@ You can override the data directory, Telegram and web settings, gallery-dl path,
 $NUJIJUSHI_HOME/
 ├── config.toml           # 0600
 ├── nujijushi.sqlite3     # archive metadata and operational state (SQLite WAL)
+│                         # (or a PostgreSQL/MySQL URL, see operating/database.md)
 ├── blobs/aa/<hash>.ext   # content-addressed originals and derivatives
 ├── thumbs/aa/<hash>.webp
 ├── cookies/             # site cookies in Netscape format
