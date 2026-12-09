@@ -1,6 +1,7 @@
 //! Map messy per-site metadata (gallery-dl output) onto [`NormalizedPost`].
 
 use chrono::{DateTime, TimeZone, Utc};
+use nujijushi_sources::patreon;
 use nujijushi_sources::pawchive as pawchive_api;
 use serde_json::Value;
 
@@ -158,6 +159,67 @@ fn safe_segment(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// gallery-dl's Patreon extractor skips posts the session cannot view, but a
+/// stale session can still hand us metadata for one. Only an explicit `false`
+/// counts: a missing field must not turn a visible post into an error.
+pub fn patreon_restricted(meta: &Value) -> bool {
+    meta.get("current_user_can_view").and_then(Value::as_bool) == Some(false)
+}
+
+/// Patreon gives us the creator as `full_name`, a profile URL and (usually) a
+/// numeric user id. Campaign attributes are the fallback, but a campaign id is
+/// never used as the user identity: it names the page, not the person.
+fn patreon_author(meta: &Value) -> Option<PostAuthor> {
+    let creator_id =
+        first_string_path(meta, &["creator.id"]).and_then(|id| patreon::numeric_id(&id));
+    let name = first_string_path(meta, &["creator.full_name"])
+        .or_else(|| first_string_path(meta, &["campaign.name"]));
+    let creator = first_string_path(meta, &["creator.url"])
+        .as_deref()
+        .and_then(patreon::creator_ref)
+        .or_else(|| {
+            first_string_path(meta, &["campaign.url"])
+                .as_deref()
+                .and_then(patreon::creator_ref)
+        });
+    let handle = match &creator {
+        Some(patreon::CreatorRef::Vanity(slug)) => Some(slug.clone()),
+        _ => None,
+    };
+    let source_id = creator_id
+        .or_else(|| match &creator {
+            Some(patreon::CreatorRef::User(id)) => Some(id.clone()),
+            Some(patreon::CreatorRef::Vanity(slug)) => Some(slug.clone()),
+            Some(patreon::CreatorRef::Campaign(_)) | None => None,
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    let name = name.filter(|name| !same_handle(name, handle.as_deref()));
+    let url = creator.as_ref().map(patreon::CreatorRef::url);
+    if source_id == "unknown" && name.is_none() && handle.is_none() {
+        return None;
+    }
+    Some(PostAuthor {
+        source_id,
+        name,
+        handle,
+        url,
+    })
+}
+
+/// Patreon publishes no per-post rating on the post object, only the campaign's
+/// adult flag. A missing campaign must rate conservatively (Questionable), an
+/// explicit `is_nsfw = true` (or a nested sensitive flag or explicit tag) is
+/// Explicit, and an explicit `false` keeps the tag heuristics.
+fn patreon_rating(meta: &Value, tags_rating: Rating) -> Rating {
+    if sensitive(meta) || tags_rating == Rating::Explicit {
+        return Rating::Explicit;
+    }
+    match meta.pointer("/campaign/is_nsfw").and_then(Value::as_bool) {
+        Some(false) => tags_rating,
+        _ => Rating::Questionable,
+    }
 }
 
 /// Twitter screen names are `[A-Za-z0-9_]` (1–50 chars, optional leading `@`).
@@ -396,13 +458,14 @@ pub fn from_gallery_metadata(
     let source = normalize_source_name(&category);
     let is_fanbox = source == "fanbox";
     let is_pawchive = source == "pawchive";
+    let is_patreon = source == "patreon";
     let pawchive = if is_pawchive {
         pawchive_identity(meta)
     } else {
         None
     };
 
-    let source_id = first_string(
+    let mut source_id = first_string(
         meta,
         &[
             "id",
@@ -418,6 +481,12 @@ pub fn from_gallery_metadata(
             "filename",
         ],
     )?;
+    if is_patreon {
+        // A Patreon post id is the stable numeric id; gallery-dl sometimes
+        // carries a slug in the same field, which must not become the archive
+        // identity.
+        source_id = patreon::numeric_id(&source_id)?;
+    }
 
     let mut post = NormalizedPost::new(source.clone(), source_id);
     if let Some((service, _, id)) = &pawchive {
@@ -426,6 +495,9 @@ pub fn from_gallery_metadata(
 
     post.url = first_string(meta, &["post_url", "url", "webpage_url", "tweet_url"])
         .or_else(|| fallback_url.map(|u| u.to_string()));
+    if is_patreon {
+        post.url = Some(patreon::post_url(&post.source_id));
+    }
     if let Some((service, user, id)) = &pawchive {
         post.url = Some(pawchive_api::post_url(service, user, id));
     }
@@ -492,6 +564,9 @@ pub fn from_gallery_metadata(
         rating = Some(pixiv_rating(x));
     }
     post.rating = rating.unwrap_or_else(|| rating_from_tags(&post.tags));
+    if is_patreon {
+        post.rating = patreon_rating(meta, post.rating);
+    }
     if is_pawchive && post.rating == Rating::Sfw {
         post.rating = Rating::Questionable;
     }
@@ -502,7 +577,14 @@ pub fn from_gallery_metadata(
     } else {
         None
     };
-    post.posted_at = fanbox_date.or_else(|| {
+    // Patreon's `date` has already lost its timezone; the original ISO string
+    // is the better checkpoint value.
+    let patreon_date = if is_patreon {
+        first_timestamp(meta, &["published_at"])
+    } else {
+        None
+    };
+    post.posted_at = patreon_date.or(fanbox_date).or_else(|| {
         first_timestamp(
             meta,
             &[
@@ -640,6 +722,9 @@ pub fn from_gallery_metadata(
             url: author_url,
         });
     }
+    if is_patreon {
+        post.author = patreon_author(meta);
+    }
     if let Some((service, user, _)) = &pawchive {
         let profile_id =
             first_string_path(meta, &["user_profile.id"]).unwrap_or_else(|| user.clone());
@@ -694,6 +779,8 @@ pub fn normalize_source_name(category: &str) -> String {
         "bluesky"
     } else if name.contains("tumblr") {
         "tumblr"
+    } else if name == "patreon" || name.ends_with("patreon.com") {
+        "patreon"
     } else if name.is_empty() {
         "unknown"
     } else {
@@ -1058,6 +1145,176 @@ mod tests {
         untagged["tags"] = json!([]);
         let post = from_gallery_metadata(&untagged, vec![], "pawchive", None).unwrap();
         assert_eq!(post.rating, Rating::Questionable);
+    }
+
+    #[test]
+    fn patreon_metadata_maps_the_canonical_post_and_creator() {
+        let meta: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/patreon_sidecar.json"))
+                .unwrap();
+        let post = from_gallery_metadata(&meta, vec![], "patreon", None).unwrap();
+        assert_eq!(post.source, "patreon");
+        assert_eq!(post.source_id, "987654321");
+        assert_eq!(
+            post.url.as_deref(),
+            Some("https://www.patreon.com/posts/987654321"),
+            "the canonical numeric post URL, not the slugged patreon_url"
+        );
+        assert_eq!(post.title.as_deref(), Some("Crimson Study"));
+        assert_eq!(
+            post.description.as_deref(),
+            Some("first line\nsecond & third"),
+            "HTML is flattened and hashtag-only lines are dropped"
+        );
+        assert_eq!(
+            post.tags,
+            vec!["sketch".to_string(), "portrait".to_string()]
+        );
+        assert_eq!(post.rating, Rating::Explicit);
+        assert_eq!(
+            post.posted_at.unwrap().to_rfc3339(),
+            "2025-09-02T09:11:03+00:00",
+            "the original ISO timestamp keeps its offset for checkpoints"
+        );
+        let author = post.author.unwrap();
+        assert_eq!(author.source_id, "4242");
+        assert_eq!(author.name.as_deref(), Some("Some Artist"));
+        assert_eq!(author.handle.as_deref(), Some("someartist"));
+        assert_eq!(
+            author.url.as_deref(),
+            Some("https://www.patreon.com/c/someartist/posts")
+        );
+    }
+
+    #[test]
+    fn patreon_rating_defaults_to_questionable_without_campaign_safety_data() {
+        let rating = |meta: Value| {
+            from_gallery_metadata(&meta, vec![], "patreon", None)
+                .unwrap()
+                .rating
+        };
+        // no campaign object at all: conservative, never an accidental SFW
+        assert_eq!(
+            rating(json!({"id": 1, "title": "Study"})),
+            Rating::Questionable
+        );
+        // an explicit non-NSFW campaign keeps tag heuristics
+        assert_eq!(
+            rating(json!({
+                "id": 2,
+                "campaign": {"is_nsfw": false},
+                "tags": ["landscape"],
+            })),
+            Rating::Sfw
+        );
+        assert_eq!(
+            rating(json!({
+                "id": 3,
+                "campaign": {"is_nsfw": false},
+                "tags": ["lingerie"],
+            })),
+            Rating::Questionable
+        );
+        // explicit tags and nested sensitive flags win even when the campaign
+        // says it is not NSFW
+        assert_eq!(
+            rating(json!({
+                "id": 4,
+                "campaign": {"is_nsfw": false},
+                "tags": ["nsfw"],
+            })),
+            Rating::Explicit
+        );
+        assert_eq!(
+            rating(json!({
+                "id": 5,
+                "campaign": {"is_nsfw": false},
+                "media": [{"url": "a.png", "sensitive": true}],
+            })),
+            Rating::Explicit
+        );
+        assert_eq!(
+            rating(json!({"id": 6, "campaign": {"is_nsfw": true}})),
+            Rating::Explicit
+        );
+    }
+
+    #[test]
+    fn patreon_author_uses_the_numeric_user_and_never_the_campaign_id() {
+        // gallery-dl's included user object can omit `id`; `/user?u=` still
+        // names the numeric user.
+        let user = json!({
+            "id": 7,
+            "creator": {
+                "full_name": "Some Artist",
+                "url": "https://www.patreon.com/user?u=123",
+            },
+        });
+        let author = from_gallery_metadata(&user, vec![], "patreon", None)
+            .unwrap()
+            .author
+            .unwrap();
+        assert_eq!(author.source_id, "123");
+        assert_eq!(author.handle, None);
+        assert_eq!(
+            author.url.as_deref(),
+            Some("https://www.patreon.com/user?u=123")
+        );
+
+        // only campaign data: the vanity may identify the creator, the campaign
+        // id must not become the user id
+        let campaign = json!({
+            "id": 8,
+            "campaign": {
+                "id": "777",
+                "is_nsfw": false,
+                "name": "Some Artist",
+                "url": "https://www.patreon.com/c/someartist/posts",
+            },
+        });
+        let author = from_gallery_metadata(&campaign, vec![], "patreon", None)
+            .unwrap()
+            .author
+            .unwrap();
+        assert_eq!(author.source_id, "someartist");
+        assert_eq!(author.name.as_deref(), Some("Some Artist"));
+        assert_eq!(author.handle.as_deref(), Some("someartist"));
+
+        // an unparseable legacy URL still keeps the name instead of rejecting
+        let legacy = json!({
+            "id": 9,
+            "creator": {
+                "full_name": "Some Artist",
+                "url": "https://www.patreon.com/profile/legacy",
+            },
+        });
+        let author = from_gallery_metadata(&legacy, vec![], "patreon", None)
+            .unwrap()
+            .author
+            .unwrap();
+        assert_eq!(author.source_id, "unknown");
+        assert_eq!(author.name.as_deref(), Some("Some Artist"));
+        assert_eq!(author.url, None);
+    }
+
+    #[test]
+    fn patreon_rejects_a_non_numeric_post_identity() {
+        assert!(
+            from_gallery_metadata(
+                &json!({"id": "crimson-study", "title": "Study"}),
+                vec![],
+                "patreon",
+                None
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn patreon_only_skips_an_explicit_false_visibility() {
+        assert!(patreon_restricted(&json!({"current_user_can_view": false})));
+        assert!(!patreon_restricted(&json!({"current_user_can_view": true})));
+        assert!(!patreon_restricted(&json!({})), "missing is not restricted");
     }
 
     #[test]

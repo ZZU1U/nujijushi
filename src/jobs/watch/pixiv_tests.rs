@@ -159,6 +159,7 @@ async fn respond(
             envelope(json!({"works": works}))
         }
         ["ajax", "illust", "14"] => envelope(json!({"unexpected": true})),
+        ["ajax", "illust", "15", "ugoira_meta"] => envelope(json!({"frames": []})),
         ["ajax", "illust", "16"] => StatusCode::TOO_MANY_REQUESTS.into_response(),
         ["ajax", "illust", id, tail @ ..] => {
             let id = id.parse::<u64>().unwrap();
@@ -309,15 +310,11 @@ async fn native_pixiv_imports_originals_and_preserves_archive_identity() {
             .unwrap_err();
         assert!(error.to_string().contains(message), "{error}");
     }
-    let animation = source::fetch_watched(&state.cfg, &url(15)).await.unwrap();
-    assert_eq!(animation[0].source_id, "15");
-    assert!(
-        animation[0].files[0]
-            .path
-            .to_string_lossy()
-            .contains("gdl-")
-    );
-    source::cleanup_staging(&state.cfg, &animation);
+    // Missing animation data must not silently archive a single still frame.
+    let error = source::fetch_watched(&state.cfg, &url(15))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("ugoira archive"), "{error}");
 
     Arc::make_mut(&mut state.cfg).pixiv_backend = PixivBackend::GalleryDl;
     let second = crate::jobs::import_target(&state, &url(10), None)

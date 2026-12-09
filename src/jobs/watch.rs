@@ -1,6 +1,8 @@
 //! Execute watched-source checks through the archive import flow.
 
 use std::fs::File;
+use std::path::Path;
+use std::time::Duration;
 
 use chrono::Utc;
 
@@ -26,6 +28,38 @@ pub async fn lock(state: &AppState, watch_id: i64) -> Result<Option<File>> {
 }
 
 pub async fn check(state: &AppState, watch_id: i64, job_id: i64) -> Result<JobReport> {
+    check_with_space(state, watch_id, job_id, || {
+        ensure_download_space(&state.cfg, crate::storage::stats::available_bytes)
+    })
+    .await
+}
+
+/// Leave room for SQLite/WAL, and protect split mounts too. This is a soft
+/// preflight: quotas, large files and concurrent writes can still hit ENOSPC.
+fn ensure_download_space(
+    cfg: &crate::config::Config,
+    available: impl Fn(&Path) -> Option<u64>,
+) -> Result<()> {
+    const HEADROOM: u64 = 64 * 1024 * 1024;
+    for (name, path) in [
+        ("the archive database", cfg.home.clone()),
+        ("staged downloads", cfg.staging_dir()),
+        ("archived media", cfg.blobs_dir()),
+        ("thumbnails", cfg.thumbs_dir()),
+    ] {
+        if available(&path).is_some_and(|bytes| bytes < HEADROOM) {
+            return Err(Error::LowStorage(name));
+        }
+    }
+    Ok(())
+}
+
+async fn check_with_space(
+    state: &AppState,
+    watch_id: i64,
+    job_id: i64,
+    check_space: impl Fn() -> Result<()>,
+) -> Result<JobReport> {
     let started = Utc::now();
     let watch = state
         .db
@@ -36,11 +70,10 @@ pub async fn check(state: &AppState, watch_id: i64, job_id: i64) -> Result<JobRe
     let native_pawchive = feed.native_pawchive(&state.cfg);
     let native_pixiv = native_creator.is_some();
     let initial = usize::from(watch.initial_batch);
-    let limit = if watch.checkpoint.is_none() {
-        i64::from(watch.initial_batch)
-    } else {
-        25
-    };
+    // The discovery checkpoint can advance before the downloads complete.
+    // Keep a large first import's retry capacity after interruption instead
+    // of taking months to drain it at 25 items per daily check.
+    let limit = i64::from(watch.initial_batch.max(25));
     let mut errors = Vec::new();
     if let Some((service, creator)) = native_pawchive {
         match source::pawchive::discover_watch(
@@ -91,10 +124,7 @@ pub async fn check(state: &AppState, watch_id: i64, job_id: i64) -> Result<JobRe
             Err(err) => errors.push(err.to_string()),
         }
     } else {
-        match feed
-            .discover_gallery_dl(&state.cfg, initial, watch.checkpoint)
-            .await
-        {
+        match feed.discover(&state.cfg, initial, watch.checkpoint).await {
             Ok(items) => {
                 state
                     .db
@@ -117,12 +147,22 @@ pub async fn check(state: &AppState, watch_id: i64, job_id: i64) -> Result<JobRe
         .db
         .call(move |conn| jobs::progress(conn, job_id, 0, total))
         .await?;
+    let mut storage_stop = None;
     for (index, (id, url)) in pending.into_iter().enumerate() {
+        if let Err(err) = check_space() {
+            storage_stop = Some(err.to_string());
+            break;
+        }
         let outcome = import_one(state, feed.source(), &id, &url).await;
         let handled = outcome.is_ok();
         match outcome {
             Ok(true) => added += 1,
             Ok(false) => skipped += 1,
+            Err(err) if err.is_storage_full() => {
+                failed += 1;
+                storage_stop = Some(format!("post {id}: {err}"));
+                break;
+            }
             Err(err) => {
                 failed += 1;
                 if errors.len() < 3 {
@@ -158,6 +198,11 @@ pub async fn check(state: &AppState, watch_id: i64, job_id: i64) -> Result<JobRe
     if deferred > 0 {
         summary.push_str(&format!(" · {deferred} deferred"));
     }
+    if let Some(reason) = storage_stop {
+        return Err(Error::other(format!(
+            "{summary}. Stopped for low storage ({reason}). Free space, then use Check now to retry pending posts."
+        )));
+    }
     if errors.is_empty() {
         Ok(JobReport::Batch {
             message: summary,
@@ -165,6 +210,58 @@ pub async fn check(state: &AppState, watch_id: i64, job_id: i64) -> Result<JobRe
         })
     } else {
         Err(Error::other(format!("{summary}. {}", errors.join(" · "))))
+    }
+}
+
+/// No more downloads happen while the database is out of room. Keep the
+/// watch lock and retry just the final status, so the active-job constraint
+/// doesn't leave a dead job preventing Check now after space is freed.
+pub(super) async fn finish(
+    state: &AppState,
+    job_id: i64,
+    result: &Result<JobReport>,
+) -> Result<()> {
+    let (status, message, done) = match result {
+        Ok(report) => (
+            "done",
+            report.message(),
+            match report {
+                JobReport::Batch { attempted, .. } => Some(*attempted),
+                _ => None,
+            },
+        ),
+        Err(err) => ("failed", err.to_string(), None),
+    };
+    retry_status(job_id, || {
+        let message = message.clone();
+        state.db.call(move |conn| {
+            crate::db::transaction(conn, |conn| {
+                if let Some(done) = done {
+                    jobs::progress(conn, job_id, done, done)?;
+                }
+                jobs::set_state(conn, job_id, status, Some(&message))
+            })
+        })
+    })
+    .await
+}
+
+async fn retry_status<F: std::future::Future<Output = Result<()>>>(
+    job_id: i64,
+    mut write: impl FnMut() -> F,
+) -> Result<()> {
+    let mut warned = false;
+    loop {
+        match write().await {
+            Err(err) if err.is_storage_full() => {
+                if !warned {
+                    tracing::warn!(job = job_id, %err, "waiting for disk space to save watch result");
+                    warned = true;
+                }
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+            result => return result,
+        }
     }
 }
 
@@ -200,6 +297,29 @@ async fn import_one(state: &AppState, source: &'static str, id: &str, url: &str)
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[tokio::test(start_paused = true)]
+    async fn watch_final_status_retries_full_disk_but_not_other_errors() {
+        let mut writes = 0;
+        let start = tokio::time::Instant::now();
+        retry_status(1, || {
+            writes += 1;
+            std::future::ready(if writes == 1 {
+                Err(Error::Io(std::io::ErrorKind::StorageFull.into()))
+            } else {
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(writes, 2);
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
+        let error = retry_status(1, || std::future::ready(Err(Error::other("stopped"))))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "stopped");
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
+    }
 
     #[tokio::test]
     async fn reconciliation_respects_a_live_watch_and_preserves_pending_jobs() {

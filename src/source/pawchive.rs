@@ -26,7 +26,9 @@ use crate::model::Rating;
 
 pub(super) const STAGING_PREFIX: &str = "pawchive-";
 const PAGE_SIZE: usize = 50;
-const MAX_PAGES: usize = 40;
+// First imports can ask for 3,000 eligible works. Leave room in the scan
+// for pages of text-only posts and other entries we cannot archive.
+const MAX_PAGES: usize = 200;
 const MAX_ARCHIVE_ENTRIES: usize = 10_000;
 const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
@@ -62,7 +64,7 @@ pub(crate) async fn discover_watch(
         loop {
             if pages >= MAX_PAGES {
                 return Err(Error::other(format!(
-                    "Pawchive returned more than {} posts for this check; raise the watch interval or check it manually",
+                    "Pawchive scan reached the {}-post safety limit; the watch checkpoint was not advanced",
                     MAX_PAGES * PAGE_SIZE
                 )));
             }
@@ -174,6 +176,9 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
             )
             .await;
             if let Err(error) = downloaded {
+                if error.is_storage_full() {
+                    return Err(error);
+                }
                 notes.push(format!("archive {start} download failed ({error})"));
                 let _ = std::fs::remove_file(&archive_path);
                 continue;
@@ -212,6 +217,7 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
                     ordinal += outcome.files.len();
                     files.extend(outcome.files);
                 }
+                Err(error) if error.is_storage_full() => return Err(error),
                 Err(error) => notes.push(format!(
                     "archive {archive_name} could not be read ({error})"
                 )),
@@ -421,8 +427,12 @@ fn extract_archive(
                     ),
                 });
             }
-            Err(_) => {
+            Err(error) => {
                 let _ = std::fs::remove_file(&path);
+                let error = Error::Io(error);
+                if error.is_storage_full() {
+                    return Err(error);
+                }
                 outcome.skipped += 1;
             }
         }

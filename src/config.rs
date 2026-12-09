@@ -57,6 +57,8 @@ pub struct Config {
     #[cfg(test)]
     pub(crate) rednote_test_origin: Option<url::Url>,
     #[cfg(test)]
+    pub(crate) patreon_test_origin: Option<url::Url>,
+    #[cfg(test)]
     pub(crate) pawchive_test_origin: Option<url::Url>,
     /// Override the `curl` binary for native FANBOX tests.
     #[cfg(test)]
@@ -524,6 +526,8 @@ impl Config {
             twitter_test_origin: None,
             #[cfg(test)]
             rednote_test_origin: None,
+            #[cfg(test)]
+            patreon_test_origin: None,
             #[cfg(test)]
             pawchive_test_origin: None,
             #[cfg(test)]

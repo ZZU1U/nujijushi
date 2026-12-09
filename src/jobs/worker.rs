@@ -261,6 +261,10 @@ impl JobWorker {
 /// Startup pass for every serving mode: fail abandoned jobs and turn crashed
 /// sends into `unknown` (they are never re-sent automatically).
 pub async fn reconcile_startup(state: &AppState) -> Result<()> {
+    let swept = crate::source::sweep_stale_staging(&state.cfg, std::time::SystemTime::now());
+    if swept > 0 {
+        tracing::info!("removed {swept} staging directory(ies) left by an interrupted process");
+    }
     let sends = crate::queue::lease::reconcile_stale(state).await?;
     let jobs = reconcile(state).await?;
     if sends > 0 || jobs > 0 {

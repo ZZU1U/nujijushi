@@ -1,5 +1,7 @@
 //! Connect the native Pixiv client to the archive's staging and watch flows.
 
+mod animation;
+
 use std::{collections::HashSet, time::Duration};
 
 use chrono::{DateTime, Utc};
@@ -63,15 +65,36 @@ pub(crate) async fn watch_artist(cfg: &Config, id: u64) -> Result<pixiv::Artist>
 
 async fn fetch_artwork(cfg: &Config, id: u64) -> Result<Option<Vec<NormalizedPost>>> {
     let (pixiv, http) = client(cfg)?;
-    let artwork = match pixiv.artwork(id).await {
-        Ok(artwork) => artwork,
-        Err(pixiv::Error::Ugoira) => return Ok(None),
-        Err(error) => return Err(Error::other(error.to_string())),
-    };
+    let mut artwork = pixiv
+        .artwork(id)
+        .await
+        .map_err(|error| Error::other(error.to_string()))?;
     let staging = staging::StagingDir::new(cfg, STAGING_PREFIX)?;
     let url = pixiv::artwork_url(artwork.id);
-    let mut files = Vec::with_capacity(artwork.pages.len());
-    for (index, page) in artwork.pages.iter().enumerate() {
+    let (staging, files) = match artwork.animation.take() {
+        Some(animation) => {
+            let (staging, file) = animation::stage(cfg, &http, staging, &url, animation).await?;
+            (staging, vec![file])
+        }
+        None => {
+            let files = stage_pages(cfg, &http, &staging, &url, &artwork.pages).await?;
+            (staging, files)
+        }
+    };
+    let post = normalize_artwork(artwork, url, files);
+    staging.finish();
+    Ok(Some(vec![post]))
+}
+
+async fn stage_pages(
+    _cfg: &Config,
+    http: &reqwest::Client,
+    staging: &staging::StagingDir,
+    url: &str,
+    pages: &[Original],
+) -> Result<Vec<PostFile>> {
+    let mut files = Vec::with_capacity(pages.len());
+    for (index, page) in pages.iter().enumerate() {
         let extension = page
             .url
             .path()
@@ -80,21 +103,13 @@ async fn fetch_artwork(cfg: &Config, id: u64) -> Result<Option<Vec<NormalizedPos
             .filter(|ext| crate::blob::is_image_ext(ext))
             .ok_or_else(|| Error::other("Pixiv original has an unsupported image format"))?;
         let path = staging.path().join(format!("{:04}.{extension}", index + 1));
-        #[cfg(test)]
-        let media_url = match &cfg.pixiv_test_origin {
-            Some(origin) => {
-                let mut url = origin.clone();
-                url.set_path(page.url.path());
-                url
-            }
-            None => page.url.clone(),
-        };
-        #[cfg(not(test))]
         let media_url = page.url.clone();
+        #[cfg(test)]
+        let media_url = fixture_media_url(_cfg, media_url);
         staging::download(
-            &http,
+            http,
             media_url,
-            &url,
+            url,
             &path,
             &format!("Pixiv page {}", index + 1),
             "image/",
@@ -108,9 +123,20 @@ async fn fetch_artwork(cfg: &Config, id: u64) -> Result<Option<Vec<NormalizedPos
             meta: Some(serde_json::json!({"width": width, "height": height}).to_string()),
         });
     }
-    let post = normalize_artwork(artwork, url, files);
-    staging.finish();
-    Ok(Some(vec![post]))
+    Ok(files)
+}
+
+#[cfg(test)]
+fn fixture_media_url(cfg: &Config, original: url::Url) -> url::Url {
+    match &cfg.pixiv_test_origin {
+        Some(origin) => {
+            let mut url = origin.clone();
+            url.set_path(original.path());
+            url.set_query(original.query());
+            url
+        }
+        None => original,
+    }
 }
 
 fn normalize_artwork(artwork: Artwork, url: String, files: Vec<PostFile>) -> NormalizedPost {

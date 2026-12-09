@@ -1,0 +1,29 @@
+{
+  "data": {
+    "type": "post",
+    "id": "88",
+    "attributes": {
+      "title": "Paper moon",
+      "content": "<p>First sketch.</p><p>Finished in ink.</p>",
+      "published_at": "2025-10-12T20:01:01+00:00",
+      "current_user_can_view": true,
+      "post_type": "image_file",
+      "url": "/posts/paper-moon-88?tracking=discard",
+      "image": {"large_url": "https://c10.patreonusercontent.com/preview.jpg"}
+    },
+    "relationships": {
+      "campaign": {"data": {"type": "campaign", "id": "123"}},
+      "user": {"data": {"type": "user", "id": "456"}},
+      "images": {"data": [{"type": "media", "id": "42"}]},
+      "attachments_media": {"data": [{"type": "media", "id": "43"}]},
+      "user_defined_tags": {"data": [{"type": "post_tag", "id": "user_defined;Ink"}]}
+    }
+  },
+  "included": [
+    {"type": "campaign", "id": "123", "attributes": {"name": "Paper Studio", "is_nsfw": false, "url": "/c/paper-studio"}},
+    {"type": "user", "id": "456", "attributes": {"full_name": "Paper Bird", "url": "/user?u=456"}},
+    {"type": "post_tag", "id": "user_defined;Ink", "attributes": {"value": "Ink"}},
+    {"type": "media", "id": "42", "attributes": {"download_url": "https://c10.patreonusercontent.com/files/ink?signature=temporary", "file_name": "ink.png"}},
+    {"type": "media", "id": "43", "attributes": {"download_url": "https://www.patreon.com/file?h=88&i=43", "file_name": "process.mp4"}}
+  ]
+}

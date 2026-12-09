@@ -1668,6 +1668,12 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
         label: "media storage".into(),
         detail: format!("{:.1} MiB on disk", store.disk_usage() as f64 / 1_048_576.0),
     });
+    let (level, detail) = free_space_level(crate::storage::stats::available_bytes(&cfg.home));
+    checks.push(Check {
+        level,
+        label: "free disk space".into(),
+        detail,
+    });
 
     if let Ok(db) = crate::db::Db::open(cfg.db_path()) {
         for stale in db.with(|conn| crate::db::jobs::list(conn, 5))? {
@@ -1714,6 +1720,31 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
         return Err(Error::other(format!("{failures} doctor check(s) failed")));
     }
     Ok(())
+}
+
+/// Disk tiers for `doctor`: imports stop with a clear error below 64 MiB free,
+/// so fail well before that and warn while there is still room to act.
+fn free_space_level(available: Option<u64>) -> (Level, String) {
+    let Some(bytes) = available else {
+        return (Level::Ok, "unknown (cannot read the archive volume)".into());
+    };
+    let gib = bytes as f64 / 1_073_741_824.0;
+    if bytes < 128 * 1024 * 1024 {
+        (
+            Level::Fail,
+            format!("{gib:.2} GiB free on the archive volume"),
+        )
+    } else if bytes < 1024 * 1024 * 1024 {
+        (
+            Level::Warn,
+            format!("{gib:.2} GiB free on the archive volume"),
+        )
+    } else {
+        (
+            Level::Ok,
+            format!("{gib:.1} GiB free on the archive volume"),
+        )
+    }
 }
 
 async fn tool_check(name: &str, program: &str, args: &[&str]) -> Check {
@@ -3402,7 +3433,7 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
             let totals = crate::storage::summary(state)?;
             for (name, state_name, count) in totals {
                 if state_name == "failed" {
-                    println!("  {name}: {count} failed mirror(s) - see the dashboard or the logs");
+                    println!("  {name}: {count} failed mirror(s) - see the logs for details");
                 }
             }
             Ok(())
@@ -3498,6 +3529,20 @@ mod parse_tests {
         let mut full = vec!["nujijushi"];
         full.extend_from_slice(args);
         Args::try_parse_from(full).expect("the CLI definition must accept this")
+    }
+
+    #[test]
+    fn doctor_disk_tiers_fail_below_the_import_headroom() {
+        let (level, detail) = free_space_level(None);
+        assert_eq!(level, Level::Ok);
+        assert!(detail.contains("unknown"));
+        let (level, detail) = free_space_level(Some(64 * 1024 * 1024));
+        assert_eq!(level, Level::Fail);
+        assert!(detail.contains("archive volume"));
+        let (level, _) = free_space_level(Some(500 * 1024 * 1024));
+        assert_eq!(level, Level::Warn);
+        let (level, _) = free_space_level(Some(5 * 1024 * 1024 * 1024));
+        assert_eq!(level, Level::Ok);
     }
 
     #[test]

@@ -302,9 +302,21 @@ pub async fn import_posts(
                     }
                 }
             }
-            Err(err) => outcome
-                .skipped
-                .push((post.source_id.clone(), err.to_string())),
+            Err(err) => {
+                // A full disk will fail every remaining post the same way.
+                // Store the partial outcome and stop instead of grinding the
+                // whole batch into skipped rows; a retry is safe either way.
+                if err.is_storage_full() {
+                    tracing::error!(post = %post.source_id, %err, "stopping import for low storage");
+                    outcome
+                        .skipped
+                        .push((post.source_id.clone(), err.to_string()));
+                    break;
+                }
+                outcome
+                    .skipped
+                    .push((post.source_id.clone(), err.to_string()))
+            }
         }
         // move the UI's progress bar while a batch is still running
         if let Some(id) = job_id {
@@ -343,15 +355,6 @@ async fn store_post(
     let mut media: Vec<NewMedia> = Vec::new();
     for file in &post.files {
         let (ingested, thumb) = ingest(state, &file.path).await?;
-        state
-            .db
-            .call({
-                let store = state.blobs.clone();
-                let ingested = ingested.clone();
-                move |conn| store.record(conn, &ingested)
-            })
-            .await?;
-
         let poster_hash = if ingested.is_video {
             poster_for(state, &file.path, &ingested.hash).await?
         } else {
@@ -374,6 +377,9 @@ async fn store_post(
 
     let post = post.clone();
     let cfg = state.cfg.clone();
+    // The catalogue rows for these blobs are written by `store_import` in the
+    // same transaction as the media rows that reference them (`ensure_media_blobs`),
+    // so a failed import cannot leave a catalogue entry pointing at no post.
     state
         .db
         .call(move |conn| {
@@ -405,21 +411,44 @@ async fn ingest(state: &AppState, path: &Path) -> Result<(Ingested, Option<PathB
     .await?
 }
 
+/// A unique staging directory that is removed when dropped, including when the
+/// enclosing import fails or is cancelled. Keeping the poster in its own
+/// directory also stops concurrent imports of the same video from writing over
+/// each other's extraction.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new(parent: &Path, prefix: &str) -> Result<Self> {
+        std::fs::create_dir_all(parent)?;
+        let path = parent.join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        match std::fs::remove_dir_all(&self.0) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(dir = %self.0.display(), %err, "could not remove scratch directory")
+            }
+        }
+    }
+}
+
 async fn poster_for(state: &AppState, video: &Path, hash: &str) -> Result<Option<String>> {
-    let out = state.cfg.staging_dir().join(format!("poster-{hash}.jpg"));
+    let scratch = ScratchDir::new(&state.cfg.staging_dir(), &format!("poster-{hash}"))?;
+    let out = scratch.path().join("poster.jpg");
     if !crate::media::video::extract_poster(&state.cfg, video, &out).await? {
         return Ok(None);
     }
     let (ingested, _) = ingest(state, &out).await?;
-    state
-        .db
-        .call({
-            let store = state.blobs.clone();
-            let ingested = ingested.clone();
-            move |conn| store.record(conn, &ingested)
-        })
-        .await?;
-    let _ = std::fs::remove_file(&out);
     Ok(Some(ingested.hash))
 }
 
@@ -712,9 +741,16 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
     };
     let _watch_lock = if job.kind == KIND_WATCH_CHECK {
         let watch_id = payload_i64(job)?;
-        let lock = watch::lock(state, watch_id)
-            .await?
-            .ok_or_else(|| Error::other("watch is locked by another worker"))?;
+        let lock = match watch::lock(state, watch_id).await {
+            Ok(Some(lock)) => lock,
+            Ok(None) => return Err(Error::other("watch is locked by another worker")),
+            Err(error) if error.is_storage_full() => {
+                let result = Err(error);
+                watch::finish(state, job.id, &result).await?;
+                return result;
+            }
+            Err(error) => return Err(error),
+        };
         let job_id = job.id;
         let still_running = state
             .db
@@ -746,7 +782,7 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         KIND_STORAGE_PRUNE => "reclaiming mirrored media",
         other => return Err(Error::invalid(format!("unknown job kind: {other}"))),
     };
-    state
+    let labelled = state
         .db
         .call({
             let id = job.id;
@@ -760,9 +796,19 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
                 }
             }
         })
-        .await?;
+        .await;
 
-    let result = run_kind(state, job).await;
+    let result = if job.kind == KIND_WATCH_CHECK {
+        let result = match labelled {
+            Ok(()) => run_kind(state, job).await,
+            Err(error) => Err(error),
+        };
+        watch::finish(state, job.id, &result).await?;
+        return result;
+    } else {
+        labelled?;
+        run_kind(state, job).await
+    };
     match &result {
         Ok(_) if job.kind == KIND_TAG_SUGGESTIONS || is_gallery_edit(&job.kind) => {
             // The media edit or suggestion batch and its success status commit together.
@@ -1036,5 +1082,225 @@ mod tests {
             outcome(4, 0, 4, 0).summary(),
             "4 posts (4 new, 0 updated) · 4 files"
         );
+    }
+
+    fn scratch_entries(state: &AppState) -> Vec<String> {
+        std::fs::read_dir(state.cfg.staging_dir())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("poster-"))
+            .collect()
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        let image = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 30, 30]));
+        let mut out = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn scratch_directories_are_unique_and_removed_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let first = ScratchDir::new(&staging, "poster-hash").unwrap();
+        let second = ScratchDir::new(&staging, "poster-hash").unwrap();
+        let first_path = first.path().to_path_buf();
+        let second_path = second.path().to_path_buf();
+        assert_ne!(first_path, second_path);
+        std::fs::write(first_path.join("poster.jpg"), b"partial").unwrap();
+        std::fs::write(second_path.join("poster.jpg"), b"partial").unwrap();
+
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second_path.is_dir());
+        drop(second);
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_reimport_keeps_the_archived_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open(
+            crate::config::Config::load_from_home(dir.path().join("home")).unwrap(),
+            None,
+        )
+        .unwrap();
+        let path = dir.path().join("art.png");
+        std::fs::write(&path, png_bytes()).unwrap();
+        let mut post = NormalizedPost::new("local", "reimport");
+        post.files.push(crate::source::PostFile {
+            path: path.clone(),
+            is_video: false,
+            sensitive: false,
+            meta: None,
+        });
+
+        let stored = store_post(&state, &post, None, false).await.unwrap();
+        let post_id = stored.post_id.expect("post stored");
+        let before = state
+            .db
+            .with(|conn| crate::db::posts::get(conn, post_id))
+            .unwrap();
+        let blob = before.media[0].blob_hash.clone();
+        let blob_path = state.blobs.path_for(&blob, &before.media[0].ext);
+
+        // The re-import fails while staging its file, before any metadata commit.
+        post.files[0].path = dir.path().join("missing.png");
+        assert!(matches!(
+            store_post(&state, &post, None, false).await,
+            Err(Error::Io(_))
+        ));
+
+        let after = state
+            .db
+            .with(|conn| crate::db::posts::get(conn, post_id))
+            .unwrap();
+        assert_eq!(after.media, before.media);
+        assert!(blob_path.is_file());
+    }
+
+    #[cfg(unix)]
+    fn fake_ffmpeg(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join("ffmpeg");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\nfor arg do out=$arg; done\n{body}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn state_with_ffmpeg(dir: &Path, ffmpeg: &Path) -> AppState {
+        let mut cfg = crate::config::Config::load_from_home(dir.join("home")).unwrap();
+        cfg.ffmpeg = ffmpeg.display().to_string();
+        AppState::open(cfg, None).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn jpeg_bytes() -> Vec<u8> {
+        let image = image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]));
+        let mut out = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut out),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        out
+    }
+
+    #[cfg(unix)]
+    async fn store_video(state: &AppState, dir: &Path) -> StoredImport {
+        let video = dir.join("clip.mp4");
+        std::fs::write(&video, b"not really a video").unwrap();
+        let mut post = NormalizedPost::new("local", "poster-video");
+        post.files.push(crate::source::PostFile {
+            path: video,
+            is_video: true,
+            sensitive: false,
+            meta: None,
+        });
+        store_post(state, &post, None, false).await.unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_poster_extraction_leaves_no_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = fake_ffmpeg(dir.path(), "printf 'partial-jpeg' > \"$out\"\nexit 1");
+        let state = state_with_ffmpeg(dir.path(), &ffmpeg);
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"not really a video").unwrap();
+
+        assert!(poster_for(&state, &video, "abc").await.unwrap().is_none());
+        assert!(scratch_entries(&state).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_poster_ingest_failure_leaves_no_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = fake_ffmpeg(dir.path(), "mkdir \"$out\"");
+        let state = state_with_ffmpeg(dir.path(), &ffmpeg);
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"not really a video").unwrap();
+
+        assert!(poster_for(&state, &video, "abc").await.is_err());
+        assert!(scratch_entries(&state).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn store_post_commits_media_and_poster_catalogue_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("poster.jpg"), jpeg_bytes()).unwrap();
+        let ffmpeg = fake_ffmpeg(dir.path(), "cp \"$(dirname \"$0\")/poster.jpg\" \"$out\"");
+        let state = state_with_ffmpeg(dir.path(), &ffmpeg);
+
+        let stored = store_video(&state, dir.path()).await;
+        let post_id = stored.post_id.expect("post stored");
+        assert!(scratch_entries(&state).is_empty(), "poster scratch leaked");
+
+        let (blob_hash, poster_hash): (String, Option<String>) = state
+            .db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT blob_hash, poster_hash FROM media WHERE post_id = ?1 AND ordinal = 0",
+                    [post_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(Error::from)
+            })
+            .await
+            .unwrap();
+        let (ext, bytes): (String, i64) = state
+            .db
+            .call({
+                let hash = blob_hash.clone();
+                move |conn| {
+                    conn.query_row(
+                        "SELECT ext, bytes FROM blobs WHERE hash = ?1",
+                        [hash],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .map_err(Error::from)
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(ext, "mp4");
+        assert_eq!(bytes, 18);
+
+        let poster_hash = poster_hash.expect("poster hash recorded");
+        let poster_ext: String = state
+            .db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT ext FROM blobs WHERE hash = ?1",
+                    [poster_hash],
+                    |row| row.get(0),
+                )
+                .map_err(Error::from)
+            })
+            .await
+            .unwrap();
+        assert_eq!(poster_ext, "jpg");
+        let blob_rows: i64 = state
+            .db
+            .call(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM blobs", [], |row| row.get(0))
+                    .map_err(Error::from)
+            })
+            .await
+            .unwrap();
+        assert_eq!(blob_rows, 2, "one media blob and its poster");
     }
 }

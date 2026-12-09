@@ -5,6 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use chrono::DateTime;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -92,11 +93,14 @@ async fn respond(
     let path: Vec<_> = uri.path().trim_start_matches('/').split('/').collect();
     match path.as_slice() {
         ["api", "v1", _service, "user", _creator] => {
-            if offset(&uri) == 0 {
-                Json(fixture.posts.clone()).into_response()
-            } else {
-                Json(Vec::<Value>::new()).into_response()
-            }
+            let page: Vec<_> = fixture
+                .posts
+                .iter()
+                .skip(offset(&uri))
+                .take(50)
+                .cloned()
+                .collect();
+            Json(page).into_response()
         }
         ["api", "v1", _service, "user", _creator, "profile"] => {
             Json(fixture.profile.clone()).into_response()
@@ -164,16 +168,20 @@ fn png(extra_width: u32) -> Vec<u8> {
 }
 
 async fn run_watch(state: &AppState) -> Result<JobReport> {
+    let job = claim_watch(state).await;
+    crate::jobs::run_job(state, &job).await
+}
+
+async fn claim_watch(state: &AppState) -> jobs::Job {
     let (id, created) = crate::jobs::create_watch_check_job(state, 1).await.unwrap();
     assert!(created);
-    let job = state
+    state
         .db
         .with(|conn| {
             jobs::set_state(conn, id, "running", None)?;
             Ok(jobs::get(conn, id)?.unwrap())
         })
-        .unwrap();
-    crate::jobs::run_job(state, &job).await
+        .unwrap()
 }
 
 fn create_watch(state: &AppState, initial: u16) {
@@ -198,6 +206,83 @@ fn stored_post(state: &AppState, id: &str) -> crate::model::Post {
             posts::get(conn, post_id)
         })
         .unwrap()
+}
+
+#[tokio::test]
+async fn pawchive_first_check_queues_three_thousand_eligible_works_across_pages() {
+    let mut fixture = Fixture::from_api();
+    let media = fixture.posts[1].clone();
+    let audio = fixture.posts[2].clone();
+    fixture.posts = (1..=3_200)
+        .rev()
+        .map(|id| {
+            let mut item = if id > 3_100 {
+                audio.clone()
+            } else {
+                media.clone()
+            };
+            item["id"] = json!(id.to_string());
+            item["published"] =
+                json!((DateTime::from_timestamp(1_750_000_000 + id, 0).unwrap()).to_rfc3339());
+            item
+        })
+        .collect();
+    let server = TestServer::start(fixture).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    create_watch(&state, 3_000);
+    let job = claim_watch(&state).await;
+    // Queue the complete first scan without downloading thousands of fixtures.
+    let result =
+        check_with_space(&state, 1, job.id, || Err(Error::LowStorage("test volume"))).await;
+    assert!(result.unwrap_err().to_string().contains("3000 pending"));
+    state
+        .db
+        .with(|conn| {
+            let pending = watches::pending(conn, 1, 3_001, false)?;
+            assert_eq!(pending.len(), 3_000);
+            assert_eq!(pending.first().unwrap().0, "patreon_101");
+            assert_eq!(pending.last().unwrap().0, "patreon_3100");
+            Ok(())
+        })
+        .unwrap();
+    let fixture = server.fixture.lock().unwrap();
+    assert_eq!(fixture.requests.iter().map(offset).max(), Some(3_050));
+    assert!(fixture.file_requests.is_empty());
+}
+
+#[tokio::test]
+async fn pawchive_watch_stops_on_low_space_and_resumes_without_losing_posts() {
+    use std::cell::Cell;
+
+    let server = TestServer::start(Fixture::from_api()).await;
+    let home = tempfile::tempdir().unwrap();
+    let state = server.app(&home);
+    create_watch(&state, 200);
+    let job = claim_watch(&state).await;
+    let checks = Cell::new(0);
+    let result = check_with_space(&state, 1, job.id, || {
+        checks.set(checks.get() + 1);
+        if checks.get() > 1 {
+            Err(Error::LowStorage("test volume"))
+        } else {
+            Ok(())
+        }
+    })
+    .await;
+    let message = result.as_ref().unwrap_err().to_string();
+    assert!(message.contains("1 added"), "{message}");
+    assert!(message.contains("1 pending"), "{message}");
+    assert!(message.contains("Free space"), "{message}");
+    finish(&state, job.id, &result).await.unwrap();
+    assert_eq!(server.fixture.lock().unwrap().file_requests.len(), 1);
+    let older = stored_post(&state, "patreon_176649415");
+    let resumed = run_watch(&state).await.unwrap().message();
+    assert!(resumed.contains("1 added"), "{resumed}");
+    assert!(resumed.contains("0 pending"), "{resumed}");
+    assert_eq!(stored_post(&state, "patreon_176649415").id, older.id);
+    assert_eq!(stored_post(&state, "patreon_176707628").media.len(), 2);
+    assert_eq!(server.fixture.lock().unwrap().file_requests.len(), 3);
 }
 
 #[tokio::test]

@@ -13,6 +13,8 @@ use url::Url;
 const ORIGIN: &str = "https://www.pixiv.net";
 const SUMMARY_BATCH: usize = 48;
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+const MAX_UGOIRA_FRAMES: usize = 1000;
+const MAX_UGOIRA_DELAY_MS: u32 = 60_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -34,8 +36,6 @@ pub enum Error {
     MissingSummaries,
     #[error("Pixiv did not provide all original artwork pages")]
     MissingOriginal,
-    #[error("Pixiv Ugoira requires an animation downloader")]
-    Ugoira,
 }
 
 pub struct Pixiv {
@@ -59,6 +59,7 @@ pub struct Artwork {
     pub restriction: u8,
     pub tags: Vec<String>,
     pub pages: Vec<Original>,
+    pub animation: Option<Animation>,
     pub metadata: Value,
 }
 
@@ -66,6 +67,16 @@ pub struct Original {
     pub url: Url,
     pub width: u32,
     pub height: u32,
+}
+
+pub struct Animation {
+    pub archive: Url,
+    pub frames: Vec<Frame>,
+}
+
+pub struct Frame {
+    pub file: String,
+    pub delay: u32,
 }
 
 pub struct FeedItem {
@@ -131,30 +142,35 @@ impl Pixiv {
         if detail.id != id {
             return Err(Error::InvalidResponse("artwork identity"));
         }
-        match detail.kind {
-            0 | 1 => {}
-            2 => return Err(Error::Ugoira),
+        let animation = match detail.kind {
+            0 | 1 => None,
+            2 => Some(self.ugoira(id).await?),
             _ => return Err(Error::InvalidResponse("artwork type")),
-        }
-        if detail.page_count == 0 {
-            return Err(Error::MissingOriginal);
-        }
-        let pages = if detail.page_count == 1 {
-            vec![Page {
-                urls: detail.urls,
-                width: detail.width,
-                height: detail.height,
-            }]
-        } else {
-            decode(
-                self.get(&format!("/ajax/illust/{id}/pages"), &[], "artwork pages")
-                    .await?,
-                "artwork pages",
-            )?
         };
-        if pages.len() != detail.page_count {
-            return Err(Error::MissingOriginal);
-        }
+        let pages = if animation.is_some() {
+            Vec::new()
+        } else {
+            if detail.page_count == 0 {
+                return Err(Error::MissingOriginal);
+            }
+            let pages = if detail.page_count == 1 {
+                vec![Page {
+                    urls: detail.urls,
+                    width: detail.width,
+                    height: detail.height,
+                }]
+            } else {
+                decode(
+                    self.get(&format!("/ajax/illust/{id}/pages"), &[], "artwork pages")
+                        .await?,
+                    "artwork pages",
+                )?
+            };
+            if pages.len() != detail.page_count {
+                return Err(Error::MissingOriginal);
+            }
+            pages
+        };
         let mut seen_urls = BTreeSet::new();
         let mut originals = Vec::with_capacity(pages.len());
         for Page {
@@ -186,8 +202,20 @@ impl Pixiv {
             restriction: detail.x_restrict,
             tags: detail.tags.tags.into_iter().map(|item| item.tag).collect(),
             pages: originals,
+            animation,
             metadata,
         })
+    }
+
+    async fn ugoira(&self, id: u64) -> Result<Animation, Error> {
+        let meta = self
+            .get(
+                &format!("/ajax/illust/{id}/ugoira_meta"),
+                &[],
+                "ugoira metadata",
+            )
+            .await?;
+        ugoira_animation(decode(meta, "ugoira metadata")?, id)
     }
 
     pub async fn artwork_artist(&self, id: u64) -> Result<Artist, Error> {
@@ -325,6 +353,74 @@ fn is_original(url: &Url) -> bool {
         && url.path().starts_with("/img-original/")
 }
 
+fn is_ugoira_archive(url: &Url, id: u64) -> bool {
+    if url.scheme() != "https"
+        || url.host_str() != Some("i.pximg.net")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.path().starts_with("/img-zip-ugoira/")
+    {
+        return false;
+    }
+    let Some(name) = url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+    else {
+        return false;
+    };
+    let prefix = format!("{id}_ugoira");
+    name.starts_with(&prefix) && name.ends_with(".zip")
+}
+
+fn is_frame_file(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 255
+        || matches!(name, "." | "..")
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return false;
+    }
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty() && matches!(extension, "jpg" | "jpeg" | "png")
+}
+
+fn ugoira_animation(meta: UgoiraMeta, id: u64) -> Result<Animation, Error> {
+    let raw = meta
+        .original_src
+        .as_deref()
+        .or(meta.src.as_deref())
+        .ok_or(Error::InvalidResponse("ugoira archive"))?;
+    let archive = Url::parse(raw).map_err(|_| Error::InvalidResponse("ugoira archive"))?;
+    if !is_ugoira_archive(&archive, id) {
+        return Err(Error::InvalidResponse("ugoira archive"));
+    }
+    if meta.frames.is_empty() || meta.frames.len() > MAX_UGOIRA_FRAMES {
+        return Err(Error::InvalidResponse("ugoira frames"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut frames = Vec::with_capacity(meta.frames.len());
+    for frame in meta.frames {
+        if !is_frame_file(&frame.file) || !seen.insert(frame.file.clone()) {
+            return Err(Error::InvalidResponse("ugoira frames"));
+        }
+        if frame.delay == 0 || frame.delay > MAX_UGOIRA_DELAY_MS {
+            return Err(Error::InvalidResponse("ugoira frame delay"));
+        }
+        frames.push(Frame {
+            file: frame.file,
+            delay: frame.delay,
+        });
+    }
+    Ok(Animation { archive, frames })
+}
+
 fn parse_id(value: &str) -> Option<u64> {
     if !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -452,9 +548,27 @@ struct Summary {
     create_date: DateTime<Utc>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UgoiraMeta {
+    #[serde(default)]
+    original_src: Option<String>,
+    #[serde(default)]
+    src: Option<String>,
+    #[serde(default)]
+    frames: Vec<UgoiraFrame>,
+}
+
+#[derive(Deserialize)]
+struct UgoiraFrame {
+    file: String,
+    delay: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn recognizes_individual_artwork_links_only() {
@@ -476,5 +590,188 @@ mod tests {
         ] {
             assert_eq!(artwork_id(input), None);
         }
+    }
+
+    fn ugoira_meta(id: u64) -> Value {
+        json!({
+            "src": format!(
+                "https://i.pximg.net/img-zip-ugoira/img/2019/05/01/00/00/00/{id}_ugoira600x600.zip"
+            ),
+            "originalSrc": format!(
+                "https://i.pximg.net/img-zip-ugoira/img/2019/05/01/00/00/00/{id}_ugoira1920x1080.zip"
+            ),
+            "mime_type": "image/jpeg",
+            "frames": [
+                {"file": "000000.jpg", "delay": 30},
+                {"file": "000001.jpeg", "delay": 40},
+                {"file": "000002.png", "delay": 50}
+            ]
+        })
+    }
+
+    fn decode_animation(body: Value, id: u64) -> Result<Animation, Error> {
+        ugoira_animation(decode(body, "ugoira metadata")?, id)
+    }
+
+    fn frame_batch(count: usize) -> Value {
+        Value::Array(
+            (0..count)
+                .map(|index| json!({"file": format!("{index:06}.jpg"), "delay": 10}))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn decodes_ugoira_animation_metadata() {
+        let animation = decode_animation(ugoira_meta(148578604), 148578604).unwrap();
+        assert_eq!(
+            animation.archive.as_str(),
+            "https://i.pximg.net/img-zip-ugoira/img/2019/05/01/00/00/00/148578604_ugoira1920x1080.zip"
+        );
+        let frames: Vec<_> = animation
+            .frames
+            .iter()
+            .map(|frame| (frame.file.as_str(), frame.delay))
+            .collect();
+        assert_eq!(
+            frames,
+            [("000000.jpg", 30), ("000001.jpeg", 40), ("000002.png", 50)]
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_resized_archive_only_without_an_original() {
+        let mut body = ugoira_meta(7);
+        let _ = body.as_object_mut().unwrap().remove("originalSrc");
+        let animation = decode_animation(body, 7).unwrap();
+        assert!(animation.archive.as_str().ends_with("/7_ugoira600x600.zip"));
+
+        let mut body = ugoira_meta(7);
+        let _ = body
+            .as_object_mut()
+            .unwrap()
+            .insert("originalSrc".into(), json!("https://example.test/7.zip"));
+        assert!(matches!(
+            decode_animation(body, 7),
+            Err(Error::InvalidResponse("ugoira archive"))
+        ));
+    }
+
+    #[test]
+    fn rejects_unsafe_archive_urls() {
+        for url in [
+            "http://i.pximg.net/img-zip-ugoira/a/7_ugoira600x600.zip",
+            "https://i.pximg.net.evil.test/img-zip-ugoira/a/7_ugoira600x600.zip",
+            "https://user@i.pximg.net/img-zip-ugoira/a/7_ugoira600x600.zip",
+            "https://i.pximg.net:8443/img-zip-ugoira/a/7_ugoira600x600.zip",
+            "https://i.pximg.net/img-original/a/7_ugoira600x600.zip",
+            "https://i.pximg.net/img-zip-ugoira/a/7_ugoira600x600.png",
+            "https://i.pximg.net/img-zip-ugoira/a/8_ugoira600x600.zip",
+            "https://i.pximg.net/img-zip-ugoira/a/7_ugoira600x600.zip?download=1",
+            "https://i.pximg.net/img-zip-ugoira/a/7_ugoira600x600.zip#frames",
+            "https://i.pximg.net/img-zip-ugoira/",
+        ] {
+            let mut body = ugoira_meta(7);
+            let _ = body
+                .as_object_mut()
+                .unwrap()
+                .insert("originalSrc".into(), json!(url));
+            assert!(
+                matches!(
+                    decode_animation(body, 7),
+                    Err(Error::InvalidResponse("ugoira archive"))
+                ),
+                "{url} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_frame_names() {
+        for file in [
+            "",
+            ".",
+            "..",
+            "../000000.jpg",
+            "frames/000000.jpg",
+            "frames\\000000.jpg",
+            "/000000.jpg",
+            ".jpg",
+            "000000",
+            "000000.gif",
+            "000000.JPG",
+            "000000.jpg\u{0}",
+            "000 000.jpg",
+        ] {
+            let mut body = ugoira_meta(7);
+            body["frames"] = json!([{"file": file, "delay": 30}]);
+            assert!(
+                matches!(
+                    decode_animation(body, 7),
+                    Err(Error::InvalidResponse("ugoira frames"))
+                ),
+                "{file:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_frames_and_invalid_delays() {
+        let mut body = ugoira_meta(7);
+        body["frames"] = json!([
+            {"file": "000000.jpg", "delay": 30},
+            {"file": "000000.jpg", "delay": 40}
+        ]);
+        assert!(matches!(
+            decode_animation(body, 7),
+            Err(Error::InvalidResponse("ugoira frames"))
+        ));
+
+        for delay in [0, MAX_UGOIRA_DELAY_MS + 1] {
+            let mut body = ugoira_meta(7);
+            body["frames"] = json!([{"file": "000000.jpg", "delay": delay}]);
+            assert!(
+                matches!(
+                    decode_animation(body, 7),
+                    Err(Error::InvalidResponse("ugoira frame delay"))
+                ),
+                "delay {delay} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn bounds_the_frame_count() {
+        let mut body = ugoira_meta(7);
+        body["frames"] = frame_batch(MAX_UGOIRA_FRAMES);
+        assert_eq!(
+            decode_animation(body, 7).unwrap().frames.len(),
+            MAX_UGOIRA_FRAMES
+        );
+
+        let mut body = ugoira_meta(7);
+        body["frames"] = frame_batch(MAX_UGOIRA_FRAMES + 1);
+        assert!(matches!(
+            decode_animation(body, 7),
+            Err(Error::InvalidResponse("ugoira frames"))
+        ));
+    }
+
+    #[test]
+    fn rejects_incomplete_ugoira_metadata() {
+        assert!(matches!(
+            decode_animation(json!({"frames": [{"file": "000000.jpg", "delay": 30}]}), 7),
+            Err(Error::InvalidResponse("ugoira archive"))
+        ));
+        assert!(matches!(
+            decode_animation(json!({"originalSrc": ugoira_meta(7)["originalSrc"]}), 7),
+            Err(Error::InvalidResponse("ugoira frames"))
+        ));
+        let mut body = ugoira_meta(7);
+        body["frames"] = json!([{"file": "000000.jpg"}]);
+        assert!(matches!(
+            decode_animation(body, 7),
+            Err(Error::InvalidResponse("ugoira metadata"))
+        ));
     }
 }

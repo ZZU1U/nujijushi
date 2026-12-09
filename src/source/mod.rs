@@ -7,6 +7,7 @@ pub mod gallerydl;
 pub mod localdir;
 pub mod normalize;
 pub mod pair;
+pub(crate) mod patreon;
 pub(crate) mod pawchive;
 pub(crate) mod pixiv;
 pub(crate) mod rednote;
@@ -102,6 +103,7 @@ pub fn source_label(source: &str) -> &'static str {
         "danbooru" => "Danbooru",
         "gelbooru" => "Gelbooru",
         "pawchive" => "Pawchive",
+        "patreon" => "Patreon",
         "artstation" => "ArtStation",
         "deviantart" => "DeviantArt",
         "mastodon" => "Mastodon",
@@ -149,6 +151,9 @@ pub async fn fetch_with(cfg: &Config, target: &str) -> Result<Vec<NormalizedPost
     if let Some(posts) = pawchive::fetch(cfg, target).await? {
         return Ok(posts);
     }
+    if let Some(posts) = patreon::fetch(cfg, target).await? {
+        return Ok(posts);
+    }
     for source in registry(cfg) {
         if source.supports(target) {
             tracing::debug!(source = source.kind(), target, "dispatching import");
@@ -186,6 +191,9 @@ pub(crate) async fn fetch_watched(cfg: &Config, url: &str) -> Result<Vec<Normali
     if let Some(posts) = pawchive::fetch(cfg, url).await? {
         return Ok(posts);
     }
+    if let Some(posts) = patreon::fetch(cfg, url).await? {
+        return Ok(posts);
+    }
     gallerydl::GalleryDlSource::new(cfg.clone())
         .fetch_complete(url)
         .await
@@ -202,20 +210,61 @@ pub(crate) fn cleanup_staging(cfg: &Config, posts: &[NormalizedPost]) {
                 return None;
             };
             let name = root.to_str()?;
-            let id = name
-                .strip_prefix(gallerydl::STAGING_PREFIX)
-                .or_else(|| name.strip_prefix(pixiv::STAGING_PREFIX))
-                .or_else(|| name.strip_prefix(twitter::STAGING_PREFIX))
-                .or_else(|| name.strip_prefix(rednote::STAGING_PREFIX))
-                .or_else(|| name.strip_prefix(fanbox_native::STAGING_PREFIX))
-                .or_else(|| name.strip_prefix(pawchive::STAGING_PREFIX))?;
-            uuid::Uuid::parse_str(id).ok()?;
+            staging_root(name).then_some(())?;
             Some(root)
         })
         .collect();
     for root in roots {
         let _ = std::fs::remove_dir_all(staging.join(root));
     }
+}
+
+/// One `<prefix><uuid>` staging directory, whoever created it. Shared by the
+/// import cleanup and the startup sweep so a newly added source cannot be
+/// forgotten again.
+fn staging_root(name: &str) -> bool {
+    let id = [
+        gallerydl::STAGING_PREFIX,
+        pixiv::STAGING_PREFIX,
+        twitter::STAGING_PREFIX,
+        rednote::STAGING_PREFIX,
+        fanbox_native::STAGING_PREFIX,
+        pawchive::STAGING_PREFIX,
+        patreon::STAGING_PREFIX,
+    ]
+    .iter()
+    .find_map(|prefix| name.strip_prefix(prefix));
+    id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
+/// Remove staging directories a killed process left behind. Orderly failures
+/// remove their own files; a day is beyond any import timeout, so nothing a
+/// live import created can match. Locks and poster scratch dirs are kept.
+pub(crate) fn sweep_stale_staging(cfg: &Config, now: std::time::SystemTime) -> usize {
+    const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(cfg.staging_dir()) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() || !staging_root(&name) {
+            continue;
+        }
+        let stale = now
+            .checked_sub(MAX_AGE)
+            .and_then(|cutoff| metadata.modified().ok().map(|modified| modified < cutoff))
+            .unwrap_or(false);
+        if stale && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Fetch a target, routing Telegram links to the bot-API importer.
@@ -361,6 +410,34 @@ mod tests {
         for target in ["", "hello", "pixiv.net/artworks/1", "ftp://x/1"] {
             assert!(!looks_importable(target), "{target} should not be");
         }
+    }
+
+    #[test]
+    fn startup_sweep_removes_only_stale_import_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        let staging = cfg.staging_dir();
+        std::fs::create_dir_all(&staging).unwrap();
+        let stale = staging.join(format!("gdl-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("partial.png"), b"x").unwrap();
+        // Set the directory's own mtime back two days; a read-only file handle
+        // is enough for the timestamp syscall on Unix.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60);
+        std::fs::File::open(&stale)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let fresh = staging.join(format!("pixiv-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(staging.join("watch-1.lock"), b"").unwrap();
+        std::fs::create_dir_all(staging.join("gdl-not-a-uuid")).unwrap();
+
+        assert_eq!(sweep_stale_staging(&cfg, std::time::SystemTime::now()), 1);
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+        assert!(staging.join("watch-1.lock").exists());
+        assert!(staging.join("gdl-not-a-uuid").exists());
     }
 
     #[test]

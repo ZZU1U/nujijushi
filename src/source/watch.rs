@@ -3,17 +3,19 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, Utc};
+use nujijushi_sources::patreon as patreon_api;
 use nujijushi_sources::pawchive as pawchive_api;
 use serde_json::Value;
 use url::Url;
 
-use super::{fanbox, gallerydl, normalize, pawchive};
+use super::{fanbox, gallerydl, normalize, patreon, pawchive};
 use crate::config::{Config, PawchiveBackend, PixivBackend};
 use crate::error::{Error, Result};
 
 #[derive(Debug)]
 enum Site {
     Fanbox(String),
+    Patreon(patreon_api::CreatorRef),
     Pixiv(u64),
     Pawchive { service: String, creator: String },
     Twitter,
@@ -26,6 +28,7 @@ impl Site {
     fn source(&self) -> &'static str {
         match self {
             Self::Fanbox(_) => "fanbox",
+            Self::Patreon(_) => "patreon",
             Self::Pixiv(_) => "pixiv",
             Self::Pawchive { .. } => "pawchive",
             Self::Twitter => "twitter",
@@ -36,6 +39,9 @@ impl Site {
     }
 
     fn permalink(&self, id: &str, meta: &Value) -> Option<String> {
+        if let Self::Patreon(creator) = self {
+            return patreon_permalink(creator, id, meta);
+        }
         if let Self::Pawchive { service, creator } = self {
             let listed_service = meta.get("service")?.as_str()?;
             let listed_creator = scalar(meta.get("user")?)?;
@@ -76,9 +82,67 @@ impl Site {
             Self::Danbooru => format!("https://danbooru.donmai.us/posts/{id}"),
             Self::Gelbooru => format!("https://gelbooru.com/index.php?page=post&s=view&id={id}"),
             Self::Pawchive { .. } => return None,
+            Self::Patreon(_) => return None,
             Self::Bluesky => return None,
         })
     }
+}
+
+/// A Patreon listing may identify its creator through the user id, the creator
+/// URL or the campaign. The watched URL already filters the feed, so only a
+/// *positive* mismatch is fatal: a missing id, a legacy URL we cannot parse or
+/// a different kind of identity (a `/user?u=` watch showing a vanity URL) is
+/// not enough to reject the post.
+fn patreon_permalink(creator: &patreon_api::CreatorRef, id: &str, meta: &Value) -> Option<String> {
+    let id = patreon_api::numeric_id(id)?;
+    if normalize::patreon_restricted(meta) {
+        return None;
+    }
+    let user_id = meta.pointer("/creator/id").and_then(scalar);
+    let campaign_id = meta.pointer("/campaign/id").and_then(scalar);
+    match creator {
+        patreon_api::CreatorRef::User(wanted) => {
+            if user_id.as_deref().is_some_and(|got| got != wanted.as_str()) {
+                return None;
+            }
+        }
+        patreon_api::CreatorRef::Campaign(wanted) => {
+            if campaign_id
+                .as_deref()
+                .is_some_and(|got| got != wanted.as_str())
+            {
+                return None;
+            }
+        }
+        patreon_api::CreatorRef::Vanity(_) => {}
+    }
+    for raw in [
+        meta.pointer("/creator/url").and_then(scalar),
+        meta.pointer("/campaign/url").and_then(scalar),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let Some(listed) = patreon_api::creator_ref(&raw) else {
+            continue;
+        };
+        let mismatched = match (creator, &listed) {
+            (patreon_api::CreatorRef::Vanity(wanted), patreon_api::CreatorRef::Vanity(got)) => {
+                wanted != got
+            }
+            (patreon_api::CreatorRef::User(wanted), patreon_api::CreatorRef::User(got)) => {
+                wanted != got
+            }
+            (patreon_api::CreatorRef::Campaign(wanted), patreon_api::CreatorRef::Campaign(got)) => {
+                wanted != got
+            }
+            _ => false,
+        };
+        if mismatched {
+            return None;
+        }
+    }
+    Some(patreon_api::post_url(&id))
 }
 
 #[derive(Debug)]
@@ -160,7 +224,7 @@ impl Feed {
     pub fn parse(raw: &str) -> Result<Self> {
         let invalid = || {
             Error::invalid(
-                "Use a Pixiv or FANBOX creator page, a Pawchive creator or post link, X or Bluesky artist media feed, or newest-first Danbooru or Gelbooru tag search",
+                "Use a Pixiv, FANBOX or Patreon creator page, a Pawchive creator or post link, an X or Bluesky artist media feed, or a newest-first Danbooru or Gelbooru tag search",
             )
         };
         let url = Url::parse(raw.trim()).map_err(|_| invalid())?;
@@ -187,6 +251,12 @@ impl Feed {
                     service: post.service,
                     creator: post.creator,
                 },
+            });
+        }
+        if let Some(creator) = patreon_api::creator_ref(url.as_str()) {
+            return Ok(Self {
+                url: creator.url(),
+                site: Site::Patreon(creator),
             });
         }
         if let Some(creator) = fanbox::creator_from_feed(&url) {
@@ -312,7 +382,10 @@ impl Feed {
         if matches!(self.site, Site::Pawchive { .. }) {
             args.extend(pawchive::gallery_dl_args(false));
         }
-        args.push(self.url.clone());
+        args.push(match &self.site {
+            Site::Patreon(creator) => creator.gallery_dl_url(),
+            _ => self.url.clone(),
+        });
         args
     }
 
@@ -356,6 +429,23 @@ impl Feed {
         Ok(items)
     }
 
+    /// Preferred discovery for a feed. Patreon answers natively when the client
+    /// can serve the creator; `None` sends it to gallery-dl. Every other source
+    /// keeps its existing gallery-dl scan.
+    pub(crate) async fn discover(
+        &self,
+        cfg: &Config,
+        initial: usize,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<Candidate>> {
+        if let Site::Patreon(creator) = &self.site
+            && let Some(candidates) = patreon::discover(cfg, creator, initial, since).await?
+        {
+            return Ok(candidates);
+        }
+        self.discover_gallery_dl(cfg, initial, since).await
+    }
+
     fn parse_listing(&self, bytes: &[u8]) -> Result<Vec<Candidate>> {
         let records: Vec<Vec<Value>> = serde_json::from_slice(bytes)
             .map_err(|_| Error::other("gallery-dl returned invalid feed metadata"))?;
@@ -375,6 +465,11 @@ impl Feed {
                 }
                 [kind, media, meta] if kind.as_i64() == Some(3) => {
                     if matches!(self.site, Site::Pawchive { .. }) && !playable_media(media, meta) {
+                        continue;
+                    }
+                    if matches!(self.site, Site::Patreon(_))
+                        && (normalize::patreon_restricted(meta) || !playable_media(media, meta))
+                    {
                         continue;
                     }
                     if matches!(self.site, Site::Fanbox(_))
@@ -464,6 +559,11 @@ mod tests {
                 "pawchive",
                 "https://pawchive.pw/patreon/user/2339026/post/176707628",
             ),
+            (
+                "https://www.patreon.com/c/someartist/posts",
+                "patreon",
+                "https://www.patreon.com/posts/987654321",
+            ),
         ] {
             let feed = Feed::parse(url).unwrap();
             assert_eq!(feed.source(), source);
@@ -551,6 +651,154 @@ mod tests {
             .parse_listing(&serde_json::to_vec(&records).unwrap())
             .unwrap_err();
         assert!(error.to_string().contains("no valid post link"), "{error}");
+    }
+
+    #[test]
+    fn patreon_creator_pages_are_canonical_and_post_links_are_not_feeds() {
+        for (raw, canonical) in [
+            (
+                "https://www.patreon.com/c/SomeArtist/posts",
+                "https://www.patreon.com/c/someartist/posts",
+            ),
+            (
+                "https://patreon.com/SomeArtist",
+                "https://www.patreon.com/c/someartist/posts",
+            ),
+            (
+                "https://www.patreon.com/c/SomeArtist/home",
+                "https://www.patreon.com/c/someartist/posts",
+            ),
+            (
+                "https://www.patreon.com/user?u=4242",
+                "https://www.patreon.com/user?u=4242",
+            ),
+            (
+                "https://www.patreon.com/id:98765",
+                "https://www.patreon.com/id:98765",
+            ),
+        ] {
+            let feed = Feed::parse(raw).unwrap();
+            assert_eq!(feed.source(), "patreon");
+            assert_eq!(feed.url, canonical, "{raw}");
+        }
+        for raw in [
+            "https://www.patreon.com/posts/987654321",
+            "https://www.patreon.com/posts/crimson-study-987654321",
+            "https://www.patreon.com/home",
+            "https://www.patreon.com/posts",
+            "https://www.patreon.com/api/posts",
+            "https://www.patreon.com.evil.test/c/artist",
+            "https://www.patreon.com:8443/c/artist",
+            "https://someone@www.patreon.com/c/artist",
+        ] {
+            assert!(Feed::parse(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn patreon_listings_ignore_restricted_and_unsupported_media() {
+        let feed = Feed::parse("https://www.patreon.com/c/someartist/posts").unwrap();
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/watched_gallery_listings.json"
+        ))
+        .unwrap();
+        let candidates = feed
+            .parse_listing(&serde_json::to_vec(&fixtures["patreon"]).unwrap())
+            .unwrap();
+        assert_eq!(candidates.len(), 1, "one post, one candidate");
+        assert_eq!(candidates[0].source_id, "987654321");
+        assert_eq!(candidates[0].url, "https://www.patreon.com/posts/987654321");
+        assert_eq!(
+            candidates[0].published_at.to_rfc3339(),
+            "2025-09-02T09:11:03+00:00"
+        );
+    }
+
+    #[test]
+    fn patreon_listings_reject_a_positive_creator_mismatch_but_keep_unknown_identities() {
+        let feed = Feed::parse("https://www.patreon.com/c/someartist/posts").unwrap();
+        let listing = |meta: Value| {
+            let records = serde_json::json!([[
+                3,
+                "https://c10.patreonusercontent.com/4/patreon-media/p/post/a/one.png",
+                meta
+            ]]);
+            feed.parse_listing(&serde_json::to_vec(&records).unwrap())
+        };
+        let error = listing(serde_json::json!({
+            "category": "patreon",
+            "id": 1,
+            "published_at": "2025-09-02T09:11:03.000+00:00",
+            "creator": {"id": "4242", "url": "https://www.patreon.com/other"},
+            "campaign": {"is_nsfw": false, "url": "https://www.patreon.com/other"},
+            "extension": "png",
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains("no valid post link"), "{error}");
+
+        for meta in [
+            // no creator identity at all: the watched URL already filtered the feed
+            serde_json::json!({
+                "category": "patreon",
+                "id": 2,
+                "published_at": "2025-09-02T09:11:03.000+00:00",
+                "extension": "png",
+            }),
+            // a legacy URL we cannot parse is not a mismatch
+            serde_json::json!({
+                "category": "patreon",
+                "id": 3,
+                "published_at": "2025-09-02T09:11:03.000+00:00",
+                "creator": {"full_name": "Some Artist", "url": "https://www.patreon.com/profile/legacy"},
+                "extension": "png",
+            }),
+        ] {
+            let candidates = listing(meta).unwrap();
+            assert_eq!(candidates.len(), 1);
+        }
+    }
+
+    #[test]
+    fn patreon_user_watch_reconciles_its_numeric_id() {
+        let feed = Feed::parse("https://www.patreon.com/user?u=4242").unwrap();
+        let records = serde_json::json!([
+            [3, "https://c10.patreonusercontent.com/4/patreon-media/p/post/a/one.png", {
+                "category": "patreon",
+                "id": 4,
+                "published_at": "2025-09-02T09:11:03.000+00:00",
+                "creator": {"id": "4242", "url": "https://www.patreon.com/renamed"},
+                "extension": "png",
+            }]
+        ]);
+        let candidates = feed
+            .parse_listing(&serde_json::to_vec(&records).unwrap())
+            .unwrap();
+        assert_eq!(candidates[0].url, "https://www.patreon.com/posts/4");
+    }
+
+    #[test]
+    fn patreon_scan_arguments_use_the_gallery_dl_url_and_cookies() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        config.ensure_layout().unwrap();
+        let cookie = config.cookies_dir().join("patreon.txt");
+        std::fs::write(&cookie, "").unwrap();
+        let feed = Feed::parse("https://www.patreon.com/c/someartist/posts").unwrap();
+        let args = feed.args(&config, 10, None);
+        assert!(args.windows(2).any(|args| args == ["--post-range", "1-10"]));
+        assert!(
+            args.windows(2)
+                .any(|args| args == ["--cookies", cookie.to_str().unwrap()])
+        );
+        assert_eq!(
+            args.last().unwrap(),
+            "https://www.patreon.com/c/someartist/posts"
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--user-agent" || arg.starts_with("--sleep"))
+        );
     }
 
     #[test]
