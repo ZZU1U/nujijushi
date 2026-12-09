@@ -14,6 +14,7 @@ pub mod posts;
 pub mod prune;
 pub mod queue;
 pub mod queue_alerts;
+pub mod recurring;
 pub mod reputation;
 pub mod tag_suggestions;
 pub mod tags;

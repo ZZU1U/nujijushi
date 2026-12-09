@@ -152,6 +152,21 @@ impl BlobStore {
     }
 
     pub fn ingest_bytes(&self, bytes: &[u8], ext: &str) -> Result<Ingested> {
+        self.ingest_bytes_with(bytes, ext, |tmp| {
+            std::fs::write(tmp, bytes)?;
+            Ok(())
+        })
+    }
+
+    /// The normal ingestion path with an injectable file write. A full disk can
+    /// fail after some bytes have already reached the temporary file; tests use
+    /// this seam to reproduce that without filling a real filesystem.
+    fn ingest_bytes_with(
+        &self,
+        bytes: &[u8],
+        ext: &str,
+        write: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Ingested> {
         let ext = ext.trim_start_matches('.').to_ascii_lowercase();
         let hash = blake3::hash(bytes).to_hex().to_string();
         let dest = self.path_for(&hash, &ext);
@@ -160,7 +175,7 @@ impl BlobStore {
                 std::fs::create_dir_all(parent)?;
             }
             // write atomically so a crash never leaves a truncated blob
-            write_atomically(&dest, |tmp| Ok(std::fs::write(tmp, bytes)?))?;
+            write_atomically(&dest, write)?;
         }
 
         let is_video = is_video_ext(&ext);
@@ -237,7 +252,10 @@ impl BlobStore {
             thumbs.insert(self.thumb_path(hash));
         }
         // A failed transaction can leave a file that never reached the catalogue.
-        // Limit the scan to files with canonical content-addressed paths.
+        // Limit the scan to files with canonical content-addressed paths. A
+        // killed process can also leave an atomic-write temporary: gc holds
+        // the exclusive storage lock, so no write is in flight and every
+        // `<hash>.<uuid>.part` under a shard is a leftover.
         for (root, is_thumb) in [(&self.root, false), (&self.thumbs, true)] {
             for shard in std::fs::read_dir(root)? {
                 let shard = shard?;
@@ -246,18 +264,34 @@ impl BlobStore {
                 }
                 for entry in std::fs::read_dir(shard.path())? {
                     let path = entry?.path();
+                    // `write_atomically` names its temporary `<hash>.<uuid>.part`,
+                    // so the hash is not the whole stem. Everything else in a
+                    // shard dir is addressed by its stem.
+                    if let Some(rest) = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .and_then(|name| name.strip_suffix(".part"))
+                    {
+                        let hash = rest.rsplit_once('.').map(|(hash, _)| hash);
+                        if hash.is_some_and(is_content_hash) {
+                            if is_thumb {
+                                thumbs.insert(path);
+                            } else {
+                                blobs.entry(path).or_insert(None);
+                            }
+                        }
+                        continue;
+                    }
                     let (Some(hash), Some(ext)) = (
                         path.file_stem().and_then(|s| s.to_str()),
                         path.extension().and_then(|s| s.to_str()),
                     ) else {
                         continue;
                     };
-                    if hash.len() != 64
-                        || !hash
-                            .bytes()
-                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                        || retained.contains(hash)
-                    {
+                    if !is_content_hash(hash) {
+                        continue;
+                    }
+                    if retained.contains(hash) {
                         continue;
                     }
                     if is_thumb {
@@ -350,6 +384,10 @@ pub(crate) fn encode_thumbnail(bytes: &[u8], size: u32) -> Result<Option<Vec<u8>
     Ok(Some(out.into_inner()))
 }
 
+/// Stage `dest` in a sibling temporary file and rename it into place. A failed
+/// write (including a full disk after a partial write) removes the temporary
+/// file; gc reclaims temporaries left by a killed process. An already archived
+/// blob is never touched.
 fn write_atomically(dest: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     let result = write(&tmp).and_then(|()| Ok(std::fs::rename(&tmp, dest)?));
@@ -357,6 +395,13 @@ fn write_atomically(dest: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Res
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+fn is_content_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 pub fn probe_dimensions(bytes: &[u8]) -> Option<(Option<u32>, Option<u32>)> {
@@ -377,6 +422,89 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    fn stray_temp_files(root: &Path) -> Vec<PathBuf> {
+        let mut stray = Vec::new();
+        for shard in std::fs::read_dir(root).unwrap().flatten() {
+            if !shard.path().is_dir() {
+                continue;
+            }
+            for entry in std::fs::read_dir(shard.path()).unwrap().flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "part") {
+                    stray.push(path);
+                }
+            }
+        }
+        stray
+    }
+
+    fn full_disk() -> Error {
+        Error::Io(std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "injected full disk",
+        ))
+    }
+
+    #[test]
+    fn a_full_disk_after_a_partial_write_cleans_up_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::new(dir.path().join("blobs"), dir.path().join("thumbs")).unwrap();
+        let data = png_bytes(8, 4);
+        let hash = blake3::hash(&data).to_hex().to_string();
+        let dest = store.path_for(&hash, "png");
+
+        let err = store
+            .ingest_bytes_with(&data, "png", |tmp| {
+                // ENOSPC can hit after the temporary file has already grown.
+                std::fs::write(tmp, &data[..data.len() / 2])?;
+                Err(full_disk())
+            })
+            .unwrap_err();
+
+        assert!(err.is_storage_full());
+        assert!(!dest.exists(), "a failed write must not publish a blob");
+        assert!(stray_temp_files(store.root()).is_empty());
+    }
+
+    #[test]
+    fn a_failed_rewrite_never_corrupts_an_archived_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::new(dir.path().join("blobs"), dir.path().join("thumbs")).unwrap();
+        let data = png_bytes(16, 8);
+        let ingested = store.ingest_bytes(&data, "png").unwrap();
+        let dest = store.path_for(&ingested.hash, "png");
+
+        let err = write_atomically(&dest, |tmp| {
+            std::fs::write(tmp, b"truncated")?;
+            Err(full_disk())
+        })
+        .unwrap_err();
+
+        assert!(err.is_storage_full());
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+        assert!(stray_temp_files(store.root()).is_empty());
+    }
+
+    #[test]
+    fn a_failed_thumbnail_write_cleans_up_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::new(dir.path().join("blobs"), dir.path().join("thumbs")).unwrap();
+        let data = png_bytes(8, 4);
+        let hash = blake3::hash(&data).to_hex().to_string();
+        let dest = store.thumb_path(&hash);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+        let err = write_atomically(&dest, |tmp| {
+            std::fs::write(tmp, b"partial")?;
+            Err(full_disk())
+        })
+        .unwrap_err();
+
+        assert!(err.is_storage_full());
+        assert!(!dest.exists());
+        assert!(stray_temp_files(store.thumbs_root()).is_empty());
     }
 
     #[test]
@@ -453,6 +581,49 @@ mod tests {
         assert!(report.removed_thumbs >= 1);
         assert!(!store.path_for(&ingested.hash, "png").exists());
         assert!(report.freed_bytes > 0);
+    }
+
+    #[test]
+    fn gc_removes_leftover_atomic_write_temporaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::new(dir.path().join("b"), dir.path().join("t")).unwrap();
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let data = png_bytes(4, 4);
+        let ingested = store.ingest_bytes(&data, "png").unwrap();
+        db.with(|conn| store.record(conn, &ingested)).unwrap();
+        // Reference the blob from a post so it is live, not an orphan.
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO posts (source, source_id, state, imported_at, updated_at) \
+                 VALUES ('local', 'part-gc', 'new', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO media (post_id, ordinal, blob_hash) VALUES (1, 0, ?1)",
+                [&ingested.hash],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        store.write_thumb(&ingested.hash, &data, 64).unwrap();
+        // A killed import leaves `<hash>.<uuid>.part` beside each destination.
+        let blob_part = store
+            .path_for(&ingested.hash, "png")
+            .with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+        let thumb_part = store
+            .thumb_path(&ingested.hash)
+            .with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+        std::fs::write(&blob_part, b"partial").unwrap();
+        std::fs::write(&thumb_part, b"partial").unwrap();
+
+        let report = db.with(|conn| store.gc(conn)).unwrap();
+        assert_eq!(report.removed_blobs, 1, "only the leftover temporary goes");
+        assert_eq!(report.removed_thumbs, 1);
+        assert!(!blob_part.exists());
+        assert!(!thumb_part.exists());
+        // the catalogued files survive
+        assert!(store.path_for(&ingested.hash, "png").exists());
+        assert!(store.thumb_path(&ingested.hash).exists());
     }
 
     #[test]

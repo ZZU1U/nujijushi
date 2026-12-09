@@ -10,6 +10,9 @@ pub enum Error {
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 
+    #[error("Not enough local storage for {0}")]
+    LowStorage(&'static str),
+
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
 
@@ -54,6 +57,15 @@ pub enum Error {
 }
 
 impl Error {
+    pub(crate) fn is_storage_full(&self) -> bool {
+        match self {
+            Self::LowStorage(_) => true,
+            Self::Io(err) | Self::Image(image::ImageError::IoError(err)) => storage_full_io(err),
+            Self::Db(err) => err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull),
+            _ => false,
+        }
+    }
+
     pub fn other(msg: impl Into<String>) -> Self {
         Error::Other(msg.into())
     }
@@ -65,4 +77,15 @@ impl Error {
     pub fn config(msg: impl Into<String>) -> Self {
         Error::Config(msg.into())
     }
+}
+
+fn storage_full_io(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(nix::errno::Errno::EDQUOT as i32) {
+        return true;
+    }
+    false
 }

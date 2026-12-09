@@ -13,6 +13,9 @@ use super::{fmt_ts, get_ts, jobs, transaction};
 
 const PIXIV_MISSING_LIMIT: i64 = 2;
 
+/// Largest first-check discovery batch the schema and the forms accept.
+pub const MAX_INITIAL_BATCH: u16 = 3000;
+
 #[derive(Debug)]
 pub struct Watch {
     pub id: i64,
@@ -58,6 +61,11 @@ pub fn get(conn: &Connection, id: i64) -> Result<Watch> {
 }
 
 pub fn create(conn: &Connection, name: &str, url: &str, initial_batch: u16) -> Result<bool> {
+    if !(1..=MAX_INITIAL_BATCH).contains(&initial_batch) {
+        return Err(Error::invalid(format!(
+            "The first check limit must be between 1 and {MAX_INITIAL_BATCH}"
+        )));
+    }
     Ok(conn.execute(
         "INSERT INTO watched_sources (name, url, initial_batch) VALUES (?1, ?2, ?3)
          ON CONFLICT (url) DO NOTHING",
@@ -314,6 +322,29 @@ pub(crate) fn pixiv_deferred_count(conn: &Connection, watch_id: i64) -> Result<i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_enforces_the_first_check_limit() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.with(|conn| {
+            assert!(create(
+                conn,
+                "Max",
+                "https://x.com/max/media",
+                MAX_INITIAL_BATCH
+            )?);
+            let too_many = create(
+                conn,
+                "Too many",
+                "https://x.com/too-many/media",
+                MAX_INITIAL_BATCH + 1,
+            );
+            assert!(too_many.is_err());
+            assert_eq!(list(conn)?.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn daily_checks_use_the_actual_start_and_skip_paused_or_active_watches() {

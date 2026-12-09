@@ -441,6 +441,19 @@ fn gallery_sources(conn: &Connection, post_id: i64, media: &[MediaItem]) -> Resu
     Ok(original)
 }
 
+/// The archive-order `(blob_hash, occurrence)` keys of a post's retained source
+/// gallery. Hidden rows are stored against this enumeration, so callers that
+/// need to hide a source item (recurring media rules) must use it too instead
+/// of counting media rows themselves.
+pub(crate) fn source_keys_for_post(conn: &Connection, post_id: i64) -> Result<Vec<(String, i64)>> {
+    let media = posts::media(conn, post_id)?;
+    let original = gallery_sources(conn, post_id, &media)?;
+    Ok(source_keys(&original)
+        .into_iter()
+        .map(|(hash, occurrence)| (hash.to_owned(), occurrence))
+        .collect())
+}
+
 pub fn hidden_positions(
     conn: &Connection,
     post_id: i64,

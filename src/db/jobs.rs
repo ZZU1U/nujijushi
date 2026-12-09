@@ -1,11 +1,13 @@
-//! Import job bookkeeping (progress shown in CLI and web UI).
+//! Background job bookkeeping and job history.
+
+use std::collections::HashMap;
 
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 
 use crate::error::Result;
 
-use super::{fmt_ts, get_ts_required};
+use super::{fmt_ts, get_ts, get_ts_required};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
@@ -21,6 +23,8 @@ pub struct Job {
     pub submitted_by: Option<i64>,
     pub created_at: chrono::DateTime<Utc>,
     pub updated_at: chrono::DateTime<Utc>,
+    pub started_at: Option<chrono::DateTime<Utc>>,
+    pub finished_at: Option<chrono::DateTime<Utc>>,
 }
 
 impl Job {
@@ -30,7 +34,7 @@ impl Job {
 }
 
 const COLUMNS: &str = "id, kind, payload, state, progress, total, message, post_id, submitted_by,
-     created_at, updated_at";
+     created_at, updated_at, started_at, finished_at";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -45,6 +49,8 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         submitted_by: row.get("submitted_by")?,
         created_at: get_ts_required(row, "created_at")?,
         updated_at: get_ts_required(row, "updated_at")?,
+        started_at: get_ts(row, "started_at")?,
+        finished_at: get_ts(row, "finished_at")?,
     })
 }
 
@@ -71,7 +77,12 @@ pub fn create_for(
 
 pub fn set_state(conn: &Connection, id: i64, state: &str, message: Option<&str>) -> Result<()> {
     conn.execute(
-        "UPDATE jobs SET state = ?1, message = COALESCE(?2, message), updated_at = ?3 WHERE id = ?4",
+        "UPDATE jobs SET state = ?1, message = COALESCE(?2, message), updated_at = ?3,
+             started_at = CASE WHEN ?1 = 'running' AND state = 'pending' THEN ?3 ELSE started_at END,
+             finished_at = CASE WHEN ?1 IN ('done', 'failed') AND state = 'running' THEN ?3
+                                WHEN ?1 = 'pending' OR (?1 = 'running' AND state = 'pending') THEN NULL
+                                ELSE finished_at END
+         WHERE id = ?4",
         params![state, message, fmt_ts(Utc::now()), id],
     )?;
     Ok(())
@@ -143,6 +154,72 @@ pub(crate) fn enqueue_cleanup(conn: &mut Connection, payload: &str) -> Result<Op
 
 pub fn list(conn: &Connection, limit: i64) -> Result<Vec<Job>> {
     list_before(conn, limit, None)
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct JobDestination {
+    pub id: i64,
+    pub title: String,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct JobRelated {
+    pub channel: Option<JobDestination>,
+    pub post_id: Option<i64>,
+    pub watch: Option<JobDestination>,
+}
+
+/// Resolve the records still present for a page of jobs without a query per row.
+/// Channel and queue IDs can be reused after deletion; don't use a newer row.
+pub(crate) fn related(conn: &Connection, jobs: &[Job]) -> Result<HashMap<i64, JobRelated>> {
+    if jobs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = serde_json::to_string(&jobs.iter().map(|job| job.id).collect::<Vec<_>>())?;
+    let mut stmt = conn.prepare_cached(
+        "WITH targets AS (
+            SELECT j.*,
+                CASE WHEN j.payload = CAST(CAST(j.payload AS INTEGER) AS TEXT)
+                     THEN CAST(j.payload AS INTEGER) END AS number,
+                CASE WHEN j.kind = 'import_queue' AND json_valid(j.payload)
+                     THEN json_extract(j.payload, '$.channel_id') END AS import_channel
+            FROM json_each(?1) AS requested JOIN jobs j ON j.id = requested.value
+         )
+         SELECT j.id, c.id, c.title, p.id, w.id, w.name
+         FROM targets j
+         LEFT JOIN queue q ON j.kind = 'publish_item' AND q.id = j.number
+            AND julianday(q.added_at) <= julianday(j.created_at)
+         LEFT JOIN channels c ON c.id = CASE j.kind
+            WHEN 'publish_item' THEN q.channel_id
+            WHEN 'publish_channel' THEN j.number
+            WHEN 'flush_channel' THEN j.number
+            WHEN 'import_queue' THEN j.import_channel END
+            AND julianday(c.created_at) <= julianday(j.created_at)
+         LEFT JOIN posts p ON p.id = COALESCE(j.post_id, q.post_id,
+            CASE WHEN j.kind = 'suggest_tags' THEN j.number END)
+            AND julianday(p.imported_at) <= julianday(COALESCE(j.finished_at, j.updated_at))
+         LEFT JOIN watched_sources w ON j.kind = 'watch_check' AND w.id = j.number",
+    )?;
+    let rows = stmt.query_map([ids], |row| {
+        let destination = |id, title| -> rusqlite::Result<Option<JobDestination>> {
+            Ok(match row.get::<_, Option<i64>>(id)? {
+                Some(id) => Some(JobDestination {
+                    id,
+                    title: row.get(title)?,
+                }),
+                None => None,
+            })
+        };
+        Ok((
+            row.get(0)?,
+            JobRelated {
+                channel: destination(1, 2)?,
+                post_id: row.get(3)?,
+                watch: destination(4, 5)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Newest jobs with an exclusive id cursor. New arrivals at the top therefore
@@ -314,7 +391,8 @@ pub fn count_pending(conn: &Connection, kind: &str) -> Result<i64> {
     )?)
 }
 
-/// Fail jobs left running by a previous process.
+/// Fail jobs left pending or running by a previous process. The restart time
+/// is not the time the job stopped, so don't record it as `finished_at`.
 pub fn reconcile_except(conn: &Connection, kinds: &[&str]) -> Result<usize> {
     let placeholders = vec!["?"; kinds.len()].join(", ");
     let sql = format!(
@@ -393,18 +471,23 @@ fn claim_matching(conn: &Connection, filter: &str, kinds: &[&str], limit: i64) -
         }
         out
     };
+    // A worker only receives the claims if this whole batch is committed.
+    // A full SQLite disk midway through must not strand earlier rows as running.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let mut claimed = Vec::new();
     for id in ids {
-        let updated = conn.execute(
-            "UPDATE jobs SET state = 'running', updated_at = ?1 WHERE id = ?2 AND state = 'pending'",
+        let updated = tx.execute(
+            "UPDATE jobs SET state = 'running', started_at = ?1, updated_at = ?1
+             WHERE id = ?2 AND state = 'pending'",
             params![fmt_ts(Utc::now()), id],
         )?;
         if updated > 0
-            && let Some(job) = get(conn, id)?
+            && let Some(job) = get(&tx, id)?
         {
             claimed.push(job);
         }
     }
+    tx.commit()?;
     Ok(claimed)
 }
 
@@ -496,6 +579,59 @@ mod tests {
         assert_eq!(imports[0].id, import);
         assert!(imports.iter().all(|job| job.kind == "import"));
     }
+
+    #[test]
+    fn sqlite_full_rolls_back_all_claims_in_the_batch() {
+        db().with(|conn| {
+            let first = create(conn, "import", "first", 0)?;
+            let second = create(conn, "import", "second", 0)?;
+            let pages: u32 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+            conn.pragma_update(None, "max_page_count", pages)?;
+            // Force an SQLite allocation failure on the second claim only.
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER fail_second_claim AFTER UPDATE OF state ON jobs
+                 WHEN NEW.id = {second} AND NEW.state = 'running' BEGIN
+                   UPDATE jobs SET message = zeroblob(1048576) WHERE id = NEW.id;
+                 END;"
+            ))?;
+            let error = claim_pending(conn, 2).unwrap_err();
+            assert!(error.is_storage_full(), "{error}");
+            assert_eq!(get(conn, first)?.unwrap().state, "pending");
+            assert_eq!(get(conn, second)?.unwrap().state, "pending");
+            conn.execute_batch("DROP TRIGGER fail_second_claim;")?;
+            assert_eq!(claim_pending(conn, 2)?.len(), 2);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn job_timing_tracks_state_transitions_not_progress_updates() {
+        let db = db();
+        db.with(|conn| {
+            let id = create(conn, "import", "example", 0)?;
+            let pending = get(conn, id)?.unwrap();
+            assert_eq!(pending.started_at, None);
+            assert_eq!(pending.finished_at, None);
+
+            let running = claim_pending(conn, 1)?.pop().unwrap();
+            assert_eq!(running.started_at, Some(running.updated_at));
+            assert_eq!(running.finished_at, None);
+            // A worker can label an already-claimed job by setting 'running' again.
+            set_state(conn, id, "running", Some("importing"))?;
+            progress(conn, id, 1, 2)?;
+            assert_eq!(get(conn, id)?.unwrap().started_at, running.started_at);
+
+            set_state(conn, id, "failed", Some("fixture failure"))?;
+            let failed = get(conn, id)?.unwrap();
+            assert_eq!(failed.finished_at, Some(failed.updated_at));
+            set_state(conn, id, "failed", Some("updated failure"))?;
+            assert_eq!(get(conn, id)?.unwrap().finished_at, failed.finished_at);
+            Ok(())
+        })
+        .unwrap();
+    }
+
     #[test]
     fn count_pending_counts_only_waiting_jobs_of_that_kind() {
         let db = db();

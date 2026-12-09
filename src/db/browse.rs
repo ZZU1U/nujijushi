@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
-use rusqlite::{Connection, params_from_iter, types::Value};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 
 use crate::error::Result;
 
@@ -23,13 +23,15 @@ pub(crate) struct BrowseChannel {
     pub id: i64,
     pub alias: String,
     pub title: String,
+    /// Protected channels never offer full-size catalogue copies.
+    pub protect: bool,
     /// Posts with a confirmed, linkable delivery in this channel.
     pub indexed: i64,
 }
 
 pub(crate) fn channels(conn: &Connection) -> Result<Vec<BrowseChannel>> {
     let mut stmt = conn.prepare(
-        "SELECT c.id, c.alias, c.title, (
+        "SELECT c.id, c.alias, c.title, c.protect, (
             SELECT COUNT(DISTINCT s.post_id) FROM sends s
             JOIN posts p ON p.id = s.post_id
             WHERE s.channel_id = c.id AND s.ok = 1 AND s.tg_message_ids <> ''
@@ -42,7 +44,8 @@ pub(crate) fn channels(conn: &Connection) -> Result<Vec<BrowseChannel>> {
             id: row.get(0)?,
             alias: row.get(1)?,
             title: row.get(2)?,
-            indexed: row.get(3)?,
+            protect: row.get::<_, i64>(3)? != 0,
+            indexed: row.get(4)?,
         })
     })?;
     let mut out = Vec::new();
@@ -70,6 +73,7 @@ pub(crate) struct Delivery {
     pub sent_at: DateTime<Utc>,
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub artist_url: Option<String>,
     pub username: Option<String>,
     pub chat_id: Option<i64>,
 }
@@ -85,6 +89,30 @@ const FROM_SQL: &str = "FROM sends s \
      JOIN posts p ON p.id = s.post_id \
      LEFT JOIN authors a ON a.id = p.author_id";
 
+/// What a guest may see unless the archive lets them browse sensitive posts.
+/// Shared by the catalogue page and the full-size media check so the two can
+/// never disagree about what is eligible.
+const SFW_CLAUSES: [&str; 5] = [
+    "p.rating = 'sfw'",
+    "p.nsfw_override IS NOT 1",
+    "(a.blocked IS NULL OR a.blocked = 0)",
+    "NOT EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.sensitive = 1)",
+    "NOT EXISTS (SELECT 1 FROM visible_post_tag_links pt \
+     JOIN tags t ON t.id = pt.tag_id \
+     JOIN tag_rules r ON r.tag = t.name \
+     WHERE pt.post_id = p.id AND r.action IN ('block', 'nsfw'))",
+];
+
+/// True unless this exact occurrence was hidden from outgoing copies. The
+/// occurrence is the index among media rows with the same hash, matching
+/// `gallery_media` below.
+const HIDDEN_MEDIA_CLAUSE: &str = "NOT EXISTS (\
+     SELECT 1 FROM media_hidden_sources h \
+     WHERE h.post_id = m.post_id AND h.blob_hash = m.blob_hash \
+       AND h.occurrence = (SELECT COUNT(*) FROM media prior \
+           WHERE prior.post_id = m.post_id AND prior.blob_hash = m.blob_hash \
+             AND prior.ordinal < m.ordinal))";
+
 /// `(WHERE …, bound values)` shared by the row, facet and coverage queries so
 /// the three can never disagree about what is browsable.
 fn filter_sql(filter: &CatalogueFilter) -> (String, Vec<Value>) {
@@ -97,16 +125,7 @@ fn filter_sql(filter: &CatalogueFilter) -> (String, Vec<Value>) {
     ];
     let mut values = vec![Value::Integer(filter.channel_id)];
     if !filter.allow_nsfw {
-        clauses.push(
-            "p.rating = 'sfw' AND p.nsfw_override IS NOT 1 \
-             AND (a.blocked IS NULL OR a.blocked = 0) \
-             AND NOT EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.sensitive = 1) \
-             AND NOT EXISTS (SELECT 1 FROM visible_post_tag_links pt \
-                             JOIN tags t ON t.id = pt.tag_id \
-                             JOIN tag_rules r ON r.tag = t.name \
-                             WHERE pt.post_id = p.id AND r.action IN ('block', 'nsfw'))"
-                .into(),
-        );
+        clauses.extend(SFW_CLAUSES.iter().map(|clause| (*clause).to_string()));
     }
     if let Some(search) = filter.search.as_deref().filter(|search| !search.is_empty()) {
         clauses.push(
@@ -159,7 +178,7 @@ pub(crate) fn page(
     }
     let mut stmt = conn.prepare(&format!(
         "SELECT p.id, s.id, s.tg_message_ids, s.sent_at, p.title, \
-                COALESCE(a.name, a.handle) AS artist, \
+                COALESCE(a.name, a.handle) AS artist, a.url AS artist_url, \
                 s.delivery_username, s.delivery_chat_id \
          {FROM_SQL}{where_sql} \
          ORDER BY s.sent_at DESC, s.id DESC LIMIT {ROW_LIMIT}",
@@ -174,14 +193,15 @@ pub(crate) fn page(
             date,
             row.get::<_, Option<String>>(4)?, // title
             row.get::<_, Option<String>>(5)?, // artist
-            row.get::<_, Option<String>>(6)?, // username
-            row.get::<_, Option<i64>>(7)?,    // chat_id
+            row.get::<_, Option<String>>(6)?, // artist_url
+            row.get::<_, Option<String>>(7)?, // username
+            row.get::<_, Option<i64>>(8)?,    // chat_id
         ))
     })?;
     let mut seen = HashSet::new();
     let mut deliveries = Vec::new();
     for row in rows {
-        let (post_id, send_id, ids, date, title, artist, username, chat_id) = row?;
+        let (post_id, send_id, ids, date, title, artist, artist_url, username, chat_id) = row?;
         if seen.contains(&post_id) {
             continue;
         }
@@ -203,6 +223,7 @@ pub(crate) fn page(
             sent_at,
             title,
             artist,
+            artist_url,
             username,
             chat_id,
         });
@@ -246,35 +267,27 @@ pub(crate) fn page(
     })
 }
 
-/// Tags shown on each card, in the archive's own order.
-pub(crate) fn card_tags(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, Vec<String>>> {
-    let mut out: HashMap<i64, Vec<String>> = HashMap::new();
-    if ids.is_empty() {
-        return Ok(out);
-    }
-    let slots = vec!["?"; ids.len()].join(",");
-    let mut stmt = conn.prepare(&format!(
-        "SELECT pt.post_id, t.name FROM visible_post_tag_links pt \
-         JOIN tags t ON t.id = pt.tag_id \
-         WHERE pt.post_id IN ({slots}) ORDER BY pt.post_id, pt.position"
-    ))?;
-    let rows = stmt.query_map(params_from_iter(ids.iter().copied()), |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for row in rows {
-        let (post_id, tag) = row?;
-        let entry = out.entry(post_id).or_default();
-        if entry.len() < CARD_TAGS {
-            entry.push(tag);
-        }
-    }
-    Ok(out)
+/// One item from a post's outgoing gallery.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GalleryItem {
+    pub hash: String,
+    pub is_video: bool,
+    pub poster: Option<String>,
 }
 
-/// The first media item that was actually part of the outgoing gallery:
-/// hidden sources are skipped, and a video contributes its poster.
-pub(crate) fn thumbs(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, Option<String>>> {
-    let mut out: HashMap<i64, Option<String>> = HashMap::new();
+/// The outgoing gallery of each post, in archive order: hidden sources are
+/// skipped, and a video keeps its poster beside the video blob.
+///
+/// This is the post's current visible archive gallery, not a snapshot of the
+/// exact bytes that went to Telegram: a confirmed delivery makes the post
+/// browsable, but active merges and compressed derivatives are not replayed.
+/// An item that was merged or compressed for publishing still appears here as
+/// its original archived file.
+pub(crate) fn gallery_media(
+    conn: &Connection,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<GalleryItem>>> {
+    let mut out: HashMap<i64, Vec<GalleryItem>> = HashMap::new();
     if ids.is_empty() {
         return Ok(out);
     }
@@ -316,7 +329,7 @@ pub(crate) fn thumbs(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, Opti
     }
     for (post_id, items) in media {
         let mut seen_hashes: HashMap<String, i64> = HashMap::new();
-        let mut pick = None;
+        let mut visible = Vec::new();
         for (hash, is_video, poster) in items {
             let occurrence = *seen_hashes
                 .entry(hash.clone())
@@ -327,12 +340,97 @@ pub(crate) fn thumbs(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, Opti
             if hidden.contains(&(post_id, hash.clone(), occurrence)) {
                 continue;
             }
-            pick = Some(if is_video { poster } else { Some(hash) });
-            break;
+            visible.push(GalleryItem {
+                hash,
+                is_video,
+                poster,
+            });
         }
-        out.insert(post_id, pick.flatten());
+        out.insert(post_id, visible);
     }
     Ok(out)
+}
+
+/// Whether `hash` is one outgoing media item of a post this viewer may see:
+/// a confirmed delivery in `channel_id`, an archive state the catalogue shows,
+/// the same NSFW rules as the catalogue, and no hidden source.
+pub(crate) fn media_is_browsable(
+    conn: &Connection,
+    channel_id: i64,
+    hash: &str,
+    allow_nsfw: bool,
+) -> Result<bool> {
+    let mut clauses: Vec<String> = vec![
+        "s.channel_id = ?1".into(),
+        "m.blob_hash = ?2".into(),
+        // A protected channel never allows saved copies, so a Browse link
+        // must stop the moment protection is switched on.
+        "c.protect = 0".into(),
+        "s.ok = 1".into(),
+        "s.tg_message_ids <> ''".into(),
+        "s.sent_at >= p.imported_at".into(),
+        "p.state IN ('approved', 'archived')".into(),
+        HIDDEN_MEDIA_CLAUSE.into(),
+    ];
+    if !allow_nsfw {
+        clauses.extend(SFW_CLAUSES.iter().map(|clause| (*clause).to_string()));
+    }
+    let sql = format!(
+        "SELECT 1 FROM sends s \
+         JOIN posts p ON p.id = s.post_id \
+         LEFT JOIN authors a ON a.id = p.author_id \
+         JOIN media m ON m.post_id = p.id \
+         JOIN channels c ON c.id = s.channel_id \
+         WHERE {} LIMIT 1",
+        clauses.join(" AND ")
+    );
+    let found: Option<i64> = conn
+        .query_row(&sql, params![channel_id, hash], |row| row.get(0))
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// Tags shown on each card, in the archive's own order.
+pub(crate) fn card_tags(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, Vec<String>>> {
+    let mut out: HashMap<i64, Vec<String>> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let slots = vec!["?"; ids.len()].join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT pt.post_id, t.name FROM visible_post_tag_links pt \
+         JOIN tags t ON t.id = pt.tag_id \
+         WHERE pt.post_id IN ({slots}) ORDER BY pt.post_id, pt.position"
+    ))?;
+    let rows = stmt.query_map(params_from_iter(ids.iter().copied()), |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (post_id, tag) = row?;
+        let entry = out.entry(post_id).or_default();
+        if entry.len() < CARD_TAGS {
+            entry.push(tag);
+        }
+    }
+    Ok(out)
+}
+
+/// The first media item that was actually part of the outgoing gallery:
+/// hidden sources are skipped, and a video contributes its poster.
+pub(crate) fn thumbs(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, Option<String>>> {
+    Ok(gallery_media(conn, ids)?
+        .into_iter()
+        .map(|(post_id, items)| {
+            let thumb = items.into_iter().next().and_then(|item| {
+                if item.is_video {
+                    item.poster
+                } else {
+                    Some(item.hash)
+                }
+            });
+            (post_id, thumb)
+        })
+        .collect())
 }
 
 fn escape_like(raw: &str) -> String {

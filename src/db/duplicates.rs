@@ -207,6 +207,10 @@ fn insert_matches(
          JOIN posts a ON a.id = current.post_id JOIN posts b ON b.id = other.post_id
          WHERE current.id = ?1 AND other.duplicate_indexed = 1 AND a.source <> b.source
            AND NOT EXISTS (
+               SELECT 1 FROM recurring_media r
+               WHERE r.author_id = a.author_id AND r.blob_hash = ?2
+           )
+           AND NOT EXISTS (
                SELECT 1 FROM duplicate_dismissals d
                WHERE d.left_post_id = MIN(other.post_id, current.post_id)
                  AND d.right_post_id = MAX(other.post_id, current.post_id)
@@ -215,6 +219,24 @@ fn insert_matches(
         params![item.id, other_hash, score],
     )?;
     Ok(())
+}
+
+/// Drop stored matches for one blob between two posts by the same author.
+///
+/// Exact same-hash pairs are computed live in [`pairs`]; only fingerprint rows
+/// need cleaning up when a recurring-media rule starts hiding a blob.
+pub fn suppress_for_rule(conn: &Connection, blob_hash: &str, author_id: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM duplicate_matches
+         WHERE left_media_id IN (
+             SELECT m.id FROM media m JOIN posts p ON p.id = m.post_id
+             WHERE m.blob_hash = ?1 AND p.author_id = ?2
+         ) AND right_media_id IN (
+             SELECT m.id FROM media m JOIN posts p ON p.id = m.post_id
+             WHERE m.blob_hash = ?1 AND p.author_id = ?2
+         )",
+        params![blob_hash, author_id],
+    )?)
 }
 
 pub const PAGE_SIZE: i64 = 20;
@@ -231,18 +253,37 @@ const EXACT_MATCHES: &str = "
             SELECT 1 FROM media_compressions c WHERE c.post_id = s.post_id
             AND c.first_ordinal = s.ordinal
         )
+    ), boring (post_id, blob_hash) AS NOT MATERIALIZED (
+        SELECT m.post_id, m.blob_hash FROM media m
+        JOIN posts p ON p.id = m.post_id
+        JOIN recurring_media r ON r.blob_hash = m.blob_hash AND r.author_id = p.author_id
+        UNION ALL
+        SELECT s.post_id, s.blob_hash FROM media_merge_sources s
+        JOIN posts p ON p.id = s.post_id
+        JOIN recurring_media r ON r.blob_hash = s.blob_hash AND r.author_id = p.author_id
     ), exact (left_post_id, right_post_id, left_ordinal, right_ordinal, blob_hash) AS NOT MATERIALIZED (
-        SELECT a.post_id, b.post_id, a.ordinal, b.ordinal, a.blob_hash
-        FROM media a JOIN media b USING (blob_hash) WHERE a.post_id < b.post_id
-        UNION ALL
-        SELECT s.post_id, m.post_id, s.ordinal, m.ordinal, s.blob_hash
-        FROM originals s JOIN media m USING (blob_hash) WHERE s.post_id < m.post_id
-        UNION ALL
-        SELECT m.post_id, s.post_id, m.ordinal, s.ordinal, s.blob_hash
-        FROM media m JOIN originals s USING (blob_hash) WHERE m.post_id < s.post_id
-        UNION ALL
-        SELECT s.post_id, t.post_id, s.ordinal, t.ordinal, s.blob_hash
-        FROM originals s JOIN originals t USING (blob_hash) WHERE s.post_id < t.post_id
+        SELECT left_post_id, right_post_id, left_ordinal, right_ordinal, blob_hash
+        FROM (
+            SELECT a.post_id AS left_post_id, b.post_id AS right_post_id,
+                   a.ordinal AS left_ordinal, b.ordinal AS right_ordinal,
+                   a.blob_hash AS blob_hash
+            FROM media a JOIN media b USING (blob_hash) WHERE a.post_id < b.post_id
+            UNION ALL
+            SELECT s.post_id, m.post_id, s.ordinal, m.ordinal, s.blob_hash
+            FROM originals s JOIN media m USING (blob_hash) WHERE s.post_id < m.post_id
+            UNION ALL
+            SELECT m.post_id, s.post_id, m.ordinal, s.ordinal, s.blob_hash
+            FROM media m JOIN originals s USING (blob_hash) WHERE m.post_id < s.post_id
+            UNION ALL
+            SELECT s.post_id, t.post_id, s.ordinal, t.ordinal, s.blob_hash
+            FROM originals s JOIN originals t USING (blob_hash) WHERE s.post_id < t.post_id
+        )
+        WHERE NOT (
+            EXISTS (SELECT 1 FROM boring l
+                    WHERE l.post_id = left_post_id AND l.blob_hash = blob_hash)
+            AND EXISTS (SELECT 1 FROM boring r
+                    WHERE r.post_id = right_post_id AND r.blob_hash = blob_hash)
+        )
     )
 ";
 
@@ -321,4 +362,230 @@ pub fn dismiss(conn: &Connection, first: i64, second: i64) -> Result<bool> {
         )
         .optional()?
         .is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    fn fixture(sql: &str) -> Db {
+        let db = Db::open_in_memory().unwrap();
+        db.with(|conn| {
+            conn.execute_batch(sql)?;
+            Ok(())
+        })
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn suppress_for_rule_removes_only_same_blob_same_author_stored_pairs() {
+        let db = fixture(
+            "INSERT INTO authors (id, source, source_id, created_at) VALUES
+                 (1, 'pixiv', 'a1', ''), (2, 'twitter', 'a2', '');
+             INSERT INTO posts (id, source, source_id, author_id, imported_at, updated_at) VALUES
+                 (1, 'pixiv', 'p1', 1, '', ''), (2, 'twitter', 'p2', 1, '', ''),
+                 (3, 'pixiv', 'p3', 2, '', '');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                 ('shared', 'png', 10, ''), ('other', 'png', 10, '');
+             INSERT INTO media (id, post_id, ordinal, blob_hash) VALUES
+                 (1, 1, 0, 'shared'), (2, 2, 0, 'shared'), (3, 3, 0, 'shared'),
+                 (4, 1, 1, 'other'), (5, 2, 1, 'other');
+             INSERT INTO duplicate_matches
+                 (left_media_id, right_media_id, left_post_id, right_post_id, distance)
+                 VALUES (1, 2, 1, 2, 2), (1, 3, 1, 3, 2), (4, 5, 1, 2, 2);",
+        );
+
+        db.with(|conn| {
+            assert_eq!(suppress_for_rule(conn, "shared", 1)?, 1);
+            assert_eq!(
+                suppress_for_rule(conn, "shared", 1)?,
+                0,
+                "the remaining rows are not both same-blob same-author"
+            );
+            let mut statement = conn.prepare(
+                "SELECT left_media_id, right_media_id FROM duplicate_matches
+                 ORDER BY left_media_id, right_media_id",
+            )?;
+            let remaining = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+            // Different author (1,3) and different blob (4,5) survive.
+            assert_eq!(remaining, [(1, 3), (4, 5)]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn pairs_hides_exact_matches_only_when_both_posts_are_ruled_boring() {
+        let db = fixture(
+            "INSERT INTO authors (id, source, source_id, created_at) VALUES
+                 (1, 'pixiv', 'a1', ''), (2, 'twitter', 'a2', '');
+             INSERT INTO posts (id, source, source_id, author_id, imported_at, updated_at) VALUES
+                 (1, 'pixiv', 'p1', 1, '', ''), (2, 'twitter', 'p2', 1, '', ''),
+                 (3, 'pixiv', 'p3', 2, '', '');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                 ('same', 'png', 10, '');
+             INSERT INTO media (id, post_id, ordinal, blob_hash) VALUES
+                 (1, 1, 0, 'same'), (2, 2, 0, 'same'), (3, 3, 0, 'same');",
+        );
+
+        db.with(|conn| {
+            assert_eq!(pairs(conn, 0)?, [(2, 3), (1, 3), (1, 2)]);
+
+            conn.execute(
+                "INSERT INTO recurring_media (blob_hash, author_id, created_at)
+                 VALUES ('same', 1, '')",
+                [],
+            )?;
+            // Posts 1 and 2 share the author, so their exact pair disappears.
+            assert_eq!(pairs(conn, 0)?, [(2, 3), (1, 3)]);
+            let evidence = evidence(conn, 2, 3)?;
+            assert_eq!(evidence.len(), 1);
+            assert!(evidence[0].exact);
+            assert_eq!(evidence[0].left_hash, "same");
+            assert_eq!(evidence[0].right_hash, "same");
+
+            conn.execute(
+                "INSERT INTO recurring_media (blob_hash, author_id, created_at)
+                 VALUES ('same', 2, '')",
+                [],
+            )?;
+            assert!(pairs(conn, 0)?.is_empty());
+
+            conn.execute(
+                "DELETE FROM recurring_media WHERE blob_hash = 'same' AND author_id = 1",
+                [],
+            )?;
+            // Only post 3's author remains ruled; no pair has both sides ruled.
+            assert_eq!(pairs(conn, 0)?, [(2, 3), (1, 3), (1, 2)]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn pairs_filters_originals_branches_by_author_rule() {
+        let db = fixture(
+            "INSERT INTO authors (id, source, source_id, created_at) VALUES
+                 (1, 'pixiv', 'a1', '');
+             INSERT INTO posts (id, source, source_id, author_id, imported_at, updated_at) VALUES
+                 (1, 'pixiv', 'p1', 1, '', ''), (2, 'twitter', 'p2', 1, '', ''),
+                 (3, 'pixiv', 'p3', 1, '', '');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                 ('shared', 'png', 10, ''), ('merged-a', 'png', 10, ''),
+                 ('merged-b', 'png', 10, '');
+             INSERT INTO media (id, post_id, ordinal, blob_hash) VALUES
+                 (1, 2, 0, 'shared');
+             INSERT INTO media_merge_sources (post_id, ordinal, blob_hash, is_video, sensitive)
+                 VALUES (1, 0, 'shared', 0, 0), (3, 0, 'shared', 0, 0);
+             INSERT INTO media_compressions (post_id, first_ordinal, blob_hash, width, height)
+                 VALUES (1, 0, 'merged-a', 10, 10), (3, 0, 'merged-b', 10, 10);",
+        );
+
+        db.with(|conn| {
+            assert_eq!(pairs(conn, 0)?, [(2, 3), (1, 3), (1, 2)]);
+
+            conn.execute(
+                "INSERT INTO recurring_media (blob_hash, author_id, created_at)
+                 VALUES ('shared', 1, '')",
+                [],
+            )?;
+            assert!(
+                pairs(conn, 0)?.is_empty(),
+                "originals<->media and originals<->originals pairs are filtered"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn record_match_skips_a_shared_blob_ruled_for_the_indexed_post_author() {
+        let db = fixture(
+            "INSERT INTO authors (id, source, source_id, created_at) VALUES
+                 (1, 'pixiv', 'a1', ''), (2, 'twitter', 'a2', '');
+             INSERT INTO posts (id, source, source_id, author_id, imported_at, updated_at) VALUES
+                 (1, 'pixiv', 'p1', 1, '', ''), (2, 'twitter', 'p2', 1, '', ''),
+                 (3, 'pixiv', 'p3', 2, '', '');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                 ('current', 'png', 10, ''), ('near', 'png', 10, '');
+             INSERT INTO media (id, post_id, ordinal, blob_hash, duplicate_indexed) VALUES
+                 (1, 1, 0, 'current', 0), (2, 2, 0, 'near', 1), (3, 3, 0, 'near', 1);",
+        );
+        let item = PendingMedia {
+            id: 1,
+            post_id: 1,
+            blob_hash: "current".into(),
+            ext: "png".into(),
+            fingerprinted: false,
+            fingerprint: None,
+        };
+        let matches = || {
+            db.with(|conn| {
+                Ok(
+                    conn.query_row("SELECT COUNT(*) FROM duplicate_matches", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap()
+        };
+
+        db.with(|conn| insert_matches(conn, &item, "near", 2))
+            .unwrap();
+        assert_eq!(matches(), 1, "pixiv to twitter near match is stored");
+
+        db.with(|conn| {
+            conn.execute("DELETE FROM duplicate_matches", [])?;
+            conn.execute(
+                "INSERT INTO recurring_media (blob_hash, author_id, created_at)
+                 VALUES ('near', 2, '')",
+                [],
+            )?;
+            insert_matches(conn, &item, "near", 2)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            matches(),
+            1,
+            "another author's rule does not suppress the match"
+        );
+
+        db.with(|conn| {
+            conn.execute("DELETE FROM duplicate_matches", [])?;
+            conn.execute(
+                "INSERT INTO recurring_media (blob_hash, author_id, created_at)
+                 VALUES ('near', 1, '')",
+                [],
+            )?;
+            insert_matches(conn, &item, "near", 2)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            matches(),
+            0,
+            "the indexed post's author rule suppresses the match"
+        );
+
+        db.with(|conn| {
+            conn.execute(
+                "DELETE FROM recurring_media WHERE blob_hash = 'near' AND author_id = 1",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO recurring_media (blob_hash, author_id, created_at)
+                 VALUES ('current', 1, '')",
+                [],
+            )?;
+            insert_matches(conn, &item, "near", 2)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(matches(), 1, "only the matched blob's rule is consulted");
+    }
 }

@@ -150,6 +150,10 @@ struct Volume {
     available: u64,
 }
 
+pub(crate) fn available_bytes(path: &Path) -> Option<u64> {
+    volume(path).map(|volume| volume.available)
+}
+
 fn used_percent(used: u64, total: u64) -> Option<f64> {
     (total > 0).then(|| ((used as f64) * 1000.0 / total as f64).round() / 10.0)
 }

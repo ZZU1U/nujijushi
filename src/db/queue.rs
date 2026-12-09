@@ -283,13 +283,13 @@ pub fn unconfirmed(conn: &Connection, channel_id: Option<i64>) -> Result<Vec<Unc
 }
 
 /// Channel and queue state badges for the posts on the current grid page.
-pub fn card_states(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, String, QueueState)>> {
+pub fn card_states(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, i64, String, QueueState)>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let slots = vec!["?"; ids.len()].join(", ");
     let mut statement = conn.prepare(&format!(
-        "SELECT q.post_id, c.alias, q.state FROM queue q
+        "SELECT q.post_id, c.id, c.alias, q.state FROM queue q
          JOIN channels c ON c.id = q.channel_id WHERE q.post_id IN ({slots}) ORDER BY c.alias"
     ))?;
     Ok(statement
@@ -297,7 +297,8 @@ pub fn card_states(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, String, Q
             Ok((
                 row.get(0)?,
                 row.get(1)?,
-                QueueState::parse(&row.get::<_, String>(2)?),
+                row.get(2)?,
+                QueueState::parse(&row.get::<_, String>(3)?),
             ))
         })?
         .collect::<rusqlite::Result<_>>()?)

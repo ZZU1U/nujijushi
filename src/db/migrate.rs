@@ -33,7 +33,16 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0026_mirror_files.sql"),
     include_str!("../../migrations/0027_post_keep_local.sql"),
     include_str!("../../migrations/0028_media_compression_poster.sql"),
+    include_str!("../../migrations/0029_job_timing.sql"),
+    include_str!("../../migrations/0030_watch_batch_cap.sql"),
+    include_str!("../../migrations/0031_recurring_media.sql"),
 ];
+
+/// Migrations that rebuild a referenced table to change a constraint. They run
+/// with foreign keys off so child `REFERENCES` clauses and their rows survive;
+/// `PRAGMA foreign_keys` is a no-op inside a transaction, so `migrate` toggles
+/// it around these migrations instead of in the SQL itself.
+const FOREIGN_KEYS_OFF: &[i64] = &[30];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
     Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -63,12 +72,23 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
         if installed && version <= current {
             continue;
         }
-        let tx = conn.transaction()?;
-        if !installed {
-            tx.execute_batch(sql)?;
+        let foreign_keys_off = FOREIGN_KEYS_OFF.contains(&version);
+        if foreign_keys_off {
+            conn.pragma_update(None, "foreign_keys", false)?;
         }
-        tx.pragma_update(None, "user_version", version.max(current))?;
-        tx.commit()?;
+        let applied = (|| -> Result<()> {
+            let tx = conn.transaction()?;
+            if !installed {
+                tx.execute_batch(sql)?;
+            }
+            tx.pragma_update(None, "user_version", version.max(current))?;
+            tx.commit()?;
+            Ok(())
+        })();
+        if foreign_keys_off {
+            conn.pragma_update(None, "foreign_keys", true)?;
+        }
+        applied?;
         tracing::info!(version, "applied migration");
     }
     Ok(target.max(current))
@@ -119,6 +139,7 @@ mod tests {
             "post_tags",
             "posts",
             "queue",
+            "recurring_media",
             "reputation_events",
             "reputation_keys",
             "reputation_posts",
@@ -195,6 +216,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(poster_column, ("TEXT".into(), 0));
+    }
+
+    #[test]
+    fn job_timing_migration_does_not_invent_durations_for_existing_jobs() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..28] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 28).unwrap();
+        let id = super::super::jobs::create(&conn, "import", "example", 0).unwrap();
+        conn.execute("UPDATE jobs SET state = 'done' WHERE id = ?1", [id])
+            .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let job = super::super::jobs::get(&conn, id).unwrap().unwrap();
+        assert_eq!(job.state, "done");
+        assert_eq!(job.payload.as_deref(), Some("example"));
+        assert_eq!(job.started_at, None);
+        assert_eq!(job.finished_at, None);
     }
 
     #[test]
@@ -468,5 +509,80 @@ mod tests {
         assert!(watch.enabled);
         assert_eq!(watch.initial_batch, 3);
         assert!(watch.checkpoint.is_some());
+    }
+
+    #[test]
+    fn watch_batch_cap_migration_keeps_children_and_widens_the_limit() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        for sql in &MIGRATIONS[..29] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 29).unwrap();
+        conn.execute_batch(
+            "INSERT INTO watched_sources (id, name, url, initial_batch, checkpoint, enabled)
+                 VALUES (1, 'Artist', 'https://x.com/artist/media', 100, '2026-01-01T00:00:00Z', 0);
+             INSERT INTO watched_items (watch_id, source_id, url, published_at)
+                 VALUES (1, '7', 'https://x.com/i/web/status/7', '2026-01-01T00:00:00Z');
+             INSERT INTO watched_pixiv_seen (watch_id, source_id) VALUES (1, '7');",
+        )
+        .unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() as i64);
+
+        let watch = super::super::watches::get(&conn, 1).unwrap();
+        assert_eq!(watch.initial_batch, 100);
+        assert!(!watch.enabled);
+        assert_eq!(
+            watch.checkpoint,
+            super::super::parse_ts("2026-01-01T00:00:00Z")
+        );
+        for table in ["watched_items", "watched_pixiv_seen"] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 1, "{table} rows survive the rebuild");
+        }
+
+        // The rebuilt table accepts the raised cap, keeps the child foreign key
+        // and continues its AUTOINCREMENT sequence past the copied rows.
+        super::super::watches::create(&conn, "Many", "https://x.com/many/media", 3000).unwrap();
+        conn.execute(
+            "INSERT INTO watched_items (watch_id, source_id, url, published_at)
+             VALUES (2, '8', 'https://x.com/i/web/status/8', '2026-01-02T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        super::super::watches::create(&conn, "Later", "https://x.com/later/media", 10).unwrap();
+        let watches = super::super::watches::list(&conn).unwrap();
+        assert_eq!(watches.len(), 3);
+        let many = watches.iter().find(|watch| watch.name == "Many").unwrap();
+        assert_eq!(many.id, 2);
+        assert_eq!(many.initial_batch, 3000);
+        let later = watches.iter().find(|watch| watch.name == "Later").unwrap();
+        assert_eq!(later.id, 3, "AUTOINCREMENT continues past the copied rows");
+
+        let mut check = conn.prepare("PRAGMA foreign_key_check").unwrap();
+        assert!(
+            check.query([]).unwrap().next().unwrap().is_none(),
+            "no foreign key violations after the rebuild"
+        );
+    }
+
+    #[test]
+    fn watch_schema_rejects_a_batch_above_3000() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        migrate(&mut conn).unwrap();
+        let insert = |name: &str, batch: i64| {
+            conn.execute(
+                "INSERT INTO watched_sources (name, url, initial_batch) VALUES (?1, ?2, ?3)",
+                rusqlite::params![name, format!("https://x.com/{name}/media"), batch],
+            )
+        };
+        assert!(insert("Too many", 3001).is_err());
+        insert("Max", 3000).unwrap();
     }
 }

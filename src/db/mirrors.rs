@@ -1,5 +1,7 @@
 //! Per-post mirror bookkeeping (which sinks hold which post).
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -404,6 +406,61 @@ pub fn files_by_post(conn: &Connection, post_id: i64) -> Result<Vec<MirrorFileRo
             archived_at: row.get(4)?,
         })
     })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One exact place a restorable sink is recorded to hold a blob:
+/// `(sink, object_key)`. The key is the ledger's, never a guessed path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorCopy {
+    pub sink: String,
+    pub object_key: String,
+}
+
+/// Every exact mirrored copy of one content hash, across every post.
+///
+/// Content-addressed provenance is global: two posts that share the same blob
+/// also share the copies a sink recorded for it, so the serving path must not
+/// filter by post. Only the given sinks are considered, and only their ledger
+/// rows: an object that was never recorded is never assumed to exist.
+pub fn copies_of_hash(conn: &Connection, hash: &str, sinks: &[&str]) -> Result<Vec<MirrorCopy>> {
+    if sinks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sinks = serde_json::to_string(sinks)?;
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT sink, object_key FROM mirror_files
+          WHERE blob_hash = ?1
+            AND sink IN (SELECT value FROM json_each(?2))
+          ORDER BY sink, object_key",
+    )?;
+    let rows = stmt.query_map(params![hash, sinks], |row| {
+        Ok(MirrorCopy {
+            sink: row.get(0)?,
+            object_key: row.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The subset of `hashes` that at least one of `sinks` records as an exact
+/// copy, in one query for a whole post page.
+pub fn recorded_hashes(
+    conn: &Connection,
+    hashes: &[&str],
+    sinks: &[&str],
+) -> Result<HashSet<String>> {
+    if hashes.is_empty() || sinks.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let hashes = serde_json::to_string(hashes)?;
+    let sinks = serde_json::to_string(sinks)?;
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT blob_hash FROM mirror_files
+          WHERE sink IN (SELECT value FROM json_each(?1))
+            AND blob_hash IN (SELECT value FROM json_each(?2))",
+    )?;
+    let rows = stmt.query_map(params![sinks, hashes], |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1338,5 +1395,78 @@ mod tests {
             "the archived pointer survived: {rows:?}"
         );
         assert!(!rows.iter().any(|row| row.blob_hash == "bbb"));
+    }
+
+    #[test]
+    fn mirrored_copies_are_found_by_exact_hash_across_posts_and_sinks() {
+        let db = db();
+        let first = post_with(&db, "1");
+        let second = post_with(&db, "2");
+        db.with(|conn| {
+            blob_row(conn, "aaa");
+            blob_row(conn, "bbb");
+            blob_row(conn, "ccc");
+            record_files(
+                conn,
+                first,
+                "s3",
+                &[planned(
+                    "originals",
+                    "aaa",
+                    "pixiv/x/1/originals/aaa.png",
+                    true,
+                )],
+            )?;
+            // A different file recorded for another post and sink.
+            record_files(
+                conn,
+                second,
+                "webdav",
+                &[planned("published", "bbb", "pixiv/x/2/00.png", true)],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // aaa was recorded for post 1 but its provenance is the content hash
+        let copies = db
+            .with(|conn| copies_of_hash(conn, "aaa", &["s3", "webdav"]))
+            .unwrap();
+        assert_eq!(
+            copies,
+            vec![MirrorCopy {
+                sink: "s3".into(),
+                object_key: "pixiv/x/1/originals/aaa.png".into(),
+            }]
+        );
+        assert!(
+            db.with(|conn| copies_of_hash(conn, "aaa", &["webdav"]))
+                .unwrap()
+                .is_empty(),
+            "a sink that never recorded the file is not a candidate"
+        );
+        assert!(
+            db.with(|conn| copies_of_hash(conn, "aaa", &[]))
+                .unwrap()
+                .is_empty()
+        );
+
+        let recorded = db
+            .with(|conn| recorded_hashes(conn, &["aaa", "bbb", "ccc"], &["s3", "webdav"]))
+            .unwrap();
+        assert_eq!(
+            recorded,
+            HashSet::from(["aaa".to_string(), "bbb".to_string()])
+        );
+        assert!(
+            db.with(|conn| recorded_hashes(conn, &["aaa"], &["local"]))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            db.with(|conn| recorded_hashes(conn, &[], &["s3"]))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

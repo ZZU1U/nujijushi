@@ -198,6 +198,10 @@ pub fn store_import(
         });
     }
     let (id, created, gallery_edits_reset) = upsert_post(&tx, post, media)?;
+    // Recurring media rules hide newly imported (or re-imported) artwork by an
+    // author. Removing a rule never unhides older rows; this only re-applies
+    // current rules, and hiding is an idempotent INSERT OR IGNORE.
+    super::recurring::apply_to_post(&tx, id)?;
     if created {
         tx.execute(
             "UPDATE posts SET operator_import = ?1 WHERE id = ?2",
