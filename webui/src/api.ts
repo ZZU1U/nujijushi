@@ -16,8 +16,12 @@ export interface Job {
   age: string
   created: string
   created_at: string
+  started_at: string | null
+  finished_at: string | null
+  elapsed_secs: number | null
   post_id: number | null
   watch_id: number | null
+  related?: { channel: ChannelChoice | null; post_id: number | null; watch: ChannelChoice | null }
   active: boolean
   retryable: boolean
   track: boolean
@@ -30,7 +34,7 @@ export interface Card {
   submitter: string | null; submitter_guest: boolean; media_count: number
   thumb: string | null; nsfw: boolean; snippet: string | null; pushed: number
   delivered: number
-  queue_badges: { class: string; label: string; channel: string }[]
+  queue_badges: { class: string; label: string; channel: string; channel_id: number }[]
   tags: CardTag[]; imported: string; imported_at: string
 }
 export interface CardsPage { cards: Card[]; next_cursor: string | null }
@@ -58,7 +62,7 @@ export interface Media {
   height: number | null; kib: number; hidden: boolean; can_select: boolean
   can_compress: boolean; can_compress_video: boolean
   compressed: boolean; over_photo_limit: boolean; over_upload_limit: boolean; undo_id: number | null
-  remote_only: boolean
+  remote_only: boolean; can_open_full_size: boolean
 }
 export interface TagSuggestion {
   id: number; kind: string; tag: string; wiki_url: string | null; evidence: string
@@ -198,9 +202,10 @@ export interface PreviewPage {
   held: (Pick<PreviewItem, 'queue_id' | 'post_id' | 'caption' | 'media' | 'messages'> & { allowed: boolean; reason: string }) | null
   stopped: boolean; enable_item: { queue_id: number; post_id: number } | null; items: PreviewItem[]
 }
+export interface JobKind { kind: string; label: string; description: string; target: string }
 export interface JobsPage {
   jobs: Job[]; parallel: number; waiting: number; next_cursor: number | null
-  kinds?: { kind: string; label: string }[]; states?: string[]
+  kinds?: JobKind[]; states?: string[]
 }
 export interface ImportPage extends JobsPage { cookies: string; channels?: ChannelChoice[] }
 export interface WatchesPage {
@@ -211,9 +216,14 @@ export interface DuplicatePost {
   queues: { alias: string | null; state: string; channel_id: number }[]
 }
 export interface DuplicateImage { hash: string; position: number; thumb: boolean }
+export interface RecurringRule {
+  blob_hash: string; author_id: number; author_name: string | null; created_at: string; thumb: boolean
+}
+export interface RecurringPage { rules: RecurringRule[] }
 export interface DuplicatesPage {
   pairs: { left: DuplicatePost; right: DuplicatePost; matches: { left: DuplicateImage; right: DuplicateImage; exact: boolean }[] }[]
   previous: number | null; next: number | null; indexing: boolean; pending: number; failed: number
+  recurring: RecurringRule[]
 }
 export interface UsersPage {
   users: { tg_id: number; label: string; role: string; db_role: string; archived: number; pushed: number; sent: number; config_admin: boolean; last_seen: string; last_seen_at: string | null; import_used: number; queue_used: number; import_limit: number; queue_limit: number; quota_exempt: boolean }[]

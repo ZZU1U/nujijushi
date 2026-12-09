@@ -150,6 +150,33 @@
   background: var(--media-bg);
 }
 
+.app-browse-media-button {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: var(--media-bg);
+  cursor: zoom-in;
+}
+
+.app-browse-media-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.app-browse-media-badge {
+  position: absolute;
+  right: .55rem;
+  bottom: .55rem;
+  padding: .16rem .55rem;
+  border-radius: 999px;
+  background: rgb(8 10 14 / 72%);
+  color: #fff;
+  font-size: .75rem;
+  font-weight: 600;
+}
+
 .app-browse-post-body {
   display: grid;
   gap: .25rem;
@@ -204,6 +231,114 @@ body.app-body .app-browse-tag {
   font-size: .88rem;
   font-weight: 600;
   text-underline-offset: 2px;
+}
+
+.app-browse-post-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .8rem;
+}
+
+button.app-browse-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: .88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Full-size viewer: a fixed dialog over the whole guest shell. */
+.app-browse-viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: .75rem;
+  background: rgb(8 10 14 / 84%);
+}
+
+.app-browse-viewer {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(100%, 860px);
+  max-height: calc(100dvh - 1.5rem);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 24px 70px rgb(0 0 0 / 55%);
+}
+
+.app-browse-viewer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .6rem;
+  min-width: 0;
+  padding: .6rem .8rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.app-browse-viewer-title {
+  min-width: 0;
+}
+
+.app-browse-viewer-title h2 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.app-browse-viewer-title p {
+  margin: .15rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.app-browse-viewer-stage {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  overflow: auto;
+  background: var(--media-bg);
+}
+
+.app-browse-viewer-media {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 12rem);
+  object-fit: contain;
+}
+
+.app-browse-viewer-error {
+  display: grid;
+  gap: .5rem;
+  justify-items: center;
+  margin: 0;
+  padding: 1.5rem;
+  text-align: center;
+}
+
+.app-browse-viewer-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .55rem .8rem;
+  border-top: 1px solid var(--line);
+}
+
+.app-browse-viewer-pager,
+.app-browse-viewer-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .7rem;
 }
 
 @media (min-width: 560px) {

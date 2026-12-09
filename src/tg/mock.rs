@@ -38,6 +38,7 @@ struct MockState {
     failures: VecDeque<TgError>,
     next_id: i32,
     admin: AdminStatus,
+    members: HashMap<(String, i64), bool>,
     texts: Vec<(String, String)>,
     text_failure: Option<TgError>,
     updates: VecDeque<BotUpdate>,
@@ -71,6 +72,7 @@ impl MockTransport {
                     is_admin: true,
                     can_post: true,
                 },
+                members: HashMap::new(),
                 texts: Vec::new(),
                 text_failure: None,
                 updates: VecDeque::new(),
@@ -121,6 +123,14 @@ impl MockTransport {
     pub fn with_admin(self, admin: AdminStatus) -> Self {
         self.inner.lock().unwrap().admin = admin;
         self
+    }
+
+    pub fn set_chat_member(&self, chat: &str, user: i64, member: bool) {
+        self.inner
+            .lock()
+            .unwrap()
+            .members
+            .insert((chat.to_owned(), user), member);
     }
 
     pub fn with_webhook(self, url: &str) -> Self {
@@ -259,6 +269,17 @@ impl Transport for MockTransport {
 
     async fn check_chat(&self, _chat: &str) -> TgResult<AdminStatus> {
         Ok(self.inner.lock().unwrap().admin.clone())
+    }
+
+    async fn is_chat_member(&self, chat: &str, user: i64) -> TgResult<bool> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .members
+            .get(&(chat.to_owned(), user))
+            .copied()
+            .unwrap_or(false))
     }
 
     async fn send_batch(

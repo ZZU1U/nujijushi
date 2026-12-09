@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::db::{self, duplicates, watches};
+use crate::db::{self, duplicates, recurring, watches};
 use crate::error::{Error, Result};
 use crate::jobs;
 use crate::source::watch::Feed;
@@ -19,7 +19,7 @@ use super::{
     WebState,
     data::{
         DuplicateImage, DuplicateMatch, DuplicatePair, DuplicatePost, DuplicateQueue,
-        DuplicatesPage, WatchView, WatchesPage,
+        DuplicatesPage, RecurringRuleView, WatchView, WatchesPage,
     },
     forms::PostFilter,
     routes::{WebResult, check_csrf, job_view},
@@ -83,10 +83,14 @@ pub async fn create_watch(
     check_csrf(&ws, &form.csrf)?;
     let name = form.name.trim().to_string();
     let initial_batch = form.initial_batch.unwrap_or(10);
-    if name.is_empty() || name.chars().count() > 100 || !(1..=100).contains(&initial_batch) {
-        return Err(Error::invalid(
-            "Enter a name of 1–100 characters and a batch size from 1 to 100",
-        )
+    if name.is_empty()
+        || name.chars().count() > 100
+        || !(1..=watches::MAX_INITIAL_BATCH).contains(&initial_batch)
+    {
+        return Err(Error::invalid(format!(
+            "Enter a name of 1–100 characters and a first check limit from 1 to {}",
+            watches::MAX_INITIAL_BATCH
+        ))
         .into());
     }
     let feed = Feed::parse(&form.url)?;
@@ -228,7 +232,7 @@ pub async fn duplicates_page(
     let page = query.page.unwrap_or(1).max(1);
     let offset = (page - 1).saturating_mul(duplicates::PAGE_SIZE);
     let blobs = ws.app.blobs.clone();
-    let (pairs, has_next, progress) = ws
+    let (pairs, has_next, progress, recurring) = ws
         .app
         .db
         .call(move |conn| {
@@ -260,7 +264,11 @@ pub async fn duplicates_page(
                     matches: evidence,
                 });
             }
-            Ok((pairs, has_next, duplicates::progress(&snapshot)?))
+            let recurring = recurring::list(&snapshot)?
+                .into_iter()
+                .map(|rule| RecurringRuleView::new(rule, &blobs))
+                .collect();
+            Ok((pairs, has_next, duplicates::progress(&snapshot)?, recurring))
         })
         .await?;
     Ok(Json(DuplicatesPage {
@@ -270,6 +278,7 @@ pub async fn duplicates_page(
         indexing: progress.pending > 0,
         pending: progress.pending,
         failed: progress.failed,
+        recurring,
     }))
 }
 

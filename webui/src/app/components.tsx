@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from 'react'
 import type { Job } from '../api'
 import { Badge } from '../components/Badge'
-import { JobBar } from '../components/JobProgress'
+import { JobBar, JobElapsed, JobMessage, JobTargets, type DestinationKind } from '../components/JobProgress'
 import { useActions } from '../context'
 import { capitalize } from '../utils'
 import { jobStateLabel, sentence } from '../labels'
@@ -82,17 +82,21 @@ export function StateBadge({ state }: { state: string }) {
   return <Badge tone={tone}>{jobStateLabel(state)}</Badge>
 }
 
+function jobLink(kind: DestinationKind, id: number, title: string) {
+  if (kind === 'watch') return <span>{title}</span> // Watches are available in the desktop admin.
+  return <AppLink to={kind === 'channel' ? `/queue/${id}` : `/posts/${id}`}>{title}</AppLink>
+}
+
 export function JobLine({ job }: { job: Job }) {
   return <div className="app-job" data-state={job.state}>
     <div className="app-job-head">
       <Badge>{sentence(job.kind_label)}</Badge>
       <StateBadge state={job.state} />
-      {job.post_id && <span className="hint">post #{job.post_id}</span>}
     </div>
-    {job.payload && <div className="app-job-target">{job.watch_id ? 'watch #' + job.watch_id : job.payload}</div>}
+    <div className="app-job-target"><JobTargets job={job} linkTo={jobLink} /></div>
     {job.track && <div className="app-job-progress"><JobBar job={job} /></div>}
-    {job.message && <div className="hint">{job.message}</div>}
-    <div className="hint">{job.age}</div>
+    {job.message && <div className="hint"><JobMessage job={job} /></div>}
+    <div className="hint"><JobElapsed job={job} labeled /> · Last update: {job.age} ago</div>
   </div>
 }
 

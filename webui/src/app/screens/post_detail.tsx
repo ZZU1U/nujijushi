@@ -10,13 +10,13 @@ import { formatCountdown } from '../../time'
 import { useNow } from '../../use-now'
 import { plural } from '../../utils'
 import { useThumbnailsOnly } from '../../preferences'
+import { mediaUrl } from '../auth'
 import { AppLink, AppMedia, ConfirmSubmit, Empty, FilterChip } from '../components'
 
 export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
   const { post, media, channels, captions, queues } = data
   const now = useNow(10_000)
   const [thumbnailsOnly, setThumbnailsOnly] = useThumbnailsOnly()
-  const visible = media.filter((item) => !item.hidden)
   return <div className="app-stack">
     <AppLink to="/posts" className="hint">← Posts</AppLink>
     <header className="app-post-heading">
@@ -38,13 +38,24 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
           thumbnails only
         </FilterChip>
       </div>
-      {visible.length === 0 ? <Empty>No visible media.</Empty> : <div className="app-media-strip">
-        {visible.map((item) => <div key={item.id} className="app-media-item">
-          <AppMedia hash={item.hash} thumb={item.thumb} video={item.is_video} thumbnailsOnly={thumbnailsOnly} alt="" />
-          {item.is_video && !thumbnailsOnly && <Badge>Video</Badge>}
-        </div>)}
+      {media.length === 0 ? <Empty>No media archived for this post.</Empty> : <div className="app-media-strip">
+        {media.map((item, index) => {
+          const previewOnly = thumbnailsOnly || item.remote_only
+          const inlineVideo = item.is_video && !previewOnly
+          const preview = <AppMedia hash={item.hash} thumb={item.thumb} video={item.is_video} thumbnailsOnly={previewOnly} />
+          return <div key={item.id} className="app-media-item" data-hidden={item.hidden || undefined}>
+            {!inlineVideo && item.can_open_full_size
+              ? <a href={mediaUrl('media', item.hash)} target="_blank" rel="noopener noreferrer" draggable={false}
+                aria-label={`Open ${item.is_video ? 'video' : 'image'} ${index + 1} at full size`}>{preview}</a>
+              : preview}
+            {(inlineVideo || item.remote_only || item.hidden) && <div className="app-media-badges">
+              {inlineVideo && <Badge>Video</Badge>}
+              {item.remote_only && <Badge>Remote only</Badge>}
+              {item.hidden && <Badge tone="amber">Hidden from outgoing copies</Badge>}
+            </div>}
+          </div>
+        })}
       </div>}
-      {media.length !== visible.length && <p className="hint">{media.length - visible.length} hidden item{media.length - visible.length === 1 ? ' is' : 's are'} not published.</p>}
     </section>
 
     <section className="app-panel">
@@ -60,17 +71,22 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
             <button type="submit">{data.guest_review && post.state === 'new' ? 'Approve and queue' : ACTION.addToQueue}</button>
           </ActionForm>}
       {queues.length === 0 ? <p className="hint">Not queued anywhere.</p> : <div className="app-list">
-        {queues.map((queue) => <div key={queue.channel_id} className="app-delivery">
-          <div className="app-row">
-            <Badge tone={queue.state === 'sent' ? 'green' : queue.state === 'unknown' || queue.state === 'failed' ? 'red' : 'accent'}>
-              {queue.state_label}
-            </Badge>
-            <span>{queue.alias || queue.channel}</span>
-            {queue.eta_at && <span className="hint">{formatCountdown(queue.eta_at, now)}</span>}
+        {queues.map((queue) => {
+          const name = queue.alias || queue.channel
+          return <div key={queue.channel_id} className="app-delivery">
+            <div className="app-row">
+              <Badge tone={queue.state === 'sent' ? 'green' : queue.state === 'unknown' || queue.state === 'failed' ? 'red' : 'accent'}>
+                {queue.state_label}
+              </Badge>
+              <AppLink className="app-delivery-channel" to={'/queue/' + queue.channel_id}
+                title={'Open the ' + name + ' queue'}
+                aria-label={queue.state_label + ' · ' + name + ' — open queue'}>{name}</AppLink>
+              {queue.eta_at && <span className="hint">{formatCountdown(queue.eta_at, now)}</span>}
+            </div>
+            {queue.url && <a href={queue.url} target="_blank" rel="noopener noreferrer" className="hint"
+              title={'Open the Telegram message in ' + name}>Open message ↗</a>}
           </div>
-          {queue.url && <a href={queue.url} target="_blank" rel="noopener noreferrer" className="hint">Open message ↗</a>}
-          <AppLink className="hint" to={'/queue/' + queue.channel_id}>Open queue</AppLink>
-        </div>)}
+        })}
       </div>}
     </section>
 

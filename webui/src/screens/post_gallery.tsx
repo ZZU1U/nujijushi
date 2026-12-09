@@ -19,6 +19,7 @@ const artworkIconPaths = {
   later: 'M5 12h14 M12 5l7 7-7 7',
   hide: 'M3 3l18 18 M6.5 7.5C4.8 8.6 3.3 10.1 2 12c2.7 4 6 6 10 6 1.4 0 2.7-.2 3.9-.8 M10 6.2c.6-.1 1.3-.2 2-.2 4 0 7.3 2 10 6-1.1 1.6-2.3 2.9-3.6 3.9',
   restore: 'M2 12c2.7-4 6-6 10-6s7.3 2 10 6c-2.7 4-6 6-10 6s-7.3-2-10-6Z M14.5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
+  recurring: 'M4.9 4.9l14.2 14.2 M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z',
 }
 
 interface Compression {
@@ -27,7 +28,7 @@ interface Compression {
   hashes: string[]
 }
 
-export function PostGallery({ data, editor }: { data: PostDetailPage; editor: PostAutosave }) {
+export function PostGallery({ data, editor, wide = false }: { data: PostDetailPage; editor: PostAutosave; wide?: boolean }) {
   const { post, media, media_total, outgoing_count, merge_job, submitter, gallery_version, deliveries } = data
   const [selected, setSelected] = useState(new Set<number>())
   const [thumbnailsOnly] = useThumbnailsOnly()
@@ -100,6 +101,7 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
   }
 
   return <section className="panel" id="media-tools">
+    {wide && <div aria-hidden="true" className="post-gallery-editor-space" />}
     <div className="post-panel-heading">
       <h2>Artwork <span className="hint">{media.length} {media.length === 1 ? 'item' : 'items'} · {media_total}</span></h2>
       {media.some((item) => item.can_compress) && <details className="gallery-batch">
@@ -187,8 +189,9 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
             </MediaOptions>
           </div>
           <figcaption className="hint">
-            <span>{item.ext} {item.width}×{item.height} · {item.kib} KiB
-              {item.hidden && <span className="visually-hidden">Hidden from outgoing copies</span>}
+            <span className="artwork-caption">
+              <span>{item.ext} {item.width}×{item.height} · {item.kib} KiB</span>
+              {item.hidden && <Badge tone="amber">Hidden from outgoing copies</Badge>}
             </span>
             <ActionForm action={endpoint} fields={{ gallery_version, media_id: item.id }} onBusyChange={setBusy}
               className="artwork-visibility" data-media-controls="">
@@ -199,14 +202,24 @@ export function PostGallery({ data, editor }: { data: PostDetailPage; editor: Po
                 <ArtworkIcon name={item.hidden ? 'restore' : 'hide'} />
               </button>
             </ActionForm>
+            <ActionForm action="/recurring" fields={{ post_id: post.id, blob_hash: item.hash }} onBusyChange={setBusy}
+              className="artwork-recurring" data-media-controls="">
+              <button type="submit" className="ghost artwork-icon-button"
+                title="Always hide this image for this author"
+                aria-label={`Always hide ${item.is_video ? 'video' : 'image'} ${index + 1} for this author`}
+                disabled={commandsDisabled}>
+                <ArtworkIcon name="recurring" />
+              </button>
+            </ActionForm>
           </figcaption>
           {item.is_video
             ? item.over_upload_limit && <p className="hint">Exceeds the upload limit</p>
             : item.over_photo_limit && <p className="hint">Exceeds the photo upload limits</p>}
-          {item.remote_only && <p className="hint">Remote only · restore: nujijushi storage restore --post {post.id}</p>}
+          {item.remote_only && !item.can_open_full_size &&
+            <p className="hint">Full-size file unavailable · try: nujijushi storage restore --post {post.id}</p>}
         </figure>)}
       </div>}
-    <dl className="facts">
+    <dl className="facts post-gallery-facts">
       {post.artist && <><dt>Artist</dt><dd>{post.artist_url
         ? <a href={externalUrl(post.artist_url)} target="_blank">{post.artist}</a> : post.artist}</dd></>}
       {post.url && <><dt>Source</dt><dd><a href={externalUrl(post.url)} target="_blank">Open original post</a></dd></>}
@@ -230,23 +243,23 @@ function GalleryPreview({ item, position, thumbnailsOnly, onRevealed }: {
 }) {
   const image = useRef<HTMLImageElement>(null)
   const mediaUrl = appUrl('/media/' + item.hash)
-  // a retention pass reclaimed the file: the thumbnail stays, the full
-  // resolution copy has to come back from a storage sink first
+  const openLabel = `Open ${item.is_video ? 'video' : 'image'} ${position} at full size`
+  const dimensions = { width: item.width ?? undefined, height: item.height ?? undefined }
+  // Keep the gallery on local thumbnails after reclamation. Only a click
+  // should read the full-size file from a storage sink.
   if (item.remote_only) {
+    const preview = <Thumbnail hash={item.thumb} {...dimensions} alt="" draggable={false} />
     return <div className="artwork-tile-media remote-only" data-remote-only>
-      <Thumbnail hash={item.thumb} width={item.width ?? undefined} height={item.height ?? undefined}
-        alt="" draggable={false} />
-      <span className="media-remote-badge" aria-hidden="true">Remote only</span>
-      <span className="visually-hidden">Image {position} is stored remotely only</span>
+      {item.can_open_full_size ? <a href={mediaUrl} target="_blank" rel="noopener noreferrer" draggable={false}
+        aria-label={openLabel}>{preview}</a> : preview}
+      <span className="media-remote-badge">Remote only</span>
     </div>
   }
   if (item.is_video && !thumbnailsOnly) {
     return <video controls preload="none" poster={thumbnailUrl(item.thumb)} src={mediaUrl} />
   }
-  const dimensions = { width: item.width ?? undefined, height: item.height ?? undefined }
   return <>
-    <a href={mediaUrl} target="_blank" rel="noopener noreferrer" draggable={false}
-      aria-label={`Open ${item.is_video ? 'video' : 'image'} ${position} at full size`}>
+    <a href={mediaUrl} target="_blank" rel="noopener noreferrer" draggable={false} aria-label={openLabel}>
       {thumbnailsOnly
         ? <Thumbnail ref={image} hash={item.thumb} {...dimensions} alt="" draggable={false} />
         : <img ref={image} loading="lazy" decoding="async" src={mediaUrl} {...dimensions} alt="" draggable={false} />}

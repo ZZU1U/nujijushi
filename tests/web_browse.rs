@@ -11,6 +11,8 @@ use nujijushi::db::{channels, posts, queue, tags};
 use nujijushi::model::{Channel, PostState, Rating};
 use nujijushi::source::{NormalizedPost, PostAuthor};
 use nujijushi::state::AppState;
+use nujijushi::tg::Transport;
+use nujijushi::tg::mock::MockTransport;
 use nujijushi::web::{WebState, routes};
 use ring::hmac;
 use serde_json::Value;
@@ -29,17 +31,35 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with_storage_local(false)
+}
+
+fn harness_with_storage_local(local_sink: bool) -> Harness {
+    harness_with(local_sink, None)
+}
+
+fn harness_with_transport(mock: Arc<MockTransport>) -> Harness {
+    harness_with(false, Some(mock))
+}
+
+fn harness_with(local_sink: bool, transport: Option<Arc<MockTransport>>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("config.toml"),
-        format!(
-            "[telegram]\nbot_token = \"{BOT_TOKEN}\"\n[web]\ntoken = 'test-ui-token'\n\
-             [access]\nadmins = [{ADMIN}]\nguests = [{GUEST}]\n"
-        ),
-    )
-    .unwrap();
+    let mut config = format!(
+        "[telegram]\nbot_token = \"{BOT_TOKEN}\"\n[web]\ntoken = 'test-ui-token'\n\
+         [access]\nadmins = [{ADMIN}]\nguests = [{GUEST}]\n"
+    );
+    if local_sink {
+        let mirror = dir.path().join("mirror");
+        std::fs::create_dir_all(&mirror).unwrap();
+        config.push_str(&format!(
+            "[storage.local]\nenabled = true\npath = \"{}\"\n",
+            mirror.display()
+        ));
+    }
+    std::fs::write(dir.path().join("config.toml"), config).unwrap();
     let config = Config::load_from_home(dir.path().to_path_buf()).unwrap();
-    let state = AppState::open(config, None).unwrap();
+    let transport = transport.map(|mock| mock as Arc<dyn Transport>);
+    let state = AppState::open(config, transport).unwrap();
     let ws = WebState::new(state.clone()).unwrap();
     Harness {
         _dir: dir,
@@ -70,6 +90,14 @@ impl Harness {
         self.send(builder.body(Body::empty()).unwrap()).await
     }
 
+    async fn get_ranged(&self, path: &str, range: &str) -> axum::response::Response {
+        let request = Request::get(format!("{}{path}", self.state.cfg.web_base_path))
+            .header(header::RANGE, range)
+            .body(Body::empty())
+            .unwrap();
+        self.send(request).await
+    }
+
     async fn json(&self, path: &str, token: &str) -> Value {
         let response = self.get(path, Some(token)).await;
         assert_eq!(response.status(), StatusCode::OK, "catalogue call failed");
@@ -98,6 +126,17 @@ impl Harness {
             if user_id == ADMIN { "admin" } else { "guest" }
         );
         session["token"].as_str().unwrap().to_string()
+    }
+
+    async fn body_bytes(response: axum::response::Response) -> Vec<u8> {
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
+    }
+
+    async fn body_text(response: axum::response::Response) -> String {
+        String::from_utf8(Self::body_bytes(response).await).unwrap()
     }
 }
 
@@ -151,19 +190,39 @@ fn form_value(raw: &str) -> String {
 
 /// One post with one photo, a written thumbnail, and a manual tag. The import
 /// time is moved far back so pinned send dates always count as current.
-fn post_with_media(
+#[allow(clippy::too_many_arguments)]
+fn post_with_items(
     harness: &Harness,
     conn: &mut rusqlite::Connection,
     n: i32,
     rating: Rating,
     state: PostState,
     tag: &str,
-) -> i64 {
-    let bytes = format!("artwork-{n}").into_bytes();
-    let ingested = harness.state.blobs.ingest_bytes(&bytes, "png").unwrap();
-    let thumb = harness.state.blobs.thumb_path(&ingested.hash);
-    std::fs::create_dir_all(thumb.parent().unwrap()).unwrap();
-    std::fs::write(&thumb, format!("thumb-{n}").into_bytes()).unwrap();
+    count: usize,
+    author_url: Option<&str>,
+) -> (i64, Vec<String>) {
+    let mut media = Vec::new();
+    let mut hashes = Vec::new();
+    for index in 0..count {
+        let bytes = format!("artwork-{n}-{index}").into_bytes();
+        let ingested = harness.state.blobs.ingest_bytes(&bytes, "png").unwrap();
+        let thumb = harness.state.blobs.thumb_path(&ingested.hash);
+        std::fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+        std::fs::write(&thumb, format!("thumb-{n}-{index}").into_bytes()).unwrap();
+        hashes.push(ingested.hash.clone());
+        media.push(nujijushi::db::posts::NewMedia {
+            blob_hash: ingested.hash,
+            ext: "png".into(),
+            mime: None,
+            width: Some(800),
+            height: Some(600),
+            bytes: ingested.bytes,
+            is_video: false,
+            poster_hash: None,
+            sensitive: false,
+            meta_json: None,
+        });
+    }
 
     let mut post = NormalizedPost::new("pixiv", n.to_string());
     post.title = Some(format!("Art {n}"));
@@ -172,20 +231,8 @@ fn post_with_media(
         source_id: format!("artist{n}"),
         name: Some(format!("Artist {n}")),
         handle: None,
-        url: None,
+        url: author_url.map(str::to_string),
     });
-    let media = vec![nujijushi::db::posts::NewMedia {
-        blob_hash: ingested.hash,
-        ext: "png".into(),
-        mime: None,
-        width: Some(800),
-        height: Some(600),
-        bytes: ingested.bytes,
-        is_video: false,
-        poster_hash: None,
-        sensitive: false,
-        meta_json: None,
-    }];
     let (id, _) = posts::upsert(conn, &post, &media).unwrap();
     posts::set_state(conn, id, state).unwrap();
     tags::add_manual(conn, id, &[tag.into()]).unwrap();
@@ -194,7 +241,18 @@ fn post_with_media(
         rusqlite::params![nujijushi::db::fmt_ts(Utc::now() - Duration::days(40)), id],
     )
     .unwrap();
-    id
+    (id, hashes)
+}
+
+fn post_with_media(
+    harness: &Harness,
+    conn: &mut rusqlite::Connection,
+    n: i32,
+    rating: Rating,
+    state: PostState,
+    tag: &str,
+) -> i64 {
+    post_with_items(harness, conn, n, rating, state, tag, 1, None).0
 }
 
 /// Log one delivery and pin its send time.
@@ -544,4 +602,646 @@ async fn catalogue_filters_search_tags_and_dates_with_a_stable_cursor() {
         )
         .await;
     assert_eq!(inverted.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn catalogue_full_size_links_serve_only_eligible_items() {
+    let harness = harness();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    let (good, good_hash, nsfw_hash, rejected_hash, orphan_hash) = harness
+        .state
+        .db
+        .with(|conn| {
+            let (good, good_hashes) = post_with_items(
+                &harness,
+                conn,
+                1,
+                Rating::Sfw,
+                PostState::Approved,
+                "rainy_night",
+                1,
+                Some("https://example.com/artists/mika"),
+            );
+            deliver(
+                conn,
+                public,
+                good,
+                101,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 12, 0),
+            );
+            let (nsfw, nsfw_hashes) = post_with_items(
+                &harness,
+                conn,
+                2,
+                Rating::Explicit,
+                PostState::Approved,
+                "cityscape",
+                1,
+                None,
+            );
+            deliver(
+                conn,
+                public,
+                nsfw,
+                202,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 11, 0),
+            );
+            let (rejected, rejected_hashes) = post_with_items(
+                &harness,
+                conn,
+                3,
+                Rating::Sfw,
+                PostState::Rejected,
+                "cityscape",
+                1,
+                None,
+            );
+            deliver(
+                conn,
+                public,
+                rejected,
+                303,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 10, 0),
+            );
+            let (_orphan, orphan_hashes) = post_with_items(
+                &harness,
+                conn,
+                4,
+                Rating::Sfw,
+                PostState::Approved,
+                "cityscape",
+                1,
+                None,
+            );
+            Ok((
+                good,
+                good_hashes[0].clone(),
+                nsfw_hashes[0].clone(),
+                rejected_hashes[0].clone(),
+                orphan_hashes[0].clone(),
+            ))
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let query = format!("/api/v1/app/browse?channel={public}");
+    let page = harness.json(&query, &guest).await;
+    let entries = page["posts"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "only the safe delivered post: {page}");
+    let entry = &entries[0];
+    assert_eq!(entry["artist_url"], "https://example.com/artists/mika");
+    let items = entry["media"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["hash"], good_hash);
+    assert_eq!(items[0]["is_video"], false);
+    assert!(items[0]["poster"].is_null());
+    let token = items[0]["token"].as_str().unwrap().to_string();
+    assert!(!token.is_empty());
+
+    let url = format!("/browse-media/{good_hash}?t={}", form_value(&token));
+    let image = harness.get(&url, None).await;
+    assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(image.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(image.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(image.headers()[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(image.headers()[header::CONTENT_LENGTH], "11");
+    assert_eq!(
+        Harness::body_bytes(image).await,
+        b"artwork-1-0".to_vec(),
+        "the full-size archived bytes, not the thumbnail"
+    );
+
+    // A range request streams just that slice, which keeps video seeking cheap.
+    let ranged = harness.get_ranged(&url, "bytes=0-4").await;
+    assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ranged.headers()[header::CONTENT_RANGE], "bytes 0-4/11");
+    assert_eq!(ranged.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(Harness::body_bytes(ranged).await, b"artwo".to_vec());
+    let unsatisfiable = harness.get_ranged(&url, "bytes=99-").await;
+    assert_eq!(unsatisfiable.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(unsatisfiable.headers()[header::CONTENT_RANGE], "bytes */11");
+
+    // The ticket names one hash: another archived file, another post's media,
+    // a changed path or a forged token never widens it.
+    for rejected in [
+        format!("/browse-media/{rejected_hash}?t={}", form_value(&token)),
+        format!("/browse-media/{orphan_hash}?t={}", form_value(&token)),
+        format!("/browse-media/{good_hash}"),
+        format!("/browse-media/{good_hash}?t=forged"),
+        format!(
+            "/browse-media/{good_hash}?t={}",
+            form_value(&format!("{token}x"))
+        ),
+    ] {
+        assert_eq!(
+            harness.get(&rejected, None).await.status(),
+            StatusCode::NOT_FOUND,
+            "{rejected} must not serve"
+        );
+    }
+
+    // The catalogue ticket is not an archive media ticket: the normal route
+    // still requires an admin session.
+    let admin_only = harness
+        .get(
+            &format!("/media/{good_hash}?t={}", form_value(&token)),
+            None,
+        )
+        .await;
+    assert_eq!(admin_only.status(), StatusCode::SEE_OTHER);
+
+    // An admin who may browse sensitive posts receives a scoped link for them.
+    let admin = harness.token(ADMIN).await;
+    let admin_page = harness.json(&query, &admin).await;
+    let admin_entries = admin_page["posts"].as_array().unwrap();
+    assert_eq!(admin_entries.len(), 2);
+    let nsfw_entry = admin_entries
+        .iter()
+        .find(|entry| entry["message_id"] == 202)
+        .expect("the sensitive post");
+    let nsfw_item = &nsfw_entry["media"].as_array().unwrap()[0];
+    assert_eq!(nsfw_item["hash"], nsfw_hash);
+    let nsfw_token = nsfw_item["token"].as_str().unwrap();
+    let sensitive = harness
+        .get(
+            &format!("/browse-media/{nsfw_hash}?t={}", form_value(nsfw_token)),
+            None,
+        )
+        .await;
+    assert_eq!(sensitive.status(), StatusCode::OK);
+
+    // Rejecting the post revokes the outstanding link without server state.
+    harness
+        .state
+        .db
+        .with(|conn| posts::set_state(conn, good, PostState::Rejected))
+        .unwrap();
+    let revoked = harness.get(&url, None).await;
+    assert_eq!(revoked.status(), StatusCode::NOT_FOUND);
+    assert_eq!(revoked.headers()[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
+async fn catalogue_links_only_safe_author_urls() {
+    let harness = harness();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    let cases = [
+        (
+            Some("https://example.com/artists/a"),
+            Some("https://example.com/artists/a"),
+        ),
+        (
+            Some("http://example.com/artists/b"),
+            Some("http://example.com/artists/b"),
+        ),
+        (Some("javascript:alert(1)"), None),
+        (Some("/relative/path"), None),
+        (Some("https://user:pass@example.com/a"), None),
+        (Some("ftp://example.com/a"), None),
+        (None, None),
+    ];
+    harness
+        .state
+        .db
+        .with(|conn| {
+            for (index, (author_url, _)) in cases.iter().enumerate() {
+                let n = index as i32 + 10;
+                let post = post_with_items(
+                    &harness,
+                    conn,
+                    n,
+                    Rating::Sfw,
+                    PostState::Approved,
+                    "safe",
+                    1,
+                    *author_url,
+                )
+                .0;
+                deliver(
+                    conn,
+                    public,
+                    post,
+                    500 + n,
+                    Some(PUBLIC_CHAT),
+                    Some("public_art"),
+                    on(today, 10, 0) - Duration::minutes(i64::from(n)),
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &guest)
+        .await;
+    let entries = page["posts"].as_array().unwrap();
+    assert_eq!(entries.len(), cases.len());
+    for (entry, (_, expected)) in entries.iter().zip(cases) {
+        assert_eq!(entry["artist_url"].as_str(), expected);
+    }
+}
+
+#[tokio::test]
+async fn full_size_links_stop_serving_hidden_and_mirrored_media() {
+    let harness = harness();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    let (post, hashes) = harness
+        .state
+        .db
+        .with(|conn| {
+            let (post, hashes) = post_with_items(
+                &harness,
+                conn,
+                20,
+                Rating::Sfw,
+                PostState::Approved,
+                "hidden",
+                2,
+                None,
+            );
+            deliver(
+                conn,
+                public,
+                post,
+                700,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 9, 0),
+            );
+            Ok((post, hashes))
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &guest)
+        .await;
+    let items = page["posts"][0]["media"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let tokens: Vec<String> = items
+        .iter()
+        .map(|item| item["token"].as_str().unwrap().to_string())
+        .collect();
+
+    // Hiding the first source stops its already-issued link at serve time, and
+    // the next catalogue page leaves it out entirely.
+    harness
+        .state
+        .db
+        .with(|conn| {
+            conn.execute(
+                "INSERT INTO media_hidden_sources (post_id, blob_hash, occurrence) VALUES (?1, ?2, 0)",
+                rusqlite::params![post, hashes[0]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let hidden = harness
+        .get(
+            &format!("/browse-media/{}?t={}", hashes[0], form_value(&tokens[0])),
+            None,
+        )
+        .await;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    let shown = harness
+        .get(
+            &format!("/browse-media/{}?t={}", hashes[1], form_value(&tokens[1])),
+            None,
+        )
+        .await;
+    assert_eq!(shown.status(), StatusCode::OK);
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &guest)
+        .await;
+    let visible = page["posts"][0]["media"].as_array().unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0]["hash"], hashes[1]);
+}
+
+#[tokio::test]
+async fn full_size_links_read_mirrors_without_leaking_them() {
+    let harness = harness_with_storage_local(true);
+    let mirror = harness
+        .state
+        .cfg
+        .storage
+        .local
+        .as_ref()
+        .unwrap()
+        .path
+        .clone();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    let (post, hash) = harness
+        .state
+        .db
+        .with(|conn| {
+            let (post, hashes) = post_with_items(
+                &harness,
+                conn,
+                30,
+                Rating::Sfw,
+                PostState::Approved,
+                "mirrored",
+                1,
+                None,
+            );
+            deliver(
+                conn,
+                public,
+                post,
+                800,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 8, 0),
+            );
+            Ok((post, hashes[0].clone()))
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &guest)
+        .await;
+    let item = &page["posts"][0]["media"][0];
+    assert_eq!(item["hash"], hash);
+    let token = item["token"].as_str().unwrap();
+    let url = format!("/browse-media/{hash}?t={}", form_value(token));
+
+    let bytes = b"artwork-30-0".to_vec();
+    let key = "art/pixiv/mirrored/00.png";
+    let target = mirror.join(key);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, &bytes).unwrap();
+    harness
+        .state
+        .db
+        .with(|conn| {
+            conn.execute(
+                "INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes) \
+                 VALUES (?1, 'local', 'published', ?2, ?3, ?4)",
+                rusqlite::params![post, hash, key, bytes.len() as i64],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    std::fs::remove_file(harness.state.blobs.path_for(&hash, "png")).unwrap();
+
+    let served = harness.get(&url, None).await;
+    assert_eq!(served.status(), StatusCode::OK);
+    assert_eq!(served.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(served.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(Harness::body_bytes(served).await, bytes);
+
+    // A corrupt object fails closed and its response names no sink, path or
+    // key that could be used to probe the mirror directly.
+    std::fs::write(&target, b"not-the-archived-bytes").unwrap();
+    let corrupt = harness.get(&url, None).await;
+    assert_eq!(corrupt.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(corrupt.headers()[header::CACHE_CONTROL], "no-store");
+    let text = Harness::body_text(corrupt).await;
+    assert_eq!(text, "The archived file could not be read");
+    assert!(!text.contains(key));
+    assert!(!text.contains(&mirror.display().to_string()));
+}
+
+#[tokio::test]
+async fn private_channel_full_size_links_require_live_membership() {
+    let mock = Arc::new(MockTransport::new());
+    let harness = harness_with_transport(mock.clone());
+    let (public, private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    harness
+        .state
+        .db
+        .with(|conn| {
+            let public_post = post_with_items(
+                &harness,
+                conn,
+                40,
+                Rating::Sfw,
+                PostState::Approved,
+                "public",
+                1,
+                None,
+            )
+            .0;
+            deliver(
+                conn,
+                public,
+                public_post,
+                900,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 9, 0),
+            );
+            let private_post = post_with_items(
+                &harness,
+                conn,
+                41,
+                Rating::Sfw,
+                PostState::Approved,
+                "private",
+                1,
+                None,
+            )
+            .0;
+            deliver(
+                conn,
+                private,
+                private_post,
+                901,
+                Some(PRIVATE_CHAT),
+                None,
+                on(today, 9, 0),
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    // The card stays visible, but a guest the mock does not list as a member
+    // gets no full-size links for the private delivery.
+    let private_page = harness
+        .json(&format!("/api/v1/app/browse?channel={private}"), &guest)
+        .await;
+    assert_eq!(private_page["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(private_page["posts"][0]["url"], "https://t.me/c/67890/901");
+    assert!(
+        private_page["posts"][0]["media"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Public links are unaffected by channel membership.
+    let public_page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &guest)
+        .await;
+    assert_eq!(
+        public_page["posts"][0]["media"].as_array().unwrap().len(),
+        1
+    );
+
+    // A live member gets a scoped link that serves.
+    mock.set_chat_member(&PRIVATE_CHAT.to_string(), GUEST, true);
+    let private_page = harness
+        .json(&format!("/api/v1/app/browse?channel={private}"), &guest)
+        .await;
+    let item = &private_page["posts"][0]["media"][0];
+    let token = item["token"].as_str().unwrap();
+    let hash = item["hash"].as_str().unwrap();
+    let url = format!("/browse-media/{hash}?t={}", form_value(token));
+    assert_eq!(harness.get(&url, None).await.status(), StatusCode::OK);
+
+    // The check happens when the link is minted: losing membership later does
+    // not revoke an already-issued link before it expires.
+    mock.set_chat_member(&PRIVATE_CHAT.to_string(), GUEST, false);
+    assert_eq!(harness.get(&url, None).await.status(), StatusCode::OK);
+
+    // Admins bypass the membership gate entirely.
+    let admin = harness.token(ADMIN).await;
+    let admin_page = harness
+        .json(&format!("/api/v1/app/browse?channel={private}"), &admin)
+        .await;
+    assert_eq!(admin_page["posts"][0]["media"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn private_channel_full_size_links_fail_closed_without_transport() {
+    let harness = harness();
+    let (_public, private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    harness
+        .state
+        .db
+        .with(|conn| {
+            let post = post_with_items(
+                &harness,
+                conn,
+                42,
+                Rating::Sfw,
+                PostState::Approved,
+                "private",
+                1,
+                None,
+            )
+            .0;
+            deliver(
+                conn,
+                private,
+                post,
+                902,
+                Some(PRIVATE_CHAT),
+                None,
+                on(today, 9, 0),
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={private}"), &guest)
+        .await;
+    assert_eq!(page["posts"].as_array().unwrap().len(), 1);
+    assert!(page["posts"][0]["media"].as_array().unwrap().is_empty());
+
+    // Admins never need the membership lookup.
+    let admin = harness.token(ADMIN).await;
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={private}"), &admin)
+        .await;
+    assert_eq!(page["posts"][0]["media"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn protected_channels_never_offer_browse_full_size() {
+    let harness = harness();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    let (_post, hash) = harness
+        .state
+        .db
+        .with(|conn| {
+            let (post, hashes) = post_with_items(
+                &harness,
+                conn,
+                43,
+                Rating::Sfw,
+                PostState::Approved,
+                "protected",
+                1,
+                None,
+            );
+            deliver(
+                conn,
+                public,
+                post,
+                903,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 9, 0),
+            );
+            Ok((post, hashes[0].clone()))
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &guest)
+        .await;
+    let item = &page["posts"][0]["media"][0];
+    assert_eq!(item["hash"], hash);
+    let token = item["token"].as_str().unwrap();
+    let url = format!("/browse-media/{hash}?t={}", form_value(token));
+    assert_eq!(harness.get(&url, None).await.status(), StatusCode::OK);
+
+    // Switching protection on revokes the already-issued link at serve time
+    // and suppresses new links for every role.
+    harness
+        .state
+        .db
+        .with(|conn| {
+            conn.execute("UPDATE channels SET protect = 1 WHERE id = ?1", [public])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        harness.get(&url, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &guest)
+        .await;
+    assert!(page["posts"][0]["media"].as_array().unwrap().is_empty());
+    let admin = harness.token(ADMIN).await;
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &admin)
+        .await;
+    assert!(page["posts"][0]["media"].as_array().unwrap().is_empty());
+
+    // Turning protection off mints links again.
+    harness
+        .state
+        .db
+        .with(|conn| {
+            conn.execute("UPDATE channels SET protect = 0 WHERE id = ?1", [public])?;
+            Ok(())
+        })
+        .unwrap();
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &guest)
+        .await;
+    assert_eq!(page["posts"][0]["media"].as_array().unwrap().len(), 1);
 }

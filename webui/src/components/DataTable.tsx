@@ -12,6 +12,7 @@ export interface Column<Row> {
 
 interface RowAttributes {
   className?: string
+  id?: string
   [attribute: `data-${string}`]: string | number | undefined
 }
 

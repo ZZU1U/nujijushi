@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::Serialize;
 
-use super::{WebState, routes::job_view};
+use super::{WebState, routes::job_views};
 
 include!(concat!(env!("OUT_DIR"), "/admin_assets.rs"));
 
@@ -151,9 +151,15 @@ fn document_navigation(req: &Request) -> bool {
 /// Paths that are resources, not browser screens: they must keep their own
 /// (usually JSON) responses instead of receiving the admin shell.
 fn resource_path(path: &str) -> bool {
-    ["/api/", "/admin-assets/", "/thumb/", "/media/"]
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
+    [
+        "/api/",
+        "/admin-assets/",
+        "/thumb/",
+        "/media/",
+        "/browse-media/",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix))
         || matches!(path, "/healthz" | "/metrics")
 }
 
@@ -215,10 +221,15 @@ pub(super) async fn job(State(ws): State<Arc<WebState>>, Path(id): Path<i64>) ->
     match ws
         .app
         .db
-        .call(move |conn| crate::db::jobs::get(conn, id))
+        .call(move |conn| {
+            let Some(job) = crate::db::jobs::get(conn, id)? else {
+                return Ok(None);
+            };
+            Ok(job_views(conn, &[job], chrono::Utc::now())?.pop())
+        })
         .await
     {
-        Ok(Some(job)) => Json(job_view(&job, chrono::Utc::now())).into_response(),
+        Ok(Some(job)) => Json(job).into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, "Job not found"),
         Err(err) => super::routes::WebError::from(err).into_response(),
     }
@@ -313,6 +324,7 @@ mod tests {
             "/admin-assets/assets/admin.js",
             "/thumb/abc",
             "/media/abc",
+            "/browse-media/abc",
             "/healthz",
             "/metrics",
         ] {

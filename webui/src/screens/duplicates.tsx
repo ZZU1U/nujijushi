@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import { ActionForm, TextField, text, listKey, externalUrl, useActions, PageLink } from '../ui'
-import type { DuplicatesPage, DuplicatePost, DuplicateImage } from '../api'
+import type { DuplicatesPage, DuplicatePost, DuplicateImage, RecurringRule } from '../api'
 import { Thumbnail } from '../components/Thumbnail'
 import { postStateLabel, sentence } from '../labels'
 
@@ -25,12 +25,36 @@ function thumbnail(item: DuplicateImage, post_id: number) {
         <PageLink href={text("/posts/", post_id)}>Open post #{post_id}</PageLink>
       </>}
       <figcaption className="hint">Post #{post_id} · image {item.position}</figcaption>
+      <ActionForm action="/recurring" fields={{ post_id, blob_hash: item.hash }}>
+        <button type="submit" className="small ghost">Always ignore this exact image</button>
+      </ActionForm>
     </figure>
   </>
 }
 
+function RecurringRules({ rules }: { rules: RecurringRule[] }) {
+  return <section className="panel">
+    <h2>Recurring media</h2>
+    <p className="hint">Exact images an artist reuses. They are hidden from outgoing copies in that artist's posts and ignored in duplicate review.</p>
+    {rules.length === 0
+      ? <p className="hint">No recurring-media rules yet. Use <strong>Always ignore this exact image</strong> on a match, or the post gallery, to add one.</p>
+      : <ul className="recurring-media">
+        {rules.map((rule) => <li key={rule.blob_hash + ':' + rule.author_id}>
+          {rule.thumb
+            ? <Thumbnail hash={rule.blob_hash} alt="" />
+            : <span className="hint recurring-thumb-missing" aria-hidden="true">No thumbnail</span>}
+          <span>{rule.author_name || 'Unknown artist'}</span>
+          <code className="hint" title={rule.blob_hash}>{rule.blob_hash.slice(0, 12)}…</code>
+          <ActionForm action="/recurring" method="DELETE" fields={{ blob_hash: rule.blob_hash, author_id: rule.author_id }}>
+            <button type="submit" className="small ghost">Remove rule</button>
+          </ActionForm>
+        </li>)}
+      </ul>}
+  </section>
+}
+
 export function Duplicates({ data }: { data: DuplicatesPage }) {
-  const { pairs, previous, next, pending, failed } = data
+  const { pairs, previous, next, pending, failed, recurring } = data
   const { refresh } = useActions()
   return <>
     <section className="panel">
@@ -66,5 +90,6 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
         {next ? <><PageLink href={text("/duplicates?page=", next)}>Next</PageLink></> : null}
       </nav>}
     </section>
+    <RecurringRules rules={recurring} />
   </>
 }

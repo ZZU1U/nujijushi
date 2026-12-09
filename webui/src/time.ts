@@ -103,6 +103,14 @@ function duration(milliseconds: number) {
   return `${days}d ${hours % 24}h`
 }
 
+export function formatElapsed(seconds: number | null | undefined) {
+  if (seconds == null) return '—'
+  if (seconds >= 60 && seconds < 3600) {
+    return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`
+  }
+  return duration(seconds * 1000)
+}
+
 /** `in 2h 35m`, or `due now` once the instant passes. */
 export function formatCountdown(value: string | null | undefined, now: Date) {
   const parsed = date(value)

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, expired, type Job, type JobsPage } from '../../api'
+import { JobKinds } from '../../components/JobKinds'
 import { useLiveJobs } from '../../components/JobProgress'
 import { useActions } from '../../context'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
-import { AppLink, Empty, JobLine, LoadMore, useInfiniteTrigger } from '../components'
+import { Empty, JobLine, LoadMore, useInfiniteTrigger } from '../components'
 
 export function Jobs() {
   return <Resource<JobsPage> path="/jobs?limit=20" initialJobs={(data) => data.jobs}>
@@ -55,15 +56,15 @@ function JobsList({ data }: { data: JobsPage }) {
     <p className="hint">
       Imports, publish sends and backups run in the background. {data.parallel} {data.parallel === 1 ? 'import runs' : 'imports run'} in parallel{data.waiting ? ', ' + data.waiting + ' waiting' : ''}.
     </p>
+    <JobKinds kinds={data.kinds} />
     {jobs.length === 0 ? <Empty>No jobs yet.</Empty> : <div className="app-list">
       {jobs.map((job) => <div key={job.id} className="app-job-wrap">
         <JobLine job={job} />
-        <div className="app-row">
-          {job.post_id && <AppLink className="button small ghost" to={'/posts/' + job.post_id}>Open post</AppLink>}
-          {job.retryable && <ActionForm action="/jobs/retry" className="app-inline-form" fields={{ id: job.id, back: '/jobs' }}>
+        {job.retryable && <div className="app-row">
+          <ActionForm action="/jobs/retry" className="app-inline-form" fields={{ id: job.id, back: '/jobs' }}>
             <button type="submit" className="ghost small">Retry import</button>
-          </ActionForm>}
-        </div>
+          </ActionForm>
+        </div>}
       </div>)}
     </div>}
     <div ref={sentinel} className="app-sentinel" aria-hidden="true" />

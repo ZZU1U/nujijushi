@@ -173,6 +173,7 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   /* Watched-feed provider labels: dark enough to read on warm paper. */
   --source-pixiv: #1d4ed8;
   --source-fanbox: #a21caf;
+  --source-patreon: #be123c;
   --source-pawchive: #b45309;
   --source-twitter: #334155;
   --source-bluesky: #0e7490;
@@ -219,6 +220,7 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
     /* The same provider hues, brightened for the dark paper surface. */
     --source-pixiv: #8ab4f8;
     --source-fanbox: #f0a6ce;
+    --source-patreon: #ffa2b6;
     --source-pawchive: #e8a35e;
     --source-twitter: #c3ccd8;
     --source-bluesky: #67e8f9;
@@ -417,6 +419,7 @@ td { padding: .35rem .45rem; border-bottom: 1px solid var(--line-soft); }
 }
 .badge.source-pixiv { --source-color: var(--source-pixiv); }
 .badge.source-fanbox { --source-color: var(--source-fanbox); }
+.badge.source-patreon { --source-color: var(--source-patreon); }
 .badge.source-pawchive { --source-color: var(--source-pawchive); }
 .badge.source-twitter { --source-color: var(--source-twitter); }
 .badge.source-bluesky { --source-color: var(--source-bluesky); }
@@ -502,13 +505,50 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .media-grid img, .media-grid video { border-radius: 2px; background: var(--panel-2); }
 .media-grid figure[data-selected] .artwork-tile,
 .media-grid figure[data-drop-target] .artwork-tile { border-radius: 2px; }
-.remote-only { position: relative; display: inline-block; }
-.remote-only img { border-radius: 2px; background: var(--panel-2); }
+.post-gallery-editor-space { display: none; }
+
+@media (min-width: 961px) {
+  main:has(.detail-wide-gallery) { max-width: 96rem; }
+  .detail-wide-gallery {
+    --gallery-columns: 4;
+    --gallery-gap: .75rem;
+    --post-editor-width: calc(200% / var(--gallery-columns) - var(--gallery-gap));
+    display: block;
+    position: relative;
+  }
+  .detail-wide-gallery > aside {
+    position: absolute;
+    inline-size: var(--post-editor-width);
+    inset-block-start: 0;
+    inset-inline-end: 0;
+  }
+  .detail-wide-gallery .post-gallery-editor-space {
+    display: block;
+    float: inline-end;
+    inline-size: var(--post-editor-width);
+    block-size: var(--post-editor-height, 0px);
+    margin-inline-start: var(--gallery-gap);
+  }
+  /* Inline tiles fit beside the float and naturally use all columns below it. */
+  .detail-wide-gallery .media-grid { display: block; }
+  .detail-wide-gallery .media-grid figure {
+    display: inline-block;
+    inline-size: calc(100% / var(--gallery-columns));
+    padding-inline-end: var(--gallery-gap);
+    margin-block-end: var(--gallery-gap);
+    vertical-align: top;
+  }
+  .detail-wide-gallery .post-gallery-facts { clear: both; }
+}
+@media (min-width: 1200px) { .detail-wide-gallery { --gallery-columns: 5; } }
+@media (min-width: 1480px) { .detail-wide-gallery { --gallery-columns: 6; } }
+
+.remote-only { position: relative; }
 .media-remote-badge {
   position: absolute; top: 6px; left: 6px;
   padding: 2px 6px; border-radius: 2px;
   background: var(--overlay); color: var(--text);
-  font-size: 11px; letter-spacing: .02em;
+  font-size: 11px; letter-spacing: .02em; pointer-events: none;
 }
 .artwork-options-button {
   border-radius: 2px;
@@ -634,6 +674,11 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
 }
 .login h1 { font-size: 1.4rem; }
 .duplicate-columns img { background: var(--panel-2); }
+.recurring-media { display: grid; gap: .5rem; margin: .5rem 0 0; padding: 0; list-style: none; }
+.recurring-media li { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .6rem; }
+.recurring-media img, .recurring-media .recurring-thumb-missing {
+  width: 3rem; height: 3rem; object-fit: cover; border-radius: .35rem; background: var(--panel-2);
+}
 
 .mobile-nav summary, .mobile-nav nav { border-radius: 2px; }
 @media (max-width: 720px) {
@@ -646,6 +691,19 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   .bulkbar { position: relative; top: 0; }
   .mobile-nav nav { box-shadow: 0 10px 24px var(--shadow); }
 }
+
+/* Settings keeps explanation behind an info tip beside the subsection heading.
+   The tip is positioned rather than wrapped so the heading's parent stays the
+   subsection and anchored jumps keep their offset. */
+.settings-subsection { position: relative; }
+.settings-subsection > h3 { padding-inline-end: 1.6rem; }
+.settings-subsection > .info-tip {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.settings-subsection > .info-tip > .info-tip-body { left: auto; right: 0; }
+.settings-subsection > .info-tip > .info-tip-body::before { left: auto; right: .5rem; }
 
 /* The admin theme squares off its controls, cards and top navigation; the
    settings jump links and system cards kept their rounded shared-theme shape
@@ -688,6 +746,21 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
 .settings-subsection .post-tool-row input[type="number"] {
   inline-size: 6.5rem;
   max-inline-size: 100%;
+}
+
+@media (max-width: 640px) {
+  /* The shared theme right-aligns every tip on narrow screens. A tip after a
+     left-aligned section heading then grows leftwards off-screen; grow it to
+     the right and cap it so the whole note stays inside the viewport. */
+  .settings-section > .panel-heading > .info-tip > .info-tip-body {
+    left: 0;
+    right: auto;
+    max-inline-size: calc(100vw - 9rem);
+  }
+  .settings-section > .panel-heading > .info-tip > .info-tip-body::before {
+    left: .5rem;
+    right: auto;
+  }
 }
 
 /* The post sidebar's primary action: big enough to press first. */

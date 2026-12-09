@@ -1,5 +1,6 @@
 import type { QueuePage, QueueRow } from '../api'
 import { Badge } from '../components/Badge'
+import { CompactError } from '../components/CompactError'
 import { DataTable, type Column } from '../components/DataTable'
 import { DeliveryActions } from '../components/DeliveryActions'
 import { ActionForm, PageLink } from '../ui'
@@ -20,7 +21,7 @@ export function Queue({ data }: { data: QueuePage }) {
   return <section className="panel" data-queue-revision={activity.revision}>
     <h2>Queue · {channel.title} <span className="hint">{channel.tg_id}</span></h2>
     <p className="hint">
-      <PageLink href={channelRoot + '/edit'}>Settings</PageLink> · <PageLink href={channelRoot + '/preview'}>Preview next slots</PageLink>
+      <PageLink href="/channels">All channels</PageLink> · <PageLink href={channelRoot + '/edit'}>Settings</PageLink> · <PageLink href={channelRoot + '/preview'}>Preview next slots</PageLink>
     </p>
     {channel.enabled
       ? <ActionForm action={channelRoot + '/schedule'} className="inline">
@@ -44,7 +45,7 @@ export function Queue({ data }: { data: QueuePage }) {
         <Badge tone={job.state === 'failed' ? 'red' : undefined} data-live-state={job.state}>{job.label}</Badge>
         {job.kind === 'flush_channel' && job.state === 'running' && job.total > 0 &&
           <span className="hint">{job.progress}/{job.total} processed</span>}
-        {job.message && <span className="hint">{job.message}</span>}
+        {job.message && (job.state === 'failed' ? <CompactError message={job.message} /> : <span className="hint">{job.message}</span>)}
       </li>)}
     </ul>}
     <QueueTable channel={channel} activity={activity} items={items} now={now} />
@@ -82,7 +83,7 @@ function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel'
           publishing…
         </Badge>
         <div className="hint">{item.artist} — {item.snippet}</div>
-        {item.error && <div className="hint err">{item.error}</div>}
+        {item.error && <CompactError message={item.error} />}
       </>,
     },
     {

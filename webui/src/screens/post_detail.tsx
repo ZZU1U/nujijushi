@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ActionForm, CaptionPreview, PageLink } from '../ui'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
@@ -7,15 +7,35 @@ import type { PostDelivery, PostDetailPage } from '../api'
 import { formatChannelSlot, formatCountdown } from '../time'
 import { useNow } from '../use-now'
 import { ACTION, postStateLabel, ratingLabel } from '../labels'
+import { channelPath } from '../routes'
 import { plural } from '../utils'
 import { PostGallery } from './post_gallery'
 import { PostTags } from './post_tags'
 import { usePostAutosave, type PostAutosave } from './post_autosave'
 
+const WIDE_GALLERY_MIN_ITEMS = 9
+
 export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
   const { post, outgoing_count, captions, default_channel, channels } = data
   const now = useNow(10_000)
   const editor = usePostAutosave(data, reload)
+  const wideGallery = data.media.length >= WIDE_GALLERY_MIN_ITEMS
+  const detail = useRef<HTMLDivElement>(null)
+  const sidebar = useRef<HTMLElement>(null)
+
+  useLayoutEffect(() => {
+    const area = detail.current
+    const panel = sidebar.current
+    if (!wideGallery || !area || !panel) return
+    // A float reserves the editor's actual space without moving it ahead of the
+    // artwork in DOM order. When tags or previews expand, later rows flow around it.
+    const measure = () => area.style.setProperty('--post-editor-height', `${Math.ceil(panel.getBoundingClientRect().height)}px`)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [wideGallery])
+
   useEffect(() => {
     if (data.open_section !== 'tags') return
     const frame = requestAnimationFrame(() => {
@@ -46,9 +66,9 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
     </div>}
     {editor.orderWarning && <p className="post-save-error" role="alert">{editor.orderWarning}</p>}
 
-    <div className="detail">
-      <div><PostGallery data={data} editor={editor} /></div>
-      <aside>
+    <div className={wideGallery ? 'detail detail-wide-gallery' : 'detail'} ref={detail}>
+      <div><PostGallery data={data} editor={editor} wide={wideGallery} /></div>
+      <aside ref={sidebar}>
         <DeliveryPanel queues={data.queues} now={now} />
         {channels.length > 0 && <section className="panel">
           <h2>Add to queue</h2>
@@ -98,11 +118,13 @@ function DeliverySummary({ queues }: { queues: PostDelivery[] }) {
   </div>
   return <div className="post-delivery-summary" aria-label="Delivery status">
     {queues.map((queue) => {
-      const label = queue.state_label + ' · ' + (queue.alias || queue.channel)
-      return queue.url
-        ? <a key={queue.channel_id} className={'badge ' + deliveryTone(queue.state)} href={queue.url}
-          target="_blank" rel="noopener noreferrer" title={queue.url}>{label}</a>
-        : <span key={queue.channel_id} className={'badge ' + deliveryTone(queue.state)}>{label}</span>
+      const name = queue.alias || queue.channel
+      return <PageLink key={queue.channel_id} className={'badge ' + deliveryTone(queue.state)}
+        href={channelPath(queue.channel_id, '/queue')}
+        title={'Open the ' + name + ' queue'}
+        aria-label={queue.state_label + ' · ' + name + ' — open queue'}>
+        {queue.state_label + ' · ' + name}
+      </PageLink>
     })}
   </div>
 }
@@ -127,16 +149,21 @@ function DeliveryPanel({ queues, now }: { queues: PostDelivery[]; now: Date }) {
     {queues.length === 0
       ? <p className="hint">Not queued anywhere yet.</p>
       : <ul className="delivery-list">
-        {queues.map((queue) => <li key={queue.channel_id}>
-          <span className={'badge ' + deliveryTone(queue.state)}>{queue.state_label}</span>
-          <span className="delivery-channel">{queue.alias || queue.channel}</span>
-          {queue.eta_at && <span className="hint" title={queue.tz}>Est. {formatChannelSlot(queue.eta_at, queue.tz, now)} · {formatCountdown(queue.eta_at, now)}</span>}
-          {(queue.state === 'queued' || queue.state === 'unknown' || queue.state === 'sending') &&
-            <PageLink className="hint" href={'/channels/' + queue.channel_id + '/queue'}>
-              {queue.state === 'unknown' ? 'Resolve' : ACTION.viewQueue}
-            </PageLink>}
-          {queue.url && <a className="hint" href={queue.url} target="_blank" rel="noopener noreferrer">Open message ↗</a>}
-        </li>)}
+        {queues.map((queue) => {
+          const name = queue.alias || queue.channel
+          const queueHref = channelPath(queue.channel_id, '/queue')
+          return <li key={queue.channel_id}>
+            <span className={'badge ' + deliveryTone(queue.state)}>{queue.state_label}</span>
+            <PageLink className="delivery-channel" href={queueHref}
+              title={'Open the ' + name + ' queue'}
+              aria-label={'Open the ' + name + ' queue'}>{name}</PageLink>
+            {queue.eta_at && <span className="hint" title={queue.tz}>Est. {formatChannelSlot(queue.eta_at, queue.tz, now)} · {formatCountdown(queue.eta_at, now)}</span>}
+            {queue.state === 'unknown' && <PageLink className="hint" href={queueHref}
+              aria-label={'Resolve the unconfirmed delivery in ' + name}>Resolve</PageLink>}
+            {queue.url && <a className="hint" href={queue.url} target="_blank" rel="noopener noreferrer"
+              title={'Open the Telegram message in ' + name}>Open message ↗</a>}
+          </li>
+        })}
       </ul>}
   </section>
 }

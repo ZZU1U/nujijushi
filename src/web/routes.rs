@@ -19,7 +19,8 @@ use super::forms::{
     PostDelete, PostDetailQuery, PostEdit, PostFilter, PostTagAction, QueueAction, post_page_size,
 };
 use crate::db::{
-    channels as channel_db, jobs as job_db, posts as post_db, queue as queue_db, tags as tag_db,
+    channels as channel_db, jobs as job_db, mirrors as mirror_db, posts as post_db,
+    prune as prune_db, queue as queue_db, tags as tag_db,
 };
 use crate::error::Error;
 use crate::model::{
@@ -83,6 +84,12 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/duplicates", get(super::curation::duplicates_page))
         .route("/duplicates/dismiss", post(super::curation::dismiss))
         .route("/duplicates/retry", post(super::curation::retry_duplicates))
+        .route(
+            "/recurring",
+            get(super::recurring::list)
+                .post(super::recurring::create)
+                .delete(super::recurring::delete),
+        )
         .route("/channels", get(channels_page).post(channel_create))
         .route(
             "/channels/{id}/edit",
@@ -140,6 +147,7 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route(crate::bot::WEBHOOK_PATH, post(webhook))
         .route("/thumb/{hash}", get(thumb))
         .route("/media/{hash}", get(media))
+        .route("/browse-media/{hash}", get(super::browse::media))
         .layer(middleware::from_fn_with_state(
             ws.clone(),
             auth::require_session,
@@ -441,7 +449,7 @@ async fn webhook(
 
 // ---------------------------------------------------------------- media
 
-fn safe_hash(hash: &str) -> bool {
+pub(super) fn safe_hash(hash: &str) -> bool {
     !hash.is_empty() && hash.len() <= 80 && hash.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
@@ -495,35 +503,145 @@ fn thumbnail_matches(headers: &HeaderMap, tag: &str) -> bool {
         })
 }
 
+/// Restorable sinks the running server can read from right now.
+///
+/// This is the runtime list, not the configuration names: a sink whose HTTP
+/// client could not be built cannot serve a file, so it is not offered as one.
+fn readable_sinks(app: &AppState) -> Vec<Box<dyn crate::storage::Sink>> {
+    crate::storage::sinks(app)
+        .into_iter()
+        .filter(|sink| sink.restorable())
+        .collect()
+}
+
+fn sink_names(sinks: &[Box<dyn crate::storage::Sink>]) -> Vec<&'static str> {
+    sinks.iter().map(|sink| sink.name()).collect()
+}
+
+pub(super) fn media_missing() -> Response {
+    (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response()
+}
+
+/// The generic upstream/integrity failure. The response never carries a sink
+/// error, an endpoint or an object key.
+pub(super) fn media_failure(status: StatusCode) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        "The archived file could not be read",
+    )
+        .into_response()
+}
+
+fn media_response(ext: &str, bytes: Vec<u8>, mirrored: bool) -> Response {
+    let mime = crate::blob::mime_for(ext).unwrap_or("application/octet-stream");
+    let mut response = ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+    if mirrored {
+        // The bytes were read from a storage sink for this authenticated
+        // request only: never let a shared cache keep or replay them.
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    response
+}
+
+/// The admin media route: cookie, UI token or media ticket authorizes it.
 async fn media(State(ws): State<Arc<WebState>>, Path(hash): Path<String>) -> Response {
     if !safe_hash(&hash) {
-        return StatusCode::NOT_FOUND.into_response();
+        return media_missing();
     }
-    let lookup = hash.clone();
-    let ext = ws
+    serve_archived(&ws, &hash).await
+}
+
+/// Serve one archived blob by content hash to a caller that has already
+/// decided the viewer may read it: local first, then the exact object key a
+/// restorable sink's ledger recorded for this content hash.
+///
+/// Remote bytes are verified against the content hash before they are sent and
+/// are never written back to the blob store, so viewing a full-size archived
+/// file neither rehydrates it nor lifts local reclamation. A missing ledger
+/// candidate is a 404; an unreadable or mismatching upstream copy is a 502 so
+/// the caller can tell "not archived there" from "read failed".
+pub(super) async fn serve_archived(ws: &WebState, hash: &str) -> Response {
+    let lookup = hash.to_string();
+    let ext = match ws
         .app
         .db
-        .call(move |conn| {
-            use rusqlite::OptionalExtension;
-            Ok(conn
-                .query_row("SELECT ext FROM blobs WHERE hash = ?1", [lookup], |row| {
-                    row.get::<_, String>(0)
-                })
-                .optional()?)
-        })
+        .call(move |conn| prune_db::blob_ext(conn, &lookup))
         .await
-        .ok()
-        .flatten();
-    let Some(ext) = ext else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    match std::fs::read(ws.app.blobs.path_for(&hash, &ext)) {
-        Ok(bytes) => {
-            let mime = crate::blob::mime_for(&ext).unwrap_or("application/octet-stream");
-            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+    {
+        Ok(ext) => ext,
+        Err(err) => {
+            tracing::error!(hash = %hash, "cannot read the blob catalogue: {err}");
+            return media_failure(StatusCode::INTERNAL_SERVER_ERROR);
         }
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    };
+    let Some(ext) = ext else {
+        return media_missing();
+    };
+    match tokio::fs::read(ws.app.blobs.path_for(hash, &ext)).await {
+        Ok(bytes) => return media_response(&ext, bytes, false),
+        // a reclaimed local copy is expected; the sink may still hold it
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::warn!(hash = %hash, "cannot read local media: {err}");
+            return media_failure(StatusCode::INTERNAL_SERVER_ERROR);
+        }
     }
+
+    let sinks = readable_sinks(&ws.app);
+    if sinks.is_empty() {
+        return media_missing();
+    }
+    let names = sink_names(&sinks);
+    let lookup = hash.to_string();
+    let copies = match ws
+        .app
+        .db
+        .call(move |conn| mirror_db::copies_of_hash(conn, &lookup, &names))
+        .await
+    {
+        Ok(copies) => copies,
+        Err(err) => {
+            tracing::error!(hash = %hash, "cannot read the mirror ledger: {err}");
+            return media_failure(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    if copies.is_empty() {
+        return media_missing();
+    }
+
+    // Prefer the sink order the configuration returned; within a sink the
+    // ledger's ordered keys are tried exactly as recorded.
+    for sink in &sinks {
+        for copy in copies.iter().filter(|copy| copy.sink == sink.name()) {
+            match sink.fetch(&copy.object_key).await {
+                Ok(bytes) => {
+                    if blake3::hash(&bytes).to_hex().as_str() != hash {
+                        tracing::warn!(
+                            hash = %hash,
+                            sink = sink.name(),
+                            "stored bytes do not match the ledger content hash"
+                        );
+                        continue;
+                    }
+                    return media_response(&ext, bytes, true);
+                }
+                Err(_) => {
+                    // Sink errors may carry endpoint URLs or response bodies;
+                    // the sink name and content hash are enough to diagnose it.
+                    tracing::warn!(
+                        hash = %hash,
+                        sink = sink.name(),
+                        "cannot read mirrored media from a storage sink"
+                    );
+                }
+            }
+        }
+    }
+    media_failure(StatusCode::BAD_GATEWAY)
 }
 
 // ---------------------------------------------------------------- dashboard
@@ -653,8 +771,10 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
         });
     }
 
-    let jobs = app.db.call(|conn| job_db::list(conn, 6)).await?;
-    let job_views: Vec<JobView> = jobs.iter().map(|job| job_view(job, now)).collect();
+    let job_views = app
+        .db
+        .call(move |conn| job_views(conn, &job_db::list(conn, 6)?, now))
+        .await?;
 
     let unknown = app
         .db
@@ -890,11 +1010,12 @@ fn grid_decorations(
 ) -> crate::error::Result<HashMap<i64, CardDecoration>> {
     let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
     let mut out = HashMap::<i64, CardDecoration>::new();
-    for (post, channel, state) in queue_db::card_states(conn, &ids)? {
+    for (post, channel_id, channel, state) in queue_db::card_states(conn, &ids)? {
         out.entry(post).or_default().queue.push(CardBadge {
             class: state.as_str(),
             label: queue_state_label(state),
             channel,
+            channel_id,
         });
     }
     for (post, tag) in tag_db::card_tags(conn, &ids)? {
@@ -1526,13 +1647,38 @@ async fn post_page(
         .count()
         == 2;
     let has_media_tools = !post.media.is_empty();
+    let local_media: Vec<_> = post
+        .media
+        .iter()
+        .map(|item| app.blobs.path_for(&item.blob_hash, &item.ext).is_file())
+        .collect();
+    let remote_hashes: Vec<String> = post
+        .media
+        .iter()
+        .zip(&local_media)
+        .filter(|&(_, local)| !local)
+        .map(|(item, _)| item.blob_hash.clone())
+        .collect();
+    // One ledger lookup for the whole post detail: the same content hash may be
+    // recorded by another post too, so provenance is queried by hash only.
+    let mirrored_hashes = if remote_hashes.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        let names = sink_names(&readable_sinks(app));
+        app.db
+            .call(move |conn| {
+                let hashes: Vec<&str> = remote_hashes.iter().map(String::as_str).collect();
+                mirror_db::recorded_hashes(conn, &hashes, &names)
+            })
+            .await?
+    };
     let media: Vec<MediaView> = post
         .media
         .iter()
+        .zip(local_media)
         .enumerate()
-        .map(|(position, item)| {
+        .map(|(position, (item, local))| {
             let editable = crate::media::merge::supports(item);
-            let local = app.blobs.path_for(&item.blob_hash, &item.ext).is_file();
             MediaView {
                 id: item.id,
                 hash: item.blob_hash.clone(),
@@ -1563,6 +1709,7 @@ async fn post_page(
                     },
                 undo_id: merge_undo.get(&position).copied(),
                 remote_only: !local,
+                can_open_full_size: local || mirrored_hashes.contains(&item.blob_hash),
             }
         })
         .collect();
@@ -2588,11 +2735,16 @@ async fn storage_drain(
 ) -> WebResult<Response> {
     check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
     let job = crate::jobs::create_drain_job(&ws.app, 25).await?;
+    let back = if forms::field(&form, "back") == Some("/settings") {
+        "/settings"
+    } else {
+        "/"
+    };
     let note = match job {
         Some(id) => format!("upload queued as job #{id} - watch the jobs panel"),
         None => "an upload is already queued".to_string(),
     };
-    Ok(accepted("/", &note, job.into_iter().collect()))
+    Ok(accepted(back, &note, job.into_iter().collect()))
 }
 
 // ---------------------------------------------------------------- publish
@@ -2715,6 +2867,22 @@ struct StorageJobConfirmation {
     limit: Option<i64>,
 }
 
+pub(super) fn job_views(
+    conn: &rusqlite::Connection,
+    jobs: &[job_db::Job],
+    now: chrono::DateTime<chrono::Utc>,
+) -> crate::error::Result<Vec<JobView>> {
+    let mut related = job_db::related(conn, jobs)?;
+    Ok(jobs
+        .iter()
+        .map(|job| {
+            let mut view = job_view(job, now);
+            view.related = related.remove(&job.id);
+            view
+        })
+        .collect())
+}
+
 /// Job representation shared by initial admin reads and live status.
 pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobView {
     let percent = if job.total > 0 {
@@ -2725,6 +2893,9 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
         0
     };
     let age = now - job.updated_at;
+    let end = job
+        .finished_at
+        .or_else(|| (job.state == "running").then_some(now));
     JobView {
         id: job.id,
         kind: job.kind.clone(),
@@ -2732,6 +2903,7 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
         watch_id: (job.kind == crate::jobs::KIND_WATCH_CHECK)
             .then(|| job.payload.as_deref()?.parse::<i64>().ok())
             .flatten(),
+        related: None,
         payload: if crate::jobs::is_gallery_edit(&job.kind) {
             job.post_id.map(|id| format!("post #{id}"))
         } else if job.kind == crate::jobs::KIND_IMPORT {
@@ -2788,6 +2960,12 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
             .format("%Y-%m-%d %H:%M:%S")
             .to_string(),
         created_at: job.created_at.to_rfc3339(),
+        started_at: crate::db::fmt_ts_opt(job.started_at),
+        finished_at: crate::db::fmt_ts_opt(job.finished_at),
+        elapsed_secs: job
+            .started_at
+            .zip(end)
+            .map(|(start, end)| (end - start).num_seconds().max(0)),
     }
 }
 
@@ -2796,23 +2974,110 @@ fn count_label(count: usize, one: &str) -> String {
 }
 
 /// What a job kind means to a person reading the page.
-fn kind_label(kind: &str) -> &str {
-    match kind {
-        crate::jobs::KIND_IMPORT => "import",
-        crate::jobs::KIND_IMPORT_QUEUE => "import + queue",
-        crate::jobs::KIND_PUBLISH_CHANNEL => "publish next",
-        crate::jobs::KIND_PUBLISH_ITEM => "publish item",
-        crate::jobs::KIND_FLUSH_CHANNEL => "flush queue",
-        crate::jobs::KIND_STORAGE_DRAIN => "storage upload",
-        crate::jobs::KIND_STORAGE_CLEANUP => "storage cleanup",
-        crate::jobs::KIND_STORAGE_PRUNE => "reclaim mirrored media",
-        crate::jobs::KIND_WATCH_CHECK => "watch check",
-        crate::jobs::KIND_TAG_SUGGESTIONS => "suggest tags",
-        crate::jobs::KIND_MERGE_MEDIA => "merge images",
-        crate::jobs::KIND_COMPRESS_MEDIA => "compress image",
-        crate::jobs::KIND_COMPRESS_VIDEO => "compress video",
-        other => other,
+const JOB_KINDS: &[JobKindView] = &{
+    use crate::jobs::*;
+
+    const fn kind(
+        kind: &'static str,
+        label: &'static str,
+        description: &'static str,
+        target: &'static str,
+    ) -> JobKindView {
+        JobKindView {
+            kind,
+            label,
+            description,
+            target,
+        }
     }
+
+    [
+        kind(
+            KIND_IMPORT,
+            "import",
+            "Archives artwork without queueing it for publishing.",
+            "Source URL or server folder",
+        ),
+        kind(
+            KIND_IMPORT_QUEUE,
+            "import + queue",
+            "Archives artwork and queues eligible posts for publishing.",
+            "Source URL or server folder, channel and queue priority",
+        ),
+        kind(
+            KIND_WATCH_CHECK,
+            "watch check",
+            "Checks a watched source for new artwork and tries pending imports.",
+            "Watched source",
+        ),
+        kind(
+            KIND_MERGE_MEDIA,
+            "merge images",
+            "Combines selected still images side by side for publishing and keeps the originals for undo.",
+            "Post and selected images",
+        ),
+        kind(
+            KIND_COMPRESS_MEDIA,
+            "compress image",
+            "Creates JPEG publishing copies and keeps the originals for undo.",
+            "Post, one or all still images, and compression settings",
+        ),
+        kind(
+            KIND_COMPRESS_VIDEO,
+            "compress video",
+            "Creates an MP4 that fits the Telegram upload limit and keeps the original for undo.",
+            "Post and selected video",
+        ),
+        kind(
+            KIND_TAG_SUGGESTIONS,
+            "suggest tags",
+            "Analyzes artwork and saves suggested tags for review.",
+            "Post",
+        ),
+        kind(
+            KIND_PUBLISH_CHANNEL,
+            "publish next",
+            "Sends the next eligible queued post to Telegram without waiting for the schedule.",
+            "Channel",
+        ),
+        kind(
+            KIND_PUBLISH_ITEM,
+            "publish item",
+            "Sends one specific queued post to Telegram without waiting for the schedule.",
+            "Queue item",
+        ),
+        kind(
+            KIND_FLUSH_CHANNEL,
+            "flush queue",
+            "Sends the channel’s current queue in order and stops on a send failure.",
+            "Channel",
+        ),
+        kind(
+            KIND_STORAGE_DRAIN,
+            "storage upload",
+            "Uploads pending mirror copies to the configured storage sinks.",
+            "Pending mirrors and batch limit",
+        ),
+        kind(
+            KIND_STORAGE_CLEANUP,
+            "storage cleanup",
+            "Removes outdated undo files and unsaved tag suggestions for eligible sent posts without changing the active gallery.",
+            "Confirmed cleanup preview and send-date cutoff",
+        ),
+        kind(
+            KIND_STORAGE_PRUNE,
+            "reclaim mirrored media",
+            "Removes local copies of sent media that have been verified in restorable mirrors.",
+            "Confirmed reclamation preview, send-date cutoff and post limit",
+        ),
+    ]
+};
+
+fn kind_label(kind: &str) -> &str {
+    JOB_KINDS
+        .iter()
+        .find(|entry| entry.kind == kind)
+        .map_or(kind, |entry| entry.label)
 }
 
 async fn jobs_page(
@@ -2825,26 +3090,29 @@ async fn jobs_page(
     let before = query.before.filter(|id| *id > 0);
     let kind = query.kind.filter(|value| !value.trim().is_empty());
     let state = query.state.filter(|value| !value.trim().is_empty());
-    let jobs = app
+    let (jobs, next_cursor) = app
         .db
         .call(move |conn| {
-            job_db::list_before_filtered(conn, kind.as_deref(), state.as_deref(), limit, before)
+            let jobs = job_db::list_before_filtered(
+                conn,
+                kind.as_deref(),
+                state.as_deref(),
+                limit,
+                before,
+            )?;
+            Ok((job_views(conn, &jobs, now)?, next_job_cursor(&jobs, limit)))
         })
         .await?;
-    let next_cursor = next_job_cursor(&jobs, limit);
     let waiting = app
         .db
         .call(|conn| job_db::count_pending(conn, crate::jobs::KIND_IMPORT))
         .await?;
     Ok(Json(JobsPage {
-        jobs: jobs
-            .iter()
-            .map(|job| job_view(job, now))
-            .collect::<Vec<_>>(),
+        jobs,
         parallel: app.cfg.max_concurrent_imports,
         waiting,
         next_cursor,
-        kinds: job_kinds(),
+        kinds: JOB_KINDS,
         states: vec!["pending", "running", "failed", "done"],
     }))
 }
@@ -2869,30 +3137,6 @@ async fn jobs_new(
         .call(move |conn| job_db::count_after(conn, after, kind.as_deref(), state.as_deref()))
         .await?;
     Ok(Json(serde_json::json!({ "count": count })))
-}
-
-fn job_kinds() -> Vec<JobKindView> {
-    [
-        crate::jobs::KIND_IMPORT,
-        crate::jobs::KIND_IMPORT_QUEUE,
-        crate::jobs::KIND_WATCH_CHECK,
-        crate::jobs::KIND_MERGE_MEDIA,
-        crate::jobs::KIND_COMPRESS_MEDIA,
-        crate::jobs::KIND_COMPRESS_VIDEO,
-        crate::jobs::KIND_TAG_SUGGESTIONS,
-        crate::jobs::KIND_PUBLISH_CHANNEL,
-        crate::jobs::KIND_PUBLISH_ITEM,
-        crate::jobs::KIND_FLUSH_CHANNEL,
-        crate::jobs::KIND_STORAGE_DRAIN,
-        crate::jobs::KIND_STORAGE_CLEANUP,
-        crate::jobs::KIND_STORAGE_PRUNE,
-    ]
-    .into_iter()
-    .map(|kind| JobKindView {
-        kind,
-        label: kind_label(kind),
-    })
-    .collect()
 }
 
 fn job_page_limit(requested: Option<i64>, default: i64) -> i64 {
@@ -3085,18 +3329,18 @@ async fn import_page(
     let now = chrono::Utc::now();
     let limit = job_page_limit(query.limit, 15);
     let before = query.before.filter(|id| *id > 0);
-    let jobs = app
+    let (jobs, next_cursor) = app
         .db
         .call(move |conn| {
-            job_db::list_before_kinds(
+            let jobs = job_db::list_before_kinds(
                 conn,
                 &[crate::jobs::KIND_IMPORT, crate::jobs::KIND_IMPORT_QUEUE],
                 limit,
                 before,
-            )
+            )?;
+            Ok((job_views(conn, &jobs, now)?, next_job_cursor(&jobs, limit)))
         })
         .await?;
-    let next_cursor = next_job_cursor(&jobs, limit);
     let waiting = app
         .db
         .call(|conn| {
@@ -3106,10 +3350,7 @@ async fn import_page(
         .await?;
     let channels = app.db.call(|conn| channel_db::list(conn)).await?;
     Ok(Json(ImportPage {
-        jobs: jobs
-            .iter()
-            .map(|job| job_view(job, now))
-            .collect::<Vec<_>>(),
+        jobs,
         parallel: app.cfg.max_concurrent_imports,
         waiting,
         cookies: app.cfg.cookies_dir().display().to_string(),

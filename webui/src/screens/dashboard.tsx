@@ -38,7 +38,7 @@ function Stat({ value, label, warn }: { value: number; label: string; warn?: boo
 }
 
 export function Dashboard({ data }: { data: DashboardPage }) {
-  const { setup, scheduler, stats, channels, recent_unknown, sends, storage } = data
+  const { setup, scheduler, stats, channels, recent_unknown, sends } = data
   const jobs = useLiveJobs(data.jobs)
   const refresh = useActions().refresh
   useEffect(() => {
@@ -123,18 +123,6 @@ export function Dashboard({ data }: { data: DashboardPage }) {
       <h2>Channels</h2>
       <DashboardChannels channels={channels} jobs={jobs} />
     </section>
-
-    {storage.length > 0 ? <>
-      <section className="panel">
-        <h2>Storage mirrors</h2>
-        <DataTable label="Storage mirrors" rows={storage} columns={storageColumns}
-          rowKey={(sink) => sink.name} compact />
-        <ActionForm action="/storage/drain" className="inline">
-          <button className="small" type="submit" title="queue an upload of the pending mirrors">Upload pending</button>
-          <span className="hint">queued as a job · mirrors are also drained automatically by the background worker</span>
-        </ActionForm>
-      </section>
-    </> : null}
 
     <div className="cols">
       <section className="panel">
@@ -227,15 +215,6 @@ function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; j
     rowAttributes={(channel) => ({ 'data-channel': channel.id })}
     empty={<p className="hint">No channels yet. <PageLink href="/channels">Create one</PageLink> — you need the bot as an admin in it.</p>} />
 }
-
-const storageColumns: Column<DashboardPage['storage'][number]>[] = [
-  { label: 'sink', cell: (sink) => <code>{sink.name}</code> },
-  { label: 'where', className: 'hint', cell: (sink) => sink.where },
-  { label: 'done', cell: (sink) => sink.done },
-  { label: 'pending', cell: (sink) => sink.pending },
-  { label: 'failed', cell: (sink) => sink.failed > 0 ? <Badge tone="red">{sink.failed}</Badge> : 0 },
-  { label: 'blocked', title: 'no outgoing media', cell: (sink) => sink.blocked },
-]
 
 const sendColumns: Column<DashboardPage['sends'][number]>[] = [
   { label: 'time (local)', title: 'when the send was attempted, in your timezone', cell: (send) => formatDateTime(send.at_iso) },

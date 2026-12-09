@@ -3,8 +3,10 @@ import { action, expired, friendly, type ActionFields, type ActionResult } from 
 import { useActions } from '../context'
 import { apiUrl } from '../paths'
 
-type FormProps = Omit<FormHTMLAttributes<HTMLFormElement>, 'action' | 'onSubmit'> & {
+type FormProps = Omit<FormHTMLAttributes<HTMLFormElement>, 'method' | 'action' | 'onSubmit'> & {
   action: string
+  /** Request method for the API call; the form itself is always submitted by JS. */
+  method?: 'POST' | 'DELETE'
   fields?: ActionFields
   beforeSubmit?: () => Promise<boolean>
   onBusyChange?: (busy: boolean) => void
@@ -30,7 +32,8 @@ function formValues(form: HTMLFormElement, fields: ActionFields | undefined, but
 }
 
 export function ActionForm({
-  action: endpoint, fields, beforeSubmit, onBusyChange, onSaved, onJobDone, feedback = 'notice',
+  action: endpoint, method = 'POST', fields, beforeSubmit, onBusyChange, onSaved, onJobDone,
+  feedback = 'notice',
   dirtyGuard = false, dirtyMessage = 'Discard unsaved changes?', children, ...props
 }: FormProps) {
   const page = useActions()
@@ -75,7 +78,7 @@ export function ActionForm({
       const values = formValues(form, fields, button)
       setMessage(form.hasAttribute('data-verify-destination') && values.get('tg_id')?.trim() !== form.dataset.verifyDestination
         ? 'Checking Telegram…' : 'Working…')
-      const result = await action(endpoint, Object.fromEntries(values), page.csrf)
+      const result = await action(endpoint, Object.fromEntries(values), page.csrf, undefined, method)
       if (!form.isConnected || path.current !== submittedAt) return
       if (endpoint === '/logout') {
         page.expire()

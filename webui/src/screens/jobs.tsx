@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, expired, type JobsPage } from '../api'
 import { InfoTip } from '../components/InfoTip'
+import { JobKinds } from '../components/JobKinds'
 import { jobStateLabel, sentence } from '../labels'
 import { PageLink } from '../components/PageLink'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
@@ -72,8 +73,10 @@ export function Jobs({ data }: { data: JobsPage }) {
           Raise <code>[import] max_concurrent</code> to do more at once.
         </p>
         <p>Active jobs update in place; new jobs started elsewhere appear with the banner above.</p>
+        <p>Elapsed counts time after the worker starts the job. Age is time since its latest update.</p>
       </InfoTip>
     </div>
+    <JobKinds kinds={data.kinds} />
     <form className="filters panel" onSubmit={(event) => event.preventDefault()}>
       <select name="kind" aria-label="Job kind" value={kind} onChange={(event) => apply('kind', event.target.value)}>
         <option value="">All kinds</option>

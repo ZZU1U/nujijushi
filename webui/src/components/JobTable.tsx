@@ -3,11 +3,13 @@ import { api, expired, type Job, type JobsPage } from '../api'
 import { ActionForm, JobBar, JobState, useActions, PageLink } from '../ui'
 import { Badge } from './Badge'
 import { DataTable, type Column } from './DataTable'
-import { useLiveJobs } from './JobProgress'
+import { JobElapsed, JobMessage, JobTargets, useLiveJobs, type DestinationKind } from './JobProgress'
 import StatusMark from '../admin-ui/react-bits/StatusMark'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatShortDateTime } from '../time'
 import { ACTION, sentence } from '../labels'
+import { channelPath, postPath } from '../routes'
+import './JobTable.css'
 
 function RetryImport({ job, fromImport = false }: { job: Job; fromImport?: boolean }) {
   if (!job.retryable) return null
@@ -20,8 +22,21 @@ function RetryImport({ job, fromImport = false }: { job: Job; fromImport?: boole
 }
 
 const id: Column<Job> = { label: '#', cell: (job) => job.id }
-const kind: Column<Job> = { label: 'kind', cell: (job) => <Badge>{sentence(job.kind_label)}</Badge> }
-const target: Column<Job> = { label: 'target', className: 'hint job-target', cell: (job) => job.watch_id ? 'watch #' + job.watch_id : job.payload }
+const kind: Column<Job> = {
+  label: 'kind',
+  className: 'job-kind',
+  cell: (job) => {
+    const label = sentence(job.kind_label)
+    return <Badge title={label}>{label}</Badge>
+  },
+}
+function linkTo(kind: DestinationKind, id: number, title: string) {
+  const href = kind === 'channel' ? channelPath(id, '/queue') : kind === 'post' ? postPath(id) : `/watches#watch-${id}`
+  return <PageLink href={href} title={kind === 'channel' ? 'View channel queue' : undefined}>{title}</PageLink>
+}
+const target: Column<Job> = {
+  label: 'target', className: 'hint job-target', cell: (job) => <JobTargets job={job} linkTo={linkTo} />,
+}
 function TableJobState({ job, celebrate = false }: { job: Job; celebrate?: boolean }) {
   const desktopMotion = useDesktopMotion()
   const previousActive = useRef(job.active)
@@ -50,39 +65,71 @@ const state: Column<Job> = { label: 'state', cell: (job) => <TableJobState job={
 const progress: Column<Job> = {
   label: 'progress', className: 'progress-cell', cell: (job) => <JobBar job={job} />,
 }
+const elapsed: Column<Job> = {
+  label: 'elapsed', className: 'nowrap', width: '6rem', cell: (job) => <JobElapsed job={job} />,
+}
 const result: Column<Job> = {
-  label: 'result', className: 'hint job-result', cell: (job) => <span data-role="message">{job.message}</span>,
+  label: 'result', className: 'hint job-result', cell: (job) => <JobMessage job={job} />,
+}
+
+/**
+ * The cell keeps a full message available as a native hover title, while the
+ * CSS ellipsizes it on one line. Failed jobs keep CompactError's richer
+ * hover/focus/tap tooltip and must not gain a competing title.
+ */
+function ResultMessage({ job }: { job: Job }) {
+  return <span className="job-result-text" title={job.state === 'failed' ? undefined : job.message ?? undefined}>
+    <JobMessage job={job} />
+  </span>
 }
 
 const history: Column<Job>[] = [
-  id, kind, target, state, progress, result,
-  { label: 'age', className: 'hint nowrap', width: '5rem', cell: (job) => <span data-role="age">{job.age}</span> },
+  { ...id, width: '8%' },
+  { ...kind, width: '10%' },
+  { ...target, width: '16%' },
+  { ...state, width: '11%' },
+  { ...progress, width: '15%' },
+  { ...elapsed, width: '8%' },
+  { ...result, width: '15%', cell: (job) => <ResultMessage job={job} /> },
   {
-    label: 'actions', hideLabel: true, className: 'actions',
-    cell: (job) => <>
-      {job.post_id && <PageLink className="button small ghost" href={'/posts/' + job.post_id}>post</PageLink>}
-      <RetryImport job={job} />
-    </>,
+    label: 'age', className: 'hint nowrap', width: '8%', title: 'Time since the latest update',
+    cell: (job) => <span data-role="age">{job.age}</span>,
+  },
+  {
+    label: 'actions', hideLabel: true, className: 'actions', width: '9%',
+    cell: (job) => <RetryImport job={job} />,
   },
 ]
 const imports: Column<Job>[] = [
-  id, { ...state, cell: (job) => <TableJobState job={job} celebrate={job.kind === 'import'} /> }, target, progress,
+  { ...id, width: '8%' },
+  { ...state, width: '11%', cell: (job) => <TableJobState job={job} celebrate={job.kind === 'import'} /> },
+  { ...target, width: '16%' },
+  { ...progress, width: '15%' },
+  { ...elapsed, width: '8%' },
   {
-    ...result,
+    ...result, width: '27%',
     cell: (job) => <span className="job-result-line">
-      <span data-role="message">{job.message}</span>
-      {job.post_id && <PageLink href={'/posts/' + job.post_id}>Open post</PageLink>}
+      <ResultMessage job={job} />
       <RetryImport job={job} fromImport />
     </span>,
   },
-  { label: 'started', className: 'hint nowrap', width: '8rem', cell: (job) => formatShortDateTime(job.created_at) },
+  { label: 'created', className: 'hint nowrap', width: '15%', cell: (job) => formatShortDateTime(job.created_at) },
 ]
 const recent: Column<Job>[] = [
-  { ...id, cell: (job) => '#' + job.id }, kind, state, progress, { ...result, className: 'hint job-message' },
+  { ...id, width: '7%', cell: (job) => '#' + job.id },
+  { ...kind, width: '12%' },
+  { ...state, width: '13%' },
+  { ...progress, width: '17%' },
+  {
+    ...result, className: 'hint job-message', width: '15%',
+    cell: (job) => <ResultMessage job={job} />,
+  },
+  { ...target, width: '15%', cell: (job) => <JobTargets job={job} linkTo={linkTo} relatedOnly /> },
+  { ...elapsed, width: '21%', cell: (job) => <JobElapsed job={job} labeled /> },
 ]
 const layouts = {
   history: { label: 'Job history', columns: history, className: 'job-table' },
-  imports: { label: 'Import jobs', columns: imports },
+  imports: { label: 'Import jobs', columns: imports, className: 'job-table job-imports' },
   recent: { label: 'Recent jobs', columns: recent, className: 'dashboard-jobs' },
 }
 

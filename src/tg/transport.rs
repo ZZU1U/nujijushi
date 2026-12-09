@@ -159,6 +159,12 @@ pub trait Transport: Send + Sync {
     /// Rights of the bot in a chat, used by `doctor`.
     async fn check_chat(&self, chat: &str) -> TgResult<AdminStatus>;
 
+    /// Check whether this user currently belongs to the chat. Transports that
+    /// cannot verify membership must not grant access.
+    async fn is_chat_member(&self, _chat: &str, _user: i64) -> TgResult<bool> {
+        Ok(false)
+    }
+
     /// 1 item = single message, 2..=10 items = album.
     async fn send_batch(
         &self,

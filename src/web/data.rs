@@ -3,7 +3,11 @@
 use serde::Serialize;
 
 use super::routes::SchedulerView;
-use crate::{db::queue as queue_db, model::Channel};
+use crate::{
+    blob::BlobStore,
+    db::{queue as queue_db, recurring::RecurringRule},
+    model::Channel,
+};
 
 #[derive(Serialize)]
 pub(super) struct ChannelChoice {
@@ -220,7 +224,7 @@ pub(super) struct JobsPage {
     pub waiting: i64,
     /// Id to pass as `?before=` for the next older page.
     pub next_cursor: Option<i64>,
-    pub kinds: Vec<JobKindView>,
+    pub kinds: &'static [JobKindView],
     pub states: Vec<&'static str>,
 }
 
@@ -228,6 +232,8 @@ pub(super) struct JobsPage {
 pub(super) struct JobKindView {
     pub kind: &'static str,
     pub label: &'static str,
+    pub description: &'static str,
+    pub target: &'static str,
 }
 
 #[derive(Serialize)]
@@ -259,6 +265,35 @@ pub(super) struct DuplicatesPage {
     pub indexing: bool,
     pub pending: i64,
     pub failed: i64,
+    pub recurring: Vec<RecurringRuleView>,
+}
+
+#[derive(Serialize)]
+pub(super) struct RecurringPage {
+    pub rules: Vec<RecurringRuleView>,
+}
+
+/// A recurring-media rule plus whether its thumbnail is still on disk, so the
+/// management list can render a preview instead of a broken image.
+#[derive(Serialize)]
+pub(super) struct RecurringRuleView {
+    pub blob_hash: String,
+    pub author_id: i64,
+    pub author_name: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub thumb: bool,
+}
+
+impl RecurringRuleView {
+    pub(super) fn new(rule: RecurringRule, blobs: &BlobStore) -> Self {
+        Self {
+            thumb: blobs.thumb_exists(&rule.blob_hash),
+            blob_hash: rule.blob_hash,
+            author_id: rule.author_id,
+            author_name: rule.author_name,
+            created_at: rule.created_at,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -271,6 +306,7 @@ pub(super) struct CardBadge {
     pub class: &'static str,
     pub label: &'static str,
     pub channel: String,
+    pub channel_id: i64,
 }
 #[derive(Serialize)]
 pub(super) struct CardTag {
@@ -321,6 +357,8 @@ pub struct JobView {
     pub kind_label: String,
     pub watch_id: Option<i64>,
     pub payload: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) related: Option<crate::db::jobs::JobRelated>,
     pub state: String,
     pub progress: i64,
     pub total: i64,
@@ -334,6 +372,9 @@ pub struct JobView {
     pub age: String,
     pub created: String,
     pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub elapsed_secs: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -439,9 +480,11 @@ pub(super) struct MediaView {
     pub over_photo_limit: bool,
     pub over_upload_limit: bool,
     pub undo_id: Option<i64>,
-    /// The full-resolution file was reclaimed locally and lives only in the
-    /// storage sinks (`nujijushi storage restore` brings it back).
+    /// The local blob store has no full-size file for this item.
     pub remote_only: bool,
+    /// The blob is local, or an enabled restorable sink records this hash.
+    /// This does not probe the remote object.
+    pub can_open_full_size: bool,
 }
 
 #[derive(Serialize)]

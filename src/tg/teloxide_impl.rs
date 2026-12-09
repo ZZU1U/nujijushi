@@ -524,6 +524,22 @@ impl Transport for BotTransport {
         Ok(status)
     }
 
+    async fn is_chat_member(&self, chat: &str, user: i64) -> TgResult<bool> {
+        let id = u64::try_from(user).map_err(|_| TgError::Permanent("invalid user id".into()))?;
+        let member = self
+            .bot
+            .get_chat_member(recipient(chat)?, UserId(id))
+            .await
+            .map_err(map_error)?;
+        Ok(match member.kind {
+            ChatMemberKind::Owner(_)
+            | ChatMemberKind::Administrator(_)
+            | ChatMemberKind::Member(_) => true,
+            ChatMemberKind::Restricted(member) => member.is_member,
+            ChatMemberKind::Left | ChatMemberKind::Banned(_) => false,
+        })
+    }
+
     async fn send_batch(
         &self,
         chat: &str,

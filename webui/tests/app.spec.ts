@@ -147,6 +147,10 @@ test.beforeAll(async () => {
     const stamp = new Date().toISOString()
     const insert = db.prepare("INSERT INTO jobs (kind, payload, state, progress, total, created_at, updated_at) VALUES ('import', ?, 'done', 0, 0, ?, ?)")
     for (let index = 0; index < 25; index++) insert.run('/tmp/paged-' + index, stamp, stamp)
+    db.prepare('UPDATE jobs SET started_at = ?, finished_at = ? WHERE payload = ?')
+      .run(new Date(Date.parse(stamp) - 5_000).toISOString(), stamp, '/tmp/paged-24')
+    db.prepare("INSERT INTO jobs (kind, payload, state, message, created_at, updated_at) VALUES ('import', ?, 'failed', ?, ?, ?)")
+      .run('/tmp/failed-import', 'The source returned an error.\nThe complete details are visible here.', stamp, stamp)
   } finally {
     db.close()
   }
@@ -350,6 +354,38 @@ test('queue, import, and jobs screens render', async ({ page }) => {
 
   await page.getByRole('link', { name: 'Jobs', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Jobs' })).toBeVisible()
+  const job = page.locator('.app-job').filter({ hasText: '/tmp/paged-24' })
+  await expect(job.getByText('Elapsed: 5s', { exact: true })).toBeVisible()
+  await page.getByText('Job types', { exact: true }).click()
+  await expect(page.getByText('Target: Source URL or server folder', { exact: true })).toBeVisible()
+})
+
+test('the queued channel on a mobile post opens its queue', async ({ page }) => {
+  await page.goto(base + '/app/posts/1')
+  await page.getByLabel(/token/i).fill(token)
+  await page.getByRole('button', { name: /sign in/i }).click()
+  await page.getByRole('link', { name: /queued · art — open queue/i }).click()
+  await expect(page).toHaveURL(base + '/app/queue/1')
+  await expect(page.getByRole('heading', { name: 'art' })).toBeVisible()
+})
+
+test.describe('with touch input', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('a job error expands without widening the page', async ({ page }) => {
+    await page.goto(base + '/app/jobs')
+    await page.getByLabel(/token/i).fill(token)
+    await page.getByRole('button', { name: /sign in/i }).tap()
+    const message = page.locator('.app-job').filter({ hasText: '/tmp/failed-import' })
+      .getByRole('button', { name: 'Full error message' })
+    await expect(message).toHaveCSS('white-space', 'nowrap')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+    await message.tap()
+    await expect(page.getByRole('tooltip')).toContainText('The complete details are visible here.')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+    await message.tap()
+    await expect(page.getByRole('tooltip')).toBeHidden()
+  })
 })
 
 test('queue actions refresh the queue', async ({ page }) => {

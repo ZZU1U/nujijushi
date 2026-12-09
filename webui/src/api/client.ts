@@ -31,10 +31,11 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export const friendly = (error: unknown) => error instanceof Error ? error.message : 'Request failed'
 export const expired = (error: unknown) => error instanceof RequestError && error.status === 401
 
-export function action(path: string, fields: ActionFields, csrf: string, signal?: AbortSignal) {
+export function action(path: string, fields: ActionFields, csrf: string, signal?: AbortSignal,
+  method: 'POST' | 'DELETE' = 'POST') {
   const body = new URLSearchParams({ csrf })
   for (const [name, value] of Object.entries(fields)) {
     if (value != null) body.set(name, String(value))
   }
-  return api<ActionResult>(path, { method: 'POST', body, signal })
+  return api<ActionResult>(path, { method, body, signal })
 }

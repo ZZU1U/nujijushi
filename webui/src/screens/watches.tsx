@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ActionForm, TextField, JobProgress, externalUrl, text } from '../ui'
+import { ActionForm, TextField, JobProgress, PageLink, externalUrl, text } from '../ui'
 import { Badge } from '../components/Badge'
 import { DataTable, type Column } from '../components/DataTable'
 import { formatDateTime, formatShortDateTime } from '../time'
@@ -107,20 +107,22 @@ export function Watches({ data, reload }: { data: WatchesPage; reload: (quiet?: 
         onSaved={(result) => { if (result.message === 'Watch added') setFormKey((key) => key + 1) }}>
         <label>Name <TextField name="name" maxLength={100} required /></label>
         <label>Feed URL <TextField name="url" type="url" required /></label>
-        <label>First check limit <TextField name="initial_batch" type="number" min="1" max="100" defaultValue="10" /></label>
+        <label>First check limit <TextField name="initial_batch" type="number" min="1" max="3000" defaultValue="10" /></label>
         <button type="submit">Add watch</button>
       </ActionForm>
-      <p className="hint">Pixiv and FANBOX creator pages, Pawchive creator pages (a post link watches its creator), X and Bluesky artist media feeds, and Danbooru and Gelbooru tag searches.</p>
+      <p className="hint">Pixiv, FANBOX, and Patreon creator pages, Pawchive creator pages (a post link watches its creator), X and Bluesky artist media feeds, and Danbooru and Gelbooru tag searches.</p>
     </section>
     <section className="panel">
       <p className="hint">
         {watches.length === 0
           ? 'No watched sources yet.'
           : plural(watches.length, 'source') + '. Enabled sources check automatically every 24 hours.'}
+        {watches.length > 0 && <> <PageLink href="/jobs?kind=watch_check">View watch jobs</PageLink></>}
       </p>
       {watches.length > 0 && <DataTable label="Watched sources" className="watch-table" compact scroll="page"
         rows={watches} columns={columns} rowKey={(watch) => watch.id}
         rowAttributes={(watch) => ({
+          id: 'watch-' + watch.id,
           'data-watch': watch.id,
           ...(watch.job ? { 'data-job': watch.job.id, 'data-state': watch.job.state } : {}),
         })} />}

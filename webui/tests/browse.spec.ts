@@ -27,10 +27,19 @@ interface BrowsePost {
   message_id: number
   title: string | null
   artist: string | null
+  artist_url: string | null
   tags: string[]
   posted_at: string
   url: string | null
   thumb: string | null
+  media: BrowseMediaItem[]
+}
+
+interface BrowseMediaItem {
+  hash: string
+  token: string
+  is_video: boolean
+  poster: string | null
 }
 
 interface BrowseTag {
@@ -50,15 +59,19 @@ function makePost(
   tags: string[],
   postedAt: string,
   url = 'https://t.me/nightowlart/' + id,
+  extra: Partial<BrowsePost> = {},
 ): BrowsePost {
   return {
     message_id: id,
     title,
     artist,
+    artist_url: null,
     tags,
     posted_at: postedAt,
     url,
     thumb: 'thumb-' + id + '.jpg',
+    media: [],
+    ...extra,
   }
 }
 
@@ -154,13 +167,14 @@ interface Capture {
   channels: URL[]
   channelsAuth: (string | undefined)[]
   thumbs: URL[]
+  media: URL[]
   me: URL[]
   meAuth: (string | undefined)[]
 }
 
 async function intercept(page: Page, scenario: Scenario = {}): Promise<Capture> {
   const capture: Capture = {
-    list: [], listAuth: [], channels: [], channelsAuth: [], thumbs: [], me: [], meAuth: [],
+    list: [], listAuth: [], channels: [], channelsAuth: [], thumbs: [], media: [], me: [], meAuth: [],
   }
   await page.route(/\/api\/v1\/app\/session$/, (route) => route.fulfill({
     status: 200,
@@ -209,6 +223,10 @@ async function intercept(page: Page, scenario: Scenario = {}): Promise<Capture> 
     if (scenario.thumbStatus) {
       return route.fulfill({ status: scenario.thumbStatus, body: '' })
     }
+    return route.fulfill({ status: 200, contentType: 'image/png', body: PNG })
+  })
+  await page.route(/\/browse-media\/[^?]*(?:\?.*)?$/, (route) => {
+    capture.media.push(new URL(route.request().url()))
     return route.fulfill({ status: 200, contentType: 'image/png', body: PNG })
   })
   await page.route(/\/api\/v1\/app\/me(?:\?.*)?$/, (route) => {
@@ -267,6 +285,7 @@ const mime: Record<string, string> = {
 
 let server: Server | undefined
 let origin = ''
+let tinyVideo: Buffer
 
 async function localPort() {
   const socket = createNetServer()
@@ -280,6 +299,7 @@ async function localPort() {
 }
 
 test.beforeAll(async () => {
+  tinyVideo = await readFile(new URL('./fixtures/tiny.webm', import.meta.url))
   await readFile(join(dist, 'app.html')).catch(() => {
     throw new Error(
       'webui/dist/app.html is missing. Run npm run build --prefix webui before npm test.',
@@ -417,6 +437,96 @@ test('posts show titles, artist, thumbnails and the latest ticket', async ({ pag
   await expect(page.locator('.app-browse-post-foot time').first()).toHaveText('Feb 3, 2026')
   await expect.poll(() => capture.thumbs.length).toBeGreaterThan(0)
   expect(capture.thumbs[0]?.searchParams.get('t')).toBe('ticket-list')
+})
+
+test('artist names link only to safe archive author pages', async ({ page }) => {
+  const posts = [
+    makePost(3, 'Linked', 'Mika', [], '2026-02-03T00:15:00Z', undefined, {
+      artist_url: 'https://example.com/artists/mika',
+    }),
+    makePost(2, 'Unsafe', 'Rin', [], '2026-01-20T10:00:00Z', undefined, {
+      artist_url: 'javascript:alert(1)',
+    }),
+    makePost(1, 'Plain', 'Sol', [], '2025-12-15T10:00:00Z', undefined, {
+      artist_url: null,
+    }),
+  ]
+  await start(page, { scenario: { posts, pageSize: 20 } })
+
+  const artists = page.locator('.app-browse-artist')
+  await expect(artists).toHaveText(['Mika', 'Rin', 'Sol'])
+  const links = artists.getByRole('link')
+  await expect(links).toHaveCount(1)
+  await expect(links).toHaveAttribute('href', 'https://example.com/artists/mika')
+})
+
+test('opens a post at full size with one signed link per item', async ({ page }) => {
+  const media = [
+    { hash: 'blob-one', token: 'token-one', is_video: false, poster: null },
+    { hash: 'blob-two', token: 'token-two', is_video: true, poster: 'poster-two' },
+  ]
+  const posts = [
+    makePost(3, 'Fox at dusk', 'Mika', ['foxes'], '2026-02-03T00:15:00Z', undefined, { media }),
+  ]
+  const capture = await start(page, { scenario: { posts } })
+  // Chromium can decode this short WebM; the catalogue route above answers
+  // every file as PNG, so keep the video item realistic for the player.
+  await page.route(/\/browse-media\/blob-two/, (route) => route.fulfill({
+    status: 200,
+    contentType: 'video/webm',
+    body: tinyVideo,
+  }))
+
+  const open = page.getByRole('button', { name: 'View full-size artwork from Fox at dusk' })
+  await expect(open).toBeVisible()
+  await open.click()
+
+  const dialog = page.getByRole('dialog', { name: 'Fox at dusk' })
+  await expect(dialog).toBeVisible()
+  const image = dialog.locator('img.app-browse-viewer-media')
+  await expect(image).toHaveAttribute('src', /\/browse-media\/blob-one\?t=token-one$/)
+  await expect(dialog.getByText('1 of 2')).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Next artwork' }).click()
+  const video = dialog.locator('video.app-browse-viewer-media')
+  await expect(video).toBeVisible()
+  await expect(video.locator('source')).toHaveAttribute('src', /\/browse-media\/blob-two\?t=token-two$/)
+  await expect(video).toHaveAttribute('poster', /\/thumb\/poster-two\?t=ticket-list$/)
+  await expect(dialog.getByText('2 of 2')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Next artwork' })).toBeDisabled()
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => capture.media.length).toBeGreaterThanOrEqual(1)
+  expect(capture.media[0]?.searchParams.get('t')).toBe('token-one')
+})
+
+test('the viewer closes from its close button and the backdrop', async ({ page }) => {
+  const media = [{ hash: 'blob-one', token: 'token-one', is_video: false, poster: null }]
+  const posts = [
+    makePost(3, 'Fox at dusk', 'Mika', ['foxes'], '2026-02-03T00:15:00Z', undefined, { media }),
+  ]
+  await start(page, { scenario: { posts } })
+
+  await page.getByRole('button', { name: 'View artwork' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Fox at dusk' })
+  await expect(dialog).toBeVisible()
+  const close = dialog.getByRole('button', { name: 'Close artwork' })
+  await expect(close).toBeFocused()
+  // Tab is trapped inside the dialog while it is open.
+  await page.keyboard.press('Shift+Tab')
+  expect(await page.evaluate(() =>
+    document.activeElement?.closest('[role="dialog"]') !== null,
+  )).toBe(true)
+  await close.click()
+  await expect(dialog).toHaveCount(0)
+  // Focus returns to the control that opened the viewer.
+  await expect(page.getByRole('button', { name: 'View artwork' })).toBeFocused()
+
+  await page.getByRole('button', { name: 'View artwork' }).click()
+  await expect(dialog).toBeVisible()
+  await page.mouse.click(4, 4)
+  await expect(dialog).toHaveCount(0)
 })
 
 test('tag suggestions, removable chips and post tags filter with match-all semantics', async ({ page }) => {

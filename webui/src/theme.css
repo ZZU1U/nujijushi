@@ -196,6 +196,51 @@ table.compact td { padding: .3rem .5rem; font-size: .9rem; }
 .job-table .badge, .dashboard-jobs .badge { white-space: nowrap; }
 .job-table .job-target, .job-table .job-result { overflow-wrap: anywhere; width: 32%; }
 .dashboard-jobs .job-message { overflow-wrap: anywhere; }
+.job-related { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .6rem; }
+.job-related-target { min-inline-size: 0; overflow-wrap: anywhere; }
+.job-related a { text-decoration: underline; text-underline-offset: .15em; }
+.compact-error { display: block; min-inline-size: 0; }
+.compact-error-line {
+  display: block;
+  max-inline-size: min(100%, 25rem);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--err);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline dotted;
+  text-underline-offset: .15em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.compact-error-line:hover { background: none; color: var(--err); }
+.compact-error-tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  inline-size: max-content;
+  max-inline-size: min(30rem, calc(100vw - 16px));
+  max-block-size: min(22rem, 55vh);
+  padding: .6rem .7rem;
+  border: 1px solid var(--err-line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 8px 25px #0006;
+  font: .82rem/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+tr[id^="watch-"] { scroll-margin-block-start: 4rem; }
+tr[id^="watch-"]:target { background: var(--panel-2); }
+.job-kinds { margin-block: .75rem; }
+.job-kinds summary { cursor: pointer; }
+.job-kinds dl { display: grid; gap: .7rem; margin-block: .5rem 0; }
+.job-kinds dt { font-weight: 600; }
+.job-kinds dd { margin-inline-start: 0; }
 td.mini img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; }
 .row-unknown { background: var(--err-soft); }
 .actions { white-space: nowrap; }
@@ -449,6 +494,7 @@ label input, label select, label textarea { margin-top: .25rem; color: var(--tex
 .media-grid figure[data-selected] .artwork-tile { outline: 2px solid var(--accent-2); border-radius: 8px; }
 .media-grid figure[data-drop-target] .artwork-tile { outline: 2px solid var(--accent); border-radius: 8px; }
 .media-grid figcaption { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; margin-top: .3rem; }
+.artwork-caption { display: grid; justify-items: start; gap: .2rem; }
 .artwork-visibility { max-width: 100%; margin-inline-start: auto; cursor: default; }
 .artwork-tile { position: relative; }
 .artwork-tile a { display: block; }

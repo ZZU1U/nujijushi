@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -53,11 +54,11 @@ async function localPort() {
   })
 }
 
-async function startServer(basePath: string) {
+async function startServer(basePath: string, env = archiveEnv) {
   const port = await localPort()
   const url = 'http://127.0.0.1:' + port + basePath
   const child = spawn(binary, ['serve', '--bind', '127.0.0.1:' + port], {
-    env: { ...archiveEnv, NUJIJUSHI_WEB_BASE_PATH: basePath || '/' }, stdio: ['ignore', 'ignore', 'inherit'],
+    env: { ...env, NUJIJUSHI_WEB_BASE_PATH: basePath || '/' }, stdio: ['ignore', 'ignore', 'inherit'],
   })
   try {
     await expect.poll(async () => {
@@ -110,11 +111,11 @@ test.afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true })
 })
 
-async function signIn(page: Page, path: string) {
-  await page.goto(base + path)
+async function signIn(page: Page, path: string, origin = base) {
+  await page.goto(origin + path)
   await page.getByLabel('Token').fill(token)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page).toHaveURL(base + path)
+  await expect(page).toHaveURL(origin + path)
 }
 function countDocuments(page: Page) {
   let documents = 0
@@ -351,7 +352,10 @@ test('FANBOX creator links share a watch that checks automatically and shows its
   const watchName = 'Paper Bird FANBOX'
   const name = page.getByRole('textbox', { name: 'Name', exact: true })
   const url = page.getByRole('textbox', { name: 'Feed URL' })
+  const limit = page.getByRole('spinbutton', { name: 'First check limit' })
   const add = page.getByRole('button', { name: 'Add watch' })
+  await expect(limit).toHaveAttribute('max', '3000')
+  await expect(limit).toHaveValue('10')
   await name.fill(watchName)
   await url.fill('https://www.fanbox.cc/@paper-bird/')
   await add.click()
@@ -443,7 +447,8 @@ test('queue on page 3 and return from a post in the same browser document', asyn
   await card.locator('label.post-pick-area').click()
   await page.getByLabel('Channel').selectOption('1')
   await page.getByRole('button', { name: 'Add to queue', exact: true }).click()
-  await expect(card.getByText(/queued · art/i)).toBeVisible()
+  const queue = card.getByRole('link', { name: /queued · art/i })
+  await expect(queue).toHaveAttribute('href', '/channels/1/queue')
   await expect(card).not.toHaveClass(/pushed/)
   await expect(page).toHaveURL(base + path)
   const post = card.getByRole('link', { name: /Open post/ })
@@ -456,6 +461,8 @@ test('queue on page 3 and return from a post in the same browser document', asyn
   await expect(page).toHaveURL(base + path)
   await expect(page.locator('#bulk')).toHaveAttribute('data-grid-page', '3')
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(savedScroll)
+  await queue.click()
+  await expect(page).toHaveURL(base + '/channels/1/queue')
   expect(documents()).toBe(1)
 })
 
@@ -548,6 +555,34 @@ test('settings separates filesystem space from local archive usage and can refre
   await expect(section.getByRole('meter')).toHaveCount(0)
 })
 
+test('manual mirror uploads moved from the dashboard to Settings', async ({ page }) => {
+  await page.route('**/api/v1/dashboard', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), storage: [
+      { name: 'local', location: 'Fixture mirror', done: 2, pending: 1, failed: 0, blocked: 0 },
+    ] } })
+  })
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: settingsFixture({ storage_sinks: ['local'] }) }))
+  await page.route('**/api/v1/storage/drain', (route) => {
+    const values = new URLSearchParams(route.request().postData() ?? '')
+    expect(values.get('back')).toBe('/settings')
+    expect(values.get('csrf')).toBeTruthy()
+    return route.fulfill({ json: { location: '/settings', message: 'Upload queued', job_ids: [] } })
+  })
+  await signIn(page, '/')
+  await expect(page.getByRole('heading', { name: /^Jobs/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Storage mirrors' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /upload pending/i })).toHaveCount(0)
+
+  await page.getByRole('link', { name: 'settings', exact: true }).click()
+  const upload = page.getByRole('button', { name: 'Upload pending mirrors' })
+  await expect(upload).toBeVisible()
+  await expect(page.getByRole('link', { name: /View storage jobs/ })).toHaveAttribute('href', '/jobs?kind=storage_drain')
+  await upload.click()
+  await expect(page.getByRole('status').filter({ hasText: 'Upload queued' })).toBeVisible()
+  await expect(page).toHaveURL(base + '/settings')
+})
+
 test('reclaim mirrored media previews, confirms, and follows a separate job', async ({ page }) => {
   const settings = settingsFixture({
     storage_sinks: ['s3', 'local'], storage_restorable_sinks: ['s3', 'local'],
@@ -586,10 +621,16 @@ test('reclaim mirrored media previews, confirms, and follows a separate job', as
   await page.route(/\/api\/v1\/jobs\/8100\/status$/, (route) => route.fulfill({ json: jobState }))
 
   await signIn(page, '/settings')
-  const section = page.getByRole('heading', { name: 'Reclaim mirrored media' }).locator('..')
+  const section = page.locator('.settings-subsection').filter({ has: page.getByRole('heading', { name: 'Reclaim mirrored media' }) })
   await expect(section.getByText('Automatic reclamation', { exact: true })).toBeVisible()
   await expect(section.getByText('Off', { exact: true })).toBeVisible()
-  await expect(section.getByText(/Uploading to S3, WebDAV or a local folder mirrors the files/)).toBeVisible()
+  const tip = section.getByRole('note')
+  await expect(tip).toBeHidden()
+  await section.getByLabel('About reclaiming mirrored media').hover()
+  await expect(tip).toContainText('Automatic reclamation is off by default')
+  await expect(tip).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(tip).toBeHidden()
   await expect(section.getByLabel('Days since latest confirmed send to reclaim')).toHaveValue('1')
   await expect(page.getByRole('button', { name: 'Preview cleanup' })).toBeVisible()
 
@@ -636,7 +677,7 @@ test('reclaim mirrored media explains blockers and resets a stale preview', asyn
   }))
 
   await signIn(page, '/settings')
-  const section = page.getByRole('heading', { name: 'Reclaim mirrored media' }).locator('..')
+  const section = page.locator('.settings-subsection').filter({ has: page.getByRole('heading', { name: 'Reclaim mirrored media' }) })
   await expect(section.getByText('After 5 days', { exact: true })).toBeVisible()
   await expect(section.getByLabel('Days since latest confirmed send to reclaim')).toHaveValue('5')
   await section.getByRole('button', { name: 'Preview reclamation' }).click()
@@ -664,7 +705,7 @@ test('reclaim mirrored media stays disabled without a restorable sink', async ({
   }))
 
   await signIn(page, '/settings')
-  const section = page.getByRole('heading', { name: 'Reclaim mirrored media' }).locator('..')
+  const section = page.locator('.settings-subsection').filter({ has: page.getByRole('heading', { name: 'Reclaim mirrored media' }) })
   await expect(section.getByText(/Reclamation is unavailable because no restorable sink is enabled/)).toBeVisible()
   await section.getByRole('button', { name: 'Preview reclamation' }).click()
   await expect(section.getByText(/0 eligible posts · 0 files/)).toBeVisible()
@@ -747,6 +788,7 @@ test('merge 1, 2, and 4, then hide the remaining image in place', async ({ page 
   await expect(hide).toHaveText('')
   await hide.click()
   await expect(image).toHaveCSS('filter', 'grayscale(1) brightness(0.6)')
+  await expect(tile.getByText('Hidden from outgoing copies', { exact: true })).toBeVisible()
   await expect(tiles.first().locator('img')).toHaveCSS('filter', 'none')
   const post = async () => (await page.request.get(base + '/api/v1/posts/1')).json()
   expect((await post()).outgoing_count).toBe(1)
@@ -755,6 +797,7 @@ test('merge 1, 2, and 4, then hide the remaining image in place', async ({ page 
   await expect(restore).toHaveText('')
   await restore.click()
   await expect(image).toHaveCSS('filter', 'none')
+  await expect(tile.getByText('Hidden from outgoing copies', { exact: true })).toHaveCount(0)
   expect((await post()).outgoing_count).toBe(2)
   expect(documents()).toBe(1)
 })
@@ -893,7 +936,7 @@ test('a completed import displays its summary exactly once', async ({ page }) =>
   await page.getByRole('button', { name: 'start import' }).click()
   const queued = await (await response).json() as { job_ids: number[] }
   const row = page.locator('[data-job="' + queued.job_ids[0] + '"]')
-  await expect(row.getByRole('link', { name: 'Open post' })).toBeVisible({ timeout: 10_000 })
+  await expect(row.getByRole('link', { name: /^Post #\d+$/ })).toBeVisible({ timeout: 10_000 })
   await expect(row.locator('[data-role="message"]')).toHaveText('updated post · 2 files')
   await expect(page.locator('textarea[name="targets"]')).toBeEmpty()
   expect(documents()).toBe(1)
@@ -1222,7 +1265,38 @@ test('the archive grid caches thumbnails and the post gallery loads full-resolut
   await expect.poll(() => page.evaluate(async (path) => {
     const cached = await fetch(path, { cache: 'only-if-cached', mode: 'same-origin' })
     return cached.status
-  }, thumbnailPath)).toBe(200)
+}, thumbnailPath)).toBe(200)
+})
+
+test('a long post gallery uses the space below the editor without losing the footer details', async ({ page }) => {
+  // Enough tiles to wrap below the sidebar even when it grows with more
+  // channels, caption boxes or a larger primary action.
+  const id = await browserPost('Wide gallery example', Array.from({ length: 28 }, (_, i) => 10 + i % 8))
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await signIn(page, '/posts/' + id)
+  await expect(page.locator('.media-grid figure')).toHaveCount(28)
+
+  const geometry = () => page.locator('.detail').evaluate((detail) => {
+    const sidebar = detail.querySelector('aside')!.getBoundingClientRect()
+    const footer = detail.querySelector('.post-gallery-facts')!.getBoundingClientRect()
+    const tiles = [...detail.querySelectorAll('.media-grid figure')].map((tile) => tile.getBoundingClientRect())
+    return {
+      width: document.documentElement.scrollWidth,
+      overlap: tiles.some((tile) => tile.top < sidebar.bottom - 1 && tile.right > sidebar.left + 1
+        && tile.bottom > sidebar.top + 1),
+      galleryBesideEditor: tiles.some((tile) => tile.top < sidebar.bottom - 1 && tile.right <= sidebar.left + 1),
+      galleryBelowEditor: tiles.some((tile) => tile.top >= sidebar.bottom - 1 && tile.left >= sidebar.left - 1),
+      footerBelowGallery: footer.top >= Math.max(...tiles.map((tile) => tile.bottom)),
+      sidebarBelowFooter: sidebar.top >= footer.bottom,
+    }
+  })
+  await expect.poll(geometry).toMatchObject({ width: 1600, overlap: false, galleryBesideEditor: true,
+    galleryBelowEditor: true, footerBelowGallery: true, sidebarBelowFooter: false })
+  await expect(page.locator('.post-gallery-facts')).toContainText('Rating')
+  await expect(page.locator('.post-gallery-facts')).toContainText('Imported')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(geometry).toMatchObject({ width: 390, overlap: false, footerBelowGallery: true, sidebarBelowFooter: true })
 })
 
 test('compress all updates the post and Settings cleans a confirmed sent gallery', async ({ page }) => {
@@ -1618,6 +1692,39 @@ test('duplicate review shows same-source exact matches and retries failed visual
   await expect(status).toContainText('0 pending')
 })
 
+test('recurring media rules hide a repeated artist image and can be removed', async ({ page }) => {
+  const first = await browserPost('Recurring review first', [29])
+  const second = await browserPost('Recurring review second', [29])
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    db.exec('PRAGMA busy_timeout=5000')
+    const source = String(db.prepare('SELECT source FROM posts WHERE id = ?').get(first)!.source)
+    db.prepare('INSERT INTO authors (source, source_id, name, created_at) VALUES (?, ?, ?, ?)')
+      .run(source, 'recurring-artist', 'Recurring Artist', new Date().toISOString())
+    const author = Number(db.prepare('SELECT id FROM authors WHERE source_id = ?').get('recurring-artist')!.id)
+    db.prepare('UPDATE posts SET author_id = ? WHERE id IN (?, ?)').run(author, first, second)
+  } finally {
+    db.close()
+  }
+
+  await signIn(page, '/duplicates')
+  const pair = page.locator('article').filter({ has: page.getByRole('link', { name: '#' + first + ' · Recurring review first' }) })
+    .filter({ has: page.getByRole('link', { name: '#' + second + ' · Recurring review second' }) })
+  await expect(pair.getByText('Exact file', { exact: true })).toBeVisible()
+  await pair.getByRole('button', { name: 'Always ignore this exact image' }).first().click()
+  await expect(page.getByText('Recurring Artist will always hide this image')).toBeVisible()
+  await expect(pair).toHaveCount(0)
+
+  const rules = page.getByRole('heading', { name: 'Recurring media' }).locator('..')
+  await expect(rules.getByText('Recurring Artist')).toBeVisible()
+  expect((await (await page.request.get(base + '/api/v1/recurring')).json()).rules).toHaveLength(1)
+
+  await rules.getByRole('button', { name: 'Remove rule' }).click()
+  await expect(page.getByText('Recurring media rule removed')).toBeVisible()
+  await expect(rules.getByText('No recurring-media rules yet.')).toBeVisible()
+  expect((await (await page.request.get(base + '/api/v1/recurring')).json()).rules).toHaveLength(0)
+})
+
 test('jobs and imports load older pages', async ({ page }) => {
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
   try {
@@ -1656,6 +1763,84 @@ test('jobs can be filtered by kind and state', async ({ page }) => {
   await expect(kinds.first()).toContainText('Import')
   expect((await kinds.allTextContents()).every((kind) => kind === 'Import')).toBeTruthy()
   await expect(page.getByRole('table', { name: 'Job history' })).toBeVisible()
+})
+
+test('job history explains each kind and updates elapsed runtime from live status', async ({ page }) => {
+  const pending = browserJob(100011, { state: 'pending', kind: 'publish_item', kind_label: 'publish item', payload: '7' })
+  const legacy = browserJob(100012, { state: 'done', active: false })
+  let current = pending
+  await page.route(/\/api\/v1\/jobs\?/, async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), jobs: [current, legacy], next_cursor: null } })
+  })
+  await page.route('**/api/v1/jobs/100011/status', (route) => route.fulfill({ json: current }))
+
+  await signIn(page, '/jobs')
+  const elapsed = page.locator('[data-job="100011"] [data-role="elapsed"]')
+  await expect(page.getByRole('columnheader', { name: 'elapsed' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Queue item #7' })).toBeVisible()
+  await expect(elapsed).toHaveText('—')
+  await expect(elapsed).toHaveAttribute('title', 'Waiting to start')
+  await expect(page.locator('[data-job="100012"] [data-role="elapsed"]')).toHaveText('—')
+
+  current = { ...current, state: 'running', started_at: '2026-01-01T00:00:00Z', elapsed_secs: 0 }
+  await expect(elapsed).toHaveText('0s')
+  current = { ...current, elapsed_secs: 12 }
+  await expect(elapsed).toHaveText('12s')
+  current = { ...current, state: 'done', active: false, finished_at: '2026-01-01T00:01:05Z', elapsed_secs: 65 }
+  await expect(elapsed).toHaveText('1m 05s')
+
+  await page.getByText('Job types', { exact: true }).click()
+  const kinds = page.locator('.job-kinds')
+  await expect(kinds.locator('dt')).toHaveCount(13)
+  await expect(kinds.getByText('Target: Queue item', { exact: true })).toBeVisible()
+})
+
+test('job targets open the related post and channel, and errors expand on hover or focus', async ({ page }) => {
+  const error = 'Telegram refused this send: ' + 'A long error that must stay on one line. '.repeat(9) + '\nFinal diagnostic.'
+  const failed = browserJob(100021, {
+    state: 'failed', active: false, kind: 'publish_item', kind_label: 'publish item', payload: '7', message: error,
+    related: { channel: { id: 1, title: 'art' }, post_id: 1, watch: null },
+  })
+  await page.route(/\/api\/v1\/jobs\?/, async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), jobs: [failed], next_cursor: null } })
+  })
+  await page.route('**/api/v1/posts/1', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), queues: [{
+      queue_id: 7, channel_id: 1, channel: 'art', alias: 'art', state: 'queued', state_label: 'Queued',
+      eta: null, eta_at: null, eta_in: null, tz: 'UTC', url: null,
+    }] } })
+  })
+  await signIn(page, '/jobs')
+  const row = page.locator('[data-job="100021"]')
+  const message = row.getByRole('button', { name: 'Full error message' })
+  await expect(message).toHaveCSS('white-space', 'nowrap')
+  await expect(message).toHaveCSS('text-overflow', 'ellipsis')
+  expect(await message.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  const tooltip = page.getByRole('tooltip')
+  await expect(tooltip).toBeHidden()
+  await message.hover()
+  await expect(tooltip).toBeVisible()
+  expect(await tooltip.textContent()).toBe(error)
+  await page.keyboard.press('Escape')
+  await expect(tooltip).toBeHidden()
+  await message.focus()
+  await page.keyboard.press('Enter')
+  await expect(tooltip).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(tooltip).toBeHidden()
+
+  const post = row.getByRole('link', { name: 'Post #1', exact: true })
+  await expect(post).toHaveAttribute('href', '/posts/1')
+  await expect(row.getByRole('link', { name: 'art', exact: true })).toHaveAttribute('href', '/channels/1/queue')
+  await post.click()
+  await expect(page).toHaveURL(base + '/posts/1')
+  await page.getByRole('link', { name: 'Queued · art — open queue' }).click()
+  await expect(page).toHaveURL(base + '/channels/1/queue')
+  await page.getByRole('link', { name: 'All channels' }).click()
+  await expect(page).toHaveURL(base + '/channels')
 })
 
 test('the admin follows the browser colour scheme', async ({ page }) => {
@@ -1745,7 +1930,8 @@ function browserJob(id: number, changes: Partial<Job> = {}): Job {
   return {
     id, kind: 'import', kind_label: 'import', state: 'running', payload: '/art/import',
     message: null, progress: 1, total: 4, percent: 25, age: 'now', created: '2026-01-01',
-    post_id: null, active: true, retryable: false, track: true, ...changes,
+    created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, elapsed_secs: null,
+    post_id: null, watch_id: null, active: true, retryable: false, track: true, ...changes,
   }
 }
 
@@ -1895,7 +2081,7 @@ async function artworkReveals(page: Page): Promise<string[]> {
   return JSON.parse(await page.locator('html').getAttribute('data-revealed-artwork') ?? '[]')
 }
 
-test('a reclaimed image shows a remote-only badge instead of a broken preview', async ({ page }) => {
+test('a missing image without a mirror shows a thumbnail and no full-size link', async ({ page }) => {
   const postId = await browserPost('Remote only badge test', [21, 25])
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
   let hash = ''
@@ -1915,12 +2101,103 @@ test('a reclaimed image shows a remote-only badge instead of a broken preview', 
   await expect(tile.locator('.media-remote-badge')).toHaveText('Remote only')
   const hint = tile.locator('p.hint', { hasText: 'storage restore' })
   await expect(hint).toContainText('nujijushi storage restore --post ' + postId)
-  // no link to a full-size copy that is not there anymore
+  // No link when there is neither a local file nor a mirror on record.
   await expect(tile.getByRole('link')).toHaveCount(0)
   // the untouched item keeps its preview and link
   const second = page.locator('#media-2')
   await expect(second.locator('.media-remote-badge')).toHaveCount(0)
   await expect(second.getByRole('link', { name: 'Open image 2 at full size' })).toBeVisible()
+})
+
+test('an S3-only gallery identifies hidden artwork and opens the full-size file', async ({ page }) => {
+  const objects = new Map<string, Buffer>()
+  const gets: string[] = []
+  const s3 = createHttpServer((request, response) => {
+    const key = request.url ?? ''
+    const bytes = objects.get(key)
+    if (request.method !== 'GET' || !bytes || !request.headers.authorization?.startsWith('AWS4-HMAC-SHA256 ')) {
+      response.writeHead(404).end()
+      return
+    }
+    gets.push(key)
+    response.end(bytes)
+  })
+  await new Promise<void>((resolve, reject) => s3.once('error', reject).listen(0, '127.0.0.1', resolve))
+  let child: ChildProcess | undefined
+  try {
+    const address = s3.address()
+    if (!address || typeof address === 'string') throw new Error('No S3 fixture port')
+    const home = join(directory, 's3-archive')
+    const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+    const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    run('init')
+    run('import', await gallery('S3 artwork', [19, 23]))
+    const config = join(home, 'config.toml')
+    await writeFile(config, (await readFile(config, 'utf8')) + `
+[storage.s3]
+enabled = true
+bucket = "art"
+endpoint = "http://127.0.0.1:${address.port}"
+path_style = true
+access_key = "fixture-key"
+secret_key = "fixture-secret"
+`)
+
+    // Record the exact archived paths, then leave both blobs only in S3.
+    const hiddenKey = 'local/artist/post/originals/00.png'
+    const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+    const blobs: string[] = []
+    let postId: number
+    try {
+      const rows = db.prepare('SELECT post_id, blob_hash FROM media ORDER BY ordinal').all()
+      expect(rows).toHaveLength(2)
+      postId = Number(rows[0].post_id)
+      db.prepare('INSERT INTO media_hidden_sources (post_id, blob_hash, occurrence) VALUES (?, ?, 0)')
+        .run(postId, rows[0].blob_hash)
+      for (const [index, row] of rows.entries()) {
+        const hash = String(row.blob_hash)
+        const key = index === 0 ? hiddenKey : 'local/artist/post/00.png'
+        const path = join(home, 'blobs', hash.slice(0, 2), hash + '.png')
+        const bytes = await readFile(path)
+        db.prepare(`INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes, archived_at)
+          VALUES (?, 's3', ?, ?, ?, ?, CURRENT_TIMESTAMP)`).run(postId, index === 0 ? 'originals' : 'published', hash, key, bytes.length)
+        objects.set('/art/' + key, bytes)
+        await rm(path)
+        blobs.push(path)
+      }
+    } finally { db.close() }
+
+    const { child: app, url } = await startServer('/archive', env)
+    child = app
+    await signIn(page, '/posts/' + postId, url)
+    const tile = page.locator('#media-1')
+    await expect(tile.getByText('Hidden from outgoing copies', { exact: true })).toBeVisible()
+    await expect(page.locator('#media-2').getByText('Hidden from outgoing copies', { exact: true })).toHaveCount(0)
+    await expect(page.locator('.media-remote-badge')).toHaveCount(2)
+    await expect(tile.getByText('Remote only', { exact: true })).toBeVisible()
+    await expect(tile.locator('img')).toHaveAttribute('src', /\/archive\/thumb\//)
+    expect(gets).toEqual([])
+
+    const link = tile.getByRole('link', { name: 'Open image 1 at full size' })
+    const href = await link.getAttribute('href')
+    const popupPromise = page.waitForEvent('popup')
+    await link.click()
+    const popup = await popupPromise
+    await expect(popup).toHaveURL(new URL(href!, url).href)
+    await expect.poll(() => popup.locator('img').evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(19)
+    expect(gets).toEqual(['/art/' + hiddenKey])
+    for (const path of blobs) await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    await page.goto(url + '/app/posts/' + postId)
+    const phoneTile = page.locator('.app-media-item').first()
+    await expect(phoneTile.getByText('Hidden from outgoing copies', { exact: true })).toBeVisible()
+    await expect(phoneTile.getByRole('link', { name: 'Open image 1 at full size' })).toHaveAttribute('href', href!)
+    await expect(phoneTile.locator('img')).toHaveAttribute('src', /\/archive\/thumb\//)
+    expect(gets).toEqual(['/art/' + hiddenKey])
+  } finally {
+    if (child) await stopServer(child)
+    await new Promise<void>((resolve, reject) => s3.close((error) => error ? reject(error) : resolve()))
+  }
 })
 
 test('single image compression submits native JPEG quality and reveals only the changed preview', async ({ page }) => {
@@ -2142,8 +2419,55 @@ test('queue and job tables keep rows compact and scroll with the page', async ({
   const jobRegion = page.getByRole('region', { name: 'Job history' })
   await expect(jobRegion.locator('tbody tr').first()).toBeVisible()
   expect(await jobRegion.evaluate((element) => element.scrollHeight - element.clientHeight), 'jobs inner scroll').toBeLessThan(2)
-  const ages = await page.getByRole('table', { name: 'Job history' }).locator('tbody tr td:nth-child(7)').allInnerTexts()
-  expect(ages.length).toBeGreaterThan(0)
-  for (const age of ages) expect(age, 'age cell').not.toContain('\n')
+  for (const dataRole of ['age', 'elapsed']) {
+    const cells = jobRegion.locator(`[data-role="${dataRole}"]`)
+    await expect(cells.first()).toHaveCSS('white-space', 'nowrap')
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440)
+})
+
+test('job history keeps equal row heights and column widths with verbose results', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const running = browserJob(200004, { progress: 1234, total: 5678, elapsed_secs: 122 })
+  const jobs = [
+    running,
+    browserJob(200003, { state: 'done', active: false, track: false, elapsed_secs: 1, message: 'Imported' }),
+    browserJob(200002, { state: 'done', active: false, elapsed_secs: 3, kind: 'storage_prune',
+      kind_label: 'reclaim mirrored media', message: 'A verbose result.\n' + 'X'.repeat(1024),
+      payload: 'A very long target '.repeat(30),
+      related: { channel: { id: 1, title: 'An unusually long channel name '.repeat(8) }, post_id: 1, watch: null },
+    }),
+    browserJob(200001, { state: 'failed', active: false, retryable: true, elapsed_secs: 7,
+      message: 'Import failed.\n' + 'A long error message. '.repeat(40), payload: '/tmp/' + 'x'.repeat(400),
+    }),
+  ]
+  await page.route(/\/api\/v1\/jobs\?/, (route) => route.fulfill({ json: { jobs, parallel: 2, waiting: 0, next_cursor: null } }))
+  await page.route('**/api/v1/jobs/200004/status', (route) => route.fulfill({ json: running }))
+  await signIn(page, '/jobs')
+
+  const table = page.getByRole('table', { name: 'Job history' })
+  const heights = () => table.locator('tbody tr').evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height))
+  const target = table.locator('[data-job="200002"] .job-related')
+  const linksFitTarget = () => target.evaluate((group) => {
+    const { right } = group.getBoundingClientRect()
+    return [...group.querySelectorAll('a')].every((link) => link.getBoundingClientRect().right <= right + 1)
+  })
+  await expect(table.locator('tbody tr')).toHaveCount(jobs.length)
+  const rowHeights = await heights()
+  expect(new Set(rowHeights).size, `row heights: ${rowHeights}`).toBe(1)
+  expect(rowHeights[0]).toBeLessThan(50)
+  const columns = await table.locator('thead th').evaluateAll((headers) =>
+    Object.fromEntries(headers.map((header) => [header.textContent?.trim(), header.getBoundingClientRect().width])))
+  expect(columns.state).toBeGreaterThan(70)
+  expect(columns.kind).toBeGreaterThan(95)
+  expect(columns.progress).toBeGreaterThan(80)
+  expect(columns.result).toBeLessThan(420)
+  await expect(table.getByRole('button', { name: /retry/i })).toBeVisible()
+  await expect(table.getByRole('link', { name: 'Post #1', exact: true })).toBeVisible()
+  expect(await linksFitTarget()).toBe(true)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(new Set(await heights()).size).toBe(1)
+  expect(await linksFitTarget()).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })

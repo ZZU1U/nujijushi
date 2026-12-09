@@ -4,11 +4,12 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
 } from 'react'
 import { api, expired, friendly } from '../api'
 import { appUrl } from '../paths'
+import { externalUrl } from '../utils'
 import './guest_browse.css'
 
 export interface BrowseChannel {
@@ -22,10 +23,19 @@ export interface BrowsePost {
   message_id: number
   title: string | null
   artist: string | null
+  artist_url: string | null
   tags: string[]
   posted_at: string
   url: string | null
   thumb: string | null
+  media: BrowseMediaItem[]
+}
+
+export interface BrowseMediaItem {
+  hash: string
+  token: string
+  is_video: boolean
+  poster: string | null
 }
 
 export interface BrowseTag {
@@ -130,6 +140,11 @@ function thumbnailUrl(thumb: string, ticket: string): string {
   return ticket ? base + '?t=' + encodeURIComponent(ticket) : base
 }
 
+function browseMediaUrl(item: BrowseMediaItem): string {
+  const base = appUrl('/browse-media/' + item.hash)
+  return item.token ? base + '?t=' + encodeURIComponent(item.token) : base
+}
+
 function mergePosts(current: BrowsePost[], incoming: BrowsePost[]): BrowsePost[] {
   const seen = new Set(current.map((post) => post.message_id))
   return [...current, ...incoming.filter((post) => !seen.has(post.message_id))]
@@ -140,11 +155,15 @@ function channelLabel(channel: BrowseChannel): string {
   return title + ' (' + channel.indexed + ')'
 }
 
-function BrowseThumb({ post, ticket }: { post: BrowsePost; ticket: string }) {
+function BrowseThumb({ post, ticket, onOpen }: {
+  post: BrowsePost
+  ticket: string
+  onOpen: () => void
+}) {
   const [hidden, setHidden] = useState(false)
   useEffect(() => { setHidden(false) }, [post.thumb, ticket])
   if (!post.thumb || hidden) return null
-  return <img
+  const image = <img
     className="app-browse-thumb"
     src={thumbnailUrl(post.thumb, ticket)}
     alt=""
@@ -153,21 +172,37 @@ function BrowseThumb({ post, ticket }: { post: BrowsePost; ticket: string }) {
     draggable={false}
     onError={() => setHidden(true)}
   />
+  if (!post.media.length) return image
+  return <button
+    type="button"
+    className="app-browse-media-button"
+    aria-label={'View full-size artwork from ' + (post.title?.trim() || post.artist?.trim() || 'this post')}
+    onClick={onOpen}
+  >
+    {image}
+    <span className="app-browse-media-badge" aria-hidden="true">
+      {post.media.length > 1 ? post.media.length + ' files' : 'View artwork'}
+    </span>
+  </button>
 }
 
-function BrowsePostCard({ post, ticket, onTag }: {
+function BrowsePostCard({ post, ticket, onTag, onOpen }: {
   post: BrowsePost
   ticket: string
   onTag: (tag: string) => void
+  onOpen: () => void
 }) {
   const artist = post.artist?.trim() ?? ''
+  const artistUrl = externalUrl(post.artist_url)
   const title = post.title?.trim() || artist || 'Untitled'
   const link = safeTelegramUrl(post.url)
   return <article className="app-panel app-browse-post">
-    <BrowseThumb post={post} ticket={ticket} />
+    <BrowseThumb post={post} ticket={ticket} onOpen={onOpen} />
     <div className="app-browse-post-body">
       <h3 className="app-browse-title">{title}</h3>
-      {artist ? <p className="app-browse-artist hint">{artist}</p> : null}
+      {artist ? <p className="app-browse-artist hint">{artistUrl
+        ? <a href={artistUrl} target="_blank" rel="noopener noreferrer">{artist}</a>
+        : artist}</p> : null}
       {post.tags.length ? <div className="app-browse-tags" aria-label="Post tags">
         {post.tags.map((tag) => <button
           key={tag}
@@ -179,16 +214,161 @@ function BrowsePostCard({ post, ticket, onTag }: {
       </div> : null}
       <div className="app-browse-post-foot">
         <time className="hint" dateTime={post.posted_at || undefined}>{formatDay(post.posted_at)}</time>
-        {link ? <a
-          className="app-browse-open"
-          href={link}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(event) => openTelegramLink(event, link)}
-        >Open in Telegram</a> : null}
+        <span className="app-browse-post-links">
+          {post.media.length ? <button
+            type="button"
+            className="app-browse-open"
+            onClick={onOpen}
+          >View artwork</button> : null}
+          {link ? <a
+            className="app-browse-open"
+            href={link}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => openTelegramLink(event, link)}
+          >Open in Telegram</a> : null}
+        </span>
       </div>
     </div>
   </article>
+}
+
+function BrowseMediaViewer({ post, ticket, onClose }: {
+  post: BrowsePost
+  ticket: string
+  onClose: () => void
+}) {
+  const [index, setIndex] = useState(0)
+  const [failed, setFailed] = useState(false)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const media = post.media
+  const item = media[index]
+  const artist = post.artist?.trim() ?? ''
+  const artistUrl = externalUrl(post.artist_url)
+  const title = post.title?.trim() || artist || 'Untitled'
+  const link = safeTelegramUrl(post.url)
+
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    closeRef.current?.focus()
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      } else if (event.key === 'ArrowLeft') {
+        setIndex((current) => Math.max(0, current - 1))
+      } else if (event.key === 'ArrowRight') {
+        setIndex((current) => Math.min(media.length - 1, current + 1))
+      } else if (event.key === 'Tab') {
+        const panel = panelRef.current
+        if (!panel) return
+        const focusable = Array.from(panel.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), video[controls], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ))
+        if (!focusable.length) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = previousOverflow
+      previous?.focus()
+    }
+  }, [media.length, onClose])
+
+  useEffect(() => { setFailed(false) }, [index])
+
+  if (!item) return null
+  const src = browseMediaUrl(item)
+  const step = (delta: number) => {
+    setIndex((current) => Math.max(0, Math.min(media.length - 1, current + delta)))
+  }
+
+  return <div className="app-browse-viewer-backdrop" onMouseDown={(event) => {
+    if (event.target === event.currentTarget) onClose()
+  }}>
+    <div ref={panelRef} className="app-browse-viewer" role="dialog" aria-modal="true" aria-label={title}>
+      <header className="app-browse-viewer-head">
+        <div className="app-browse-viewer-title">
+          <h2>{title}</h2>
+          {artist ? <p className="hint">{artistUrl
+            ? <a href={artistUrl} target="_blank" rel="noopener noreferrer">{artist}</a>
+            : artist}</p> : null}
+        </div>
+        <button
+          ref={closeRef}
+          type="button"
+          className="ghost small"
+          onClick={onClose}
+          aria-label="Close artwork"
+        >Close</button>
+      </header>
+      <div className="app-browse-viewer-stage">
+        {failed ? <p className="app-browse-viewer-error" role="alert">
+          <span>This file could not be loaded.</span>
+          <button type="button" className="ghost small" onClick={() => setFailed(false)}>Retry</button>
+        </p> : item.is_video ? <video
+          key={item.hash + index}
+          className="app-browse-viewer-media"
+          controls
+          playsInline
+          preload="metadata"
+          poster={item.poster ? thumbnailUrl(item.poster, ticket) : undefined}
+          onError={() => setFailed(true)}
+        >
+          <source src={src} />
+        </video> : <img
+          key={item.hash + index}
+          className="app-browse-viewer-media"
+          src={src}
+          alt={title}
+          decoding="async"
+          onError={() => setFailed(true)}
+        />}
+      </div>
+      <footer className="app-browse-viewer-foot">
+        {media.length > 1 ? <div className="app-browse-viewer-pager">
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => step(-1)}
+            disabled={index === 0}
+            aria-label="Previous artwork"
+          >Previous</button>
+          <span className="hint">{index + 1} of {media.length}</span>
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => step(1)}
+            disabled={index === media.length - 1}
+            aria-label="Next artwork"
+          >Next</button>
+        </div> : <span className="hint">{item.is_video ? 'Video' : 'Image'}</span>}
+        <div className="app-browse-viewer-links">
+          <a className="hint" href={src} target="_blank" rel="noopener noreferrer">Open full size</a>
+          {link ? <a
+            className="hint"
+            href={link}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => openTelegramLink(event, link)}
+          >Open in Telegram</a> : null}
+        </div>
+      </footer>
+    </div>
+  </div>
 }
 
 export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
@@ -209,6 +389,8 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreFailed, setMoreFailed] = useState(false)
   const [error, setError] = useState('')
+  const [viewer, setViewer] = useState<BrowsePost | null>(null)
+  const closeViewer = useCallback(() => setViewer(null), [])
   const [retryKey, setRetryKey] = useState(0)
   const activeRequest = useRef<AbortController | null>(null)
 
@@ -338,7 +520,7 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
       .slice(0, MAX_SUGGESTIONS)
   }, [tagDraft, tags, filters.tags])
 
-  const onTagKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  const onTagKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
     const first = suggestions[0]
@@ -497,6 +679,7 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
           post={post}
           ticket={ticket}
           onTag={addTag}
+          onOpen={() => setViewer(post)}
         />)}
       </div> : null}
 
@@ -506,5 +689,11 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
         </button>
       </div> : null}
     </section>
+
+    {viewer ? <BrowseMediaViewer
+      post={viewer}
+      ticket={ticket}
+      onClose={closeViewer}
+    /> : null}
   </>
 }

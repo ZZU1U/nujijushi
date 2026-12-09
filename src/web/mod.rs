@@ -11,6 +11,7 @@ mod data;
 pub mod forms;
 mod media_merges;
 mod queue_status;
+mod recurring;
 pub mod routes;
 mod setup;
 mod tag_suggestions;

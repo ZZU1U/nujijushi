@@ -21,10 +21,15 @@ const CLOCK_SKEW_SECS: i64 = 60;
 pub const SESSION_TTL_SECS: i64 = 12 * 60 * 60;
 pub const MEDIA_TICKET_TTL_SECS: i64 = 12 * 60 * 60;
 pub const THUMB_TICKET_TTL_SECS: i64 = 12 * 60 * 60;
+/// One full-size catalogue file. The lifetime matches the app session, but the
+/// serve-time eligibility check (delivery, state, NSFW rules) revokes a link
+/// as soon as its post stops being browsable.
+pub const BROWSE_MEDIA_TICKET_TTL_SECS: i64 = 12 * 60 * 60;
 
 const SESSION_CONTEXT: &[u8] = b"nujijushi-app-session-v1";
 const MEDIA_CONTEXT: &[u8] = b"nujijushi-app-media-v1";
 const THUMB_CONTEXT: &[u8] = b"nujijushi-app-thumb-v1";
+const BROWSE_MEDIA_CONTEXT: &[u8] = b"nujijushi-app-browse-media-v1";
 const MAX_TOKEN_LEN: usize = 1024;
 
 /// The parts of Telegram's user object the archive needs.
@@ -90,6 +95,29 @@ struct SessionPayload {
 struct MediaPayload {
     v: u8,
     exp: i64,
+}
+
+/// One catalogue file: the hash in the path is part of the signature, so a token
+/// cannot be redirected to another blob, channel or viewer. Short keys keep
+/// the URL inside Telegram's web-view limits.
+#[derive(Serialize, Deserialize)]
+struct BrowseMediaPayload {
+    v: u8,
+    exp: i64,
+    #[serde(rename = "h")]
+    hash: String,
+    #[serde(rename = "c")]
+    channel_id: i64,
+    #[serde(rename = "n")]
+    allow_nsfw: bool,
+}
+
+/// The verified scope of one catalogue media URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowseMediaClaims {
+    pub hash: String,
+    pub channel_id: i64,
+    pub allow_nsfw: bool,
 }
 
 /// Validate `Telegram.WebApp.initData` with the bot token.
@@ -211,6 +239,46 @@ pub fn verify_thumb_ticket(key: &[u8; 32], token: &str, now: i64) -> bool {
         return false;
     };
     payload.v == 1 && payload.exp > now
+}
+
+pub fn mint_browse_media_ticket(
+    key: &[u8; 32],
+    hash: &str,
+    channel_id: i64,
+    allow_nsfw: bool,
+    now: i64,
+) -> Result<String> {
+    let payload = BrowseMediaPayload {
+        v: 1,
+        exp: now + BROWSE_MEDIA_TICKET_TTL_SECS,
+        hash: hash.to_string(),
+        channel_id,
+        allow_nsfw,
+    };
+    Ok(seal(
+        key,
+        BROWSE_MEDIA_CONTEXT,
+        &serde_json::to_vec(&payload)?,
+    ))
+}
+
+pub fn verify_browse_media_ticket(
+    key: &[u8; 32],
+    token: &str,
+    now: i64,
+) -> Option<BrowseMediaClaims> {
+    let payload: BrowseMediaPayload =
+        serde_json::from_slice(&open(key, BROWSE_MEDIA_CONTEXT, token)?).ok()?;
+    let hash_ok = !payload.hash.is_empty()
+        && payload.hash.len() <= 80
+        && payload.hash.chars().all(|c| c.is_ascii_alphanumeric());
+    (payload.v == 1 && payload.exp > now && payload.channel_id > 0 && hash_ok).then_some(
+        BrowseMediaClaims {
+            hash: payload.hash,
+            channel_id: payload.channel_id,
+            allow_nsfw: payload.allow_nsfw,
+        },
+    )
 }
 
 fn seal(key: &[u8; 32], context: &[u8], payload: &[u8]) -> String {
@@ -409,6 +477,50 @@ mod tests {
         let media = mint_media_ticket(&KEY, now).unwrap();
         assert!(!verify_thumb_ticket(&KEY, &media, now));
         assert!(!verify_media_ticket(&KEY, &ticket, now));
+    }
+
+    #[test]
+    fn browse_media_tickets_bind_one_hash_channel_and_nsfw_scope() {
+        let now = 1_700_000_000;
+        let hash = "a".repeat(64);
+        let ticket = mint_browse_media_ticket(&KEY, &hash, 7, true, now).unwrap();
+        assert_eq!(
+            verify_browse_media_ticket(&KEY, &ticket, now + 10),
+            Some(BrowseMediaClaims {
+                hash: hash.clone(),
+                channel_id: 7,
+                allow_nsfw: true,
+            })
+        );
+        assert!(
+            verify_browse_media_ticket(&KEY, &ticket, now + BROWSE_MEDIA_TICKET_TTL_SECS + 1)
+                .is_none()
+        );
+        assert!(verify_browse_media_ticket(&[8; 32], &ticket, now).is_none());
+        assert!(verify_browse_media_ticket(&KEY, &format!("{ticket}x"), now).is_none());
+        // A ticket for another context never verifies here.
+        let session = mint_session(&KEY, 42, AppRole::Admin, now).unwrap();
+        let thumb = mint_thumb_ticket(&KEY, now).unwrap();
+        let media = mint_media_ticket(&KEY, now).unwrap();
+        for other in [&session, &thumb, &media] {
+            assert!(verify_browse_media_ticket(&KEY, other, now).is_none());
+        }
+        // The same minted token is not accepted by the older ticket kinds.
+        assert!(!verify_media_ticket(&KEY, &ticket, now));
+        assert!(!verify_thumb_ticket(&KEY, &ticket, now));
+    }
+
+    #[test]
+    fn browse_media_ticket_rejects_a_bad_scope() {
+        let now = 1_700_000_000;
+        let valid = "a".repeat(64);
+        for (hash, channel) in [("", 7), ("not/a/hash", 7), (valid.as_str(), 0)] {
+            let token = mint_browse_media_ticket(&KEY, hash, channel, false, now).unwrap();
+            assert!(
+                verify_browse_media_ticket(&KEY, &token, now).is_none(),
+                "hash {hash:?} channel {channel} should not verify"
+            );
+        }
     }
 
     #[test]

@@ -159,6 +159,14 @@ pub async fn require_session(
     {
         return next.run(req).await;
     }
+    // A catalogue media URL is a capability: its per-file ticket is checked by
+    // the image handler, which also re-checks that the file still belongs to a
+    // browsable post. No cookie or bearer can travel with <img>/<video> in the
+    // Telegram web view, so never turn a missing session into a login redirect
+    // that the browser would render as a broken image.
+    if path.starts_with("/browse-media/") {
+        return next.run(req).await;
+    }
     if thumb_ticket(&req).is_some_and(|ticket| {
         app_auth::verify_thumb_ticket(&ws.app_media_key, &ticket, chrono::Utc::now().timestamp())
     }) {

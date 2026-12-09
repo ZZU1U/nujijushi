@@ -1,0 +1,223 @@
+/* Job tables: history, imports, and the dashboard's recent-jobs table.
+   JobTable.tsx assigns one percentage width per <col> and adds these classes.
+   Fixed layout makes those widths authoritative, so a verbose result, a long
+   raw target or a long kind label cannot widen its column. Every row shares one
+   exact block size, and every cell stays on one line instead of wrapping into a
+   taller row. Links and the retry button keep their own space so they stay
+   visible and clickable. */
+
+.table-scroll table.job-table,
+.table-scroll table.dashboard-jobs {
+  inline-size: 100%;
+  table-layout: fixed;
+}
+
+.table-scroll table.job-table {
+  min-inline-size: 56rem;
+}
+
+.table-scroll table.dashboard-jobs {
+  min-inline-size: 36rem;
+}
+
+.table-scroll table.job-table tbody tr,
+.table-scroll table.dashboard-jobs tbody tr {
+  block-size: 2.4rem;
+}
+
+.table-scroll table.job-table tbody td,
+.table-scroll table.dashboard-jobs tbody td {
+  block-size: 2.4rem;
+  padding-block: 0;
+  vertical-align: middle;
+  /* admin.css allows breaking anywhere inside table cells on narrow screens.
+     That turns a numeric id into one digit per line and inflates the row; every
+     cell here is clipped to a single line instead. */
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+
+/* The theme still carries percentage widths for these cells from before the
+   fixed layout; clear them so only the <col> widths count. */
+.table-scroll table.job-table td.job-target,
+.table-scroll table.job-table td.job-result {
+  inline-size: auto;
+}
+
+/* IDs are the only bare long text in a cell. Give the cell a clean ellipsis
+   instead of letting the digits spill into the kind column. */
+.table-scroll table.job-table tbody td:first-child,
+.table-scroll table.dashboard-jobs tbody td:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Kind badges are nowrap; ellipsize the long label rather than letting it
+   overflow into the neighbouring column. The full label is the hover title. */
+.table-scroll table.job-table .job-kind .badge,
+.table-scroll table.dashboard-jobs .job-kind .badge {
+  display: inline-block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* Related targets stay on one line. The raw target keeps a minimum, and each
+   link keeps enough width to stay visible; all three then fit inside the
+   target column at its narrowest (the 56rem table floor). */
+.table-scroll table.job-table .job-related,
+.table-scroll table.dashboard-jobs .job-related {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: baseline;
+  gap: .15rem .6rem;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.table-scroll table.job-table .job-related > *,
+.table-scroll table.dashboard-jobs .job-related > * {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-scroll table.job-table .job-related-target {
+  flex: 1 1 0%;
+  min-inline-size: 2rem;
+}
+
+.table-scroll table.job-table .job-related a {
+  flex: 0 1 auto;
+  min-inline-size: 2.25rem;
+}
+
+.table-scroll table.dashboard-jobs .job-related a {
+  flex: 0 1 auto;
+  min-inline-size: 1.75rem;
+}
+
+/* Results and success messages: one line with an ellipsis. CompactError keeps
+   its own nowrap button and popover; it must not be clipped here, so the
+   wrapper deliberately has no overflow. */
+.table-scroll table.job-table .job-result-text,
+.table-scroll table.dashboard-jobs .job-result-text {
+  display: block;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.table-scroll table.job-table .job-result-text > [data-role="message"],
+.table-scroll table.dashboard-jobs .job-result-text > [data-role="message"] {
+  display: block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Import jobs put the retry button beside the result. The message shrinks,
+   the form never does, and both stay on the single row line. */
+.table-scroll table.job-table .job-result-line {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: .5rem;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.table-scroll table.job-table .job-result-line > .job-result-text {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.table-scroll table.job-table td.actions form,
+.table-scroll table.job-table .job-result-line > form {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  margin: 0;
+}
+
+.table-scroll table.job-table .job-result-line > form {
+  flex: 0 0 auto;
+}
+
+.table-scroll table.job-table .job-result-line button {
+  white-space: nowrap;
+}
+
+/* ActionForm reports "Working…" and errors inside the form after submission.
+   Rendered in flow that would add a line under the button and change just that
+   row's height, so the feedback becomes a small overlay: still readable, never
+   a taller row. */
+.table-scroll table.job-table td.actions .action-feedback:not([hidden]),
+.table-scroll table.job-table .job-result-line .action-feedback:not([hidden]) {
+  position: absolute;
+  inset-block-start: calc(100% + .4rem);
+  inset-inline-end: 0;
+  z-index: 5;
+  inline-size: max-content;
+  max-inline-size: min(20rem, calc(100vw - 2rem));
+  margin: 0;
+  padding: .35rem .5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 20px #0006;
+  font-size: .78rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.table-scroll table.job-table td.actions,
+.table-scroll table.dashboard-jobs td.actions {
+  white-space: nowrap;
+}
+
+/* Counts can be long (1234/5678); keep the bar plus counts inside the progress
+   column instead of pushing into the result. */
+.table-scroll table.job-table .progress-cell .progress {
+  inline-size: 3rem;
+}
+
+.table-scroll table.job-table .progress-cell .hint {
+  font-size: .72rem;
+}
+
+.table-scroll table.dashboard-jobs .progress {
+  inline-size: 1.25rem;
+}
+
+.table-scroll table.dashboard-jobs .progress-cell .hint {
+  font-size: .65rem;
+}
+
+.table-scroll table.dashboard-jobs .nowrap {
+  font-size: .68rem;
+}
+
+/* Touch input keeps its 44px controls; the row grows to fit them and stays
+   equal for every row. The table may scroll sideways but never widens the
+   page. */
+@media (max-width: 720px) {
+  .table-scroll table.job-table {
+    min-inline-size: 56rem;
+  }
+
+  .table-scroll table.dashboard-jobs {
+    min-inline-size: 36rem;
+  }
+
+  .table-scroll table.job-table tbody tr,
+  .table-scroll table.dashboard-jobs tbody tr,
+  .table-scroll table.job-table tbody td,
+  .table-scroll table.dashboard-jobs tbody td {
+    block-size: 3rem;
+  }
+}

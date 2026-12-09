@@ -162,6 +162,17 @@ impl Harness {
             .unwrap()
     }
 
+    fn delete(&self, path: &str, body: &str) -> Request<Body> {
+        Request::delete(api_path(path))
+            .header(
+                header::COOKIE,
+                format!("{}={}", auth::COOKIE, self.ws.session),
+            )
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
     fn bearer(&self, path: &str, credential: &str, form: Option<&str>) -> Request<Body> {
         Request::builder()
             .method(if form.is_some() { "POST" } else { "GET" })
@@ -268,6 +279,13 @@ async fn body_text(response: axum::response::Response) -> String {
         .await
         .unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+async fn body_bytes(response: axum::response::Response) -> Vec<u8> {
+    axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap()
+        .to_vec()
 }
 
 #[tokio::test]
@@ -406,6 +424,57 @@ async fn extension_watch_resolution_and_creation_use_the_admin_watch_rules() {
     assert_eq!(watches[0].name, "Example");
     assert_eq!(watches[0].initial_batch, 10);
     assert!(h.jobs().await.is_empty());
+}
+
+#[tokio::test]
+async fn watch_first_check_limit_accepts_3000_and_rejects_more() {
+    let h = harness();
+    let form = |name: &str, url: &str, batch: &str| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf", &h.ws.csrf)
+            .append_pair("name", name)
+            .append_pair("url", url)
+            .append_pair("initial_batch", batch)
+            .finish()
+    };
+
+    let too_many = h
+        .send(h.post(
+            "/watches",
+            &form("Too many", "https://x.com/too-many/media", "3001"),
+        ))
+        .await;
+    assert_eq!(too_many.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        Harness::message(&too_many),
+        "Enter a name of 1–100 characters and a first check limit from 1 to 3000"
+    );
+
+    let zero = h
+        .send(h.post("/watches", &form("Zero", "https://x.com/zero/media", "0")))
+        .await;
+    assert_eq!(zero.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        h.state
+            .db
+            .with(|conn| nujijushi::db::watches::list(conn))
+            .unwrap()
+            .is_empty()
+    );
+
+    let accepted = h
+        .send(h.post("/watches", &form("Max", "https://x.com/max/media", "3000")))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&accepted), "Watch added");
+    let watches = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::watches::list(conn))
+        .unwrap();
+    assert_eq!(watches.len(), 1);
+    assert_eq!(watches[0].initial_batch, 3000);
+    assert_eq!(watches[0].name, "Max");
 }
 
 #[tokio::test]
@@ -1002,6 +1071,14 @@ async fn a_single_queue_item_can_be_published_as_a_job() {
         jobs[0].payload.as_deref(),
         Some(queue_id.to_string().as_str())
     );
+    let published_item = jobs[0].id;
+    let status = h.page(&format!("/jobs/{published_item}/status")).await;
+    assert_eq!(status["post_id"], serde_json::Value::Null);
+    assert_eq!(status["related"]["post_id"], post_id);
+    assert_eq!(status["related"]["channel"]["id"], channel.id);
+    assert_eq!(status["related"]["channel"]["title"], channel.title);
+    let page = h.page("/jobs?kind=publish_item").await;
+    assert_eq!(page["jobs"][0]["related"], status["related"]);
 
     h.run_worker_once().await;
     assert_eq!(h.mock.send_count(), 1);
@@ -1286,6 +1363,15 @@ async fn storage_upload_is_queued_instead_of_running_in_the_request() {
         .send(h.post("/storage/drain", &format!("csrf={}", h.ws.csrf)))
         .await;
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(Harness::json(&response)["location"], "/");
+    let response = h
+        .send(h.post(
+            "/storage/drain",
+            &format!("csrf={}&back=/settings", h.ws.csrf),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(Harness::json(&response)["location"], "/settings");
 
     let jobs = h.jobs().await;
     assert_eq!(jobs.len(), 1);
@@ -2274,6 +2360,47 @@ fn reorder_form(csrf: &str, version: &str, order: &[i64]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!("csrf={csrf}&action=reorder&gallery_version={version}&media_ids={ids}")
+}
+
+/// Like `archive_test_images`, but stores an author so author-scoped rules apply.
+fn archive_authored_images(
+    state: &AppState,
+    source: &str,
+    id: &str,
+    artist: &str,
+    files: &[(&[u8], &str)],
+) -> i64 {
+    let mut post = NormalizedPost::new(source, id);
+    post.title = Some(format!("{source} artwork"));
+    post.url = Some(format!("https://example.test/{source}/{id}"));
+    post.author = Some(PostAuthor {
+        source_id: artist.into(),
+        name: Some(artist.into()),
+        handle: None,
+        url: None,
+    });
+    let mut items = Vec::new();
+    for (bytes, ext) in files {
+        let blob = state.blobs.ingest_bytes(bytes, ext).unwrap();
+        state.blobs.write_thumb(&blob.hash, bytes, 512).unwrap();
+        items.push(NewMedia {
+            blob_hash: blob.hash,
+            ext: blob.ext,
+            mime: None,
+            width: blob.width,
+            height: blob.height,
+            bytes: blob.bytes,
+            is_video: false,
+            poster_hash: None,
+            sensitive: false,
+            meta_json: None,
+        });
+    }
+    state
+        .db
+        .with(|conn| nujijushi::db::posts::upsert(conn, &post, &items))
+        .unwrap()
+        .0
 }
 
 #[tokio::test]
@@ -3336,6 +3463,154 @@ async fn duplicate_inbox_indexes_and_dismisses_cross_source_media_pairs() {
             Ok(())
         })
         .unwrap();
+}
+
+#[tokio::test]
+async fn recurring_media_rules_hide_an_artists_image_and_suppress_its_pair() {
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let bytes = encode_image(artwork(), image::ImageFormat::Png);
+    let shared: [(&[u8], &str); 1] = [(&bytes, "png")];
+    let left = archive_authored_images(
+        &h.state,
+        "pixiv",
+        "recurring-1",
+        "Recurring Artist",
+        &shared,
+    );
+    let right = archive_authored_images(
+        &h.state,
+        "pixiv",
+        "recurring-2",
+        "Recurring Artist",
+        &shared,
+    );
+    let other =
+        archive_authored_images(&h.state, "danbooru", "recurring-3", "Other Artist", &shared);
+    let stranger = archive_authored_images(
+        &h.state,
+        "local",
+        "recurring-4",
+        "Stranger",
+        &[(
+            &encode_image(
+                image::RgbImage::from_pixel(40, 40, image::Rgb([9, 40, 90])),
+                image::ImageFormat::Png,
+            ),
+            "png",
+        )],
+    );
+    let hash = h
+        .state
+        .db
+        .with(|conn| Ok(posts::get(conn, left)?.media[0].blob_hash.clone()))
+        .unwrap();
+    let stranger_hash = h
+        .state
+        .db
+        .with(|conn| Ok(posts::get(conn, stranger)?.media[0].blob_hash.clone()))
+        .unwrap();
+    let author_id = h
+        .state
+        .db
+        .with(|conn| Ok(posts::get(conn, left)?.author.unwrap().id))
+        .unwrap();
+    let anonymous = archive_test_images(&h.state, "local", "recurring-5", &shared);
+    let has_pair = |page: &serde_json::Value, a: i64, b: i64| {
+        page["pairs"].as_array().unwrap().iter().any(|pair| {
+            (pair["left"]["id"] == a && pair["right"]["id"] == b)
+                || (pair["left"]["id"] == b && pair["right"]["id"] == a)
+        })
+    };
+
+    let page = h.page("/duplicates").await;
+    assert!(has_pair(&page, left, right));
+    assert!(has_pair(&page, left, other));
+    assert!(page["recurring"].as_array().unwrap().is_empty());
+
+    let endpoint = "/recurring";
+    let reject = format!("csrf=bad&post_id={left}&blob_hash={hash}");
+    assert_eq!(
+        h.send(h.post(endpoint, &reject)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let short = format!("csrf={}&post_id={left}&blob_hash=abc", h.ws.csrf);
+    assert_eq!(
+        h.send(h.post(endpoint, &short)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let unknown = format!("csrf={}&post_id=999999&blob_hash={hash}", h.ws.csrf);
+    assert_eq!(
+        h.send(h.post(endpoint, &unknown)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let foreign = format!(
+        "csrf={}&post_id={left}&blob_hash={stranger_hash}",
+        h.ws.csrf
+    );
+    assert_eq!(
+        h.send(h.post(endpoint, &foreign)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let no_author = format!("csrf={}&post_id={anonymous}&blob_hash={hash}", h.ws.csrf);
+    assert_eq!(
+        h.send(h.post(endpoint, &no_author)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let create = format!("csrf={}&post_id={left}&blob_hash={hash}", h.ws.csrf);
+    let response = h.send(h.post(endpoint, &create)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(Harness::message(&response).contains("Recurring Artist"));
+    assert_eq!(h.page(&format!("/posts/{left}")).await["outgoing_count"], 0);
+    assert_eq!(
+        h.page(&format!("/posts/{right}")).await["outgoing_count"],
+        0
+    );
+    assert_eq!(
+        h.page(&format!("/posts/{other}")).await["outgoing_count"],
+        1
+    );
+
+    let page = h.page("/duplicates").await;
+    assert!(
+        !has_pair(&page, left, right),
+        "a same-author exact pair is suppressed by the rule"
+    );
+    assert!(has_pair(&page, left, other));
+    assert!(has_pair(&page, right, other));
+    let rules = page["recurring"].as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["blob_hash"], hash);
+    assert_eq!(rules[0]["author_id"], author_id);
+    assert_eq!(rules[0]["author_name"], "Recurring Artist");
+    assert_eq!(rules[0]["thumb"], true);
+    assert_eq!(h.page(endpoint).await["rules"].as_array().unwrap().len(), 1);
+
+    // Adding the same rule is idempotent and reports the existing rule.
+    let repeated = h.send(h.post(endpoint, &create)).await;
+    assert_eq!(repeated.status(), StatusCode::OK);
+    assert_eq!(h.page(endpoint).await["rules"].as_array().unwrap().len(), 1);
+
+    let wrong = format!("csrf=bad&blob_hash={hash}&author_id={author_id}");
+    assert_eq!(
+        h.send(h.delete(endpoint, &wrong)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let remove = format!("csrf={}&blob_hash={hash}&author_id={author_id}", h.ws.csrf);
+    let response = h.send(h.delete(endpoint, &remove)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        h.page(endpoint).await["rules"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // Removal stops future hiding; what the rule already hid stays hidden.
+    assert_eq!(h.page(&format!("/posts/{left}")).await["outgoing_count"], 0);
+    let again = h.send(h.delete(endpoint, &remove)).await;
+    assert_eq!(again.status(), StatusCode::OK);
 }
 
 #[cfg(unix)]
@@ -6467,7 +6742,13 @@ async fn jobs_page_filters_by_kind_and_state_and_counts_newer_jobs() {
     let jobs = filtered["jobs"].as_array().unwrap();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0]["id"], watch);
-    assert!(!filtered["kinds"].as_array().unwrap().is_empty());
+    let kinds = filtered["kinds"].as_array().unwrap();
+    assert_eq!(kinds.len(), 13);
+    for kind in kinds {
+        for field in ["kind", "label", "description", "target"] {
+            assert!(!kind[field].as_str().unwrap().is_empty());
+        }
+    }
     assert!(
         filtered["states"]
             .as_array()
@@ -6484,6 +6765,55 @@ async fn jobs_page_filters_by_kind_and_state_and_counts_newer_jobs() {
         .page(&format!("/jobs/new?after={watch}&state=failed"))
         .await;
     assert_eq!(probe["count"], 0);
+}
+
+#[tokio::test]
+async fn job_elapsed_time_excludes_queue_wait_and_stops_at_completion() {
+    let h = harness();
+    let start = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let create = start - chrono::Duration::hours(2);
+    let finish = start + chrono::Duration::seconds(65);
+    let update = finish + chrono::Duration::seconds(30);
+    let (running, done, interrupted, pending) = h
+        .state
+        .db
+        .with(|conn| {
+            let running = job_db::create(conn, "import", "running", 0)?;
+            let done = job_db::create(conn, "import", "done", 0)?;
+            let interrupted = job_db::create(conn, "import", "interrupted", 0)?;
+            job_db::claim_pending(conn, 3)?;
+            job_db::set_state(conn, done, "done", None)?;
+            job_db::interrupt_running(conn, interrupted)?;
+            let pending = job_db::create(conn, "import", "pending", 0)?;
+            conn.execute(
+                "UPDATE jobs SET created_at = ?1, started_at = ?2, updated_at = ?3 WHERE id IN (?4, ?5)",
+                rusqlite::params![create.to_rfc3339(), start.to_rfc3339(), update.to_rfc3339(), running, done],
+            )?;
+            conn.execute("UPDATE jobs SET finished_at = ?1 WHERE id = ?2", rusqlite::params![finish.to_rfc3339(), done])?;
+            Ok((running, done, interrupted, pending))
+        })
+        .unwrap();
+
+    let status = h.page(&format!("/jobs/{running}/status")).await;
+    assert_eq!(status["started_at"], start.to_rfc3339());
+    assert!(status["finished_at"].is_null());
+    assert!(status["elapsed_secs"].as_i64().unwrap() >= 600);
+    assert!(status["age_secs"].as_i64().unwrap() < status["elapsed_secs"].as_i64().unwrap());
+
+    let status = h.page(&format!("/jobs/{done}/status")).await;
+    assert_eq!(status["finished_at"], finish.to_rfc3339());
+    assert_eq!(status["elapsed_secs"], 65);
+    let page = h.page("/jobs?state=done").await;
+    assert_eq!(page["jobs"][0]["elapsed_secs"], status["elapsed_secs"]);
+
+    let status = h.page(&format!("/jobs/{pending}/status")).await;
+    assert!(status["started_at"].is_null());
+    assert!(status["elapsed_secs"].is_null());
+    let status = h.page(&format!("/jobs/{interrupted}/status")).await;
+    assert_eq!(status["state"], "failed");
+    assert!(status["started_at"].is_string());
+    assert!(status["finished_at"].is_null());
+    assert!(status["elapsed_secs"].is_null());
 }
 
 #[tokio::test]
@@ -6637,7 +6967,9 @@ async fn the_post_page_marks_media_whose_local_copy_was_reclaimed() {
     let page = h.page(&format!("/api/v1/posts/{id}")).await;
     let media = page["media"].as_array().unwrap();
     assert_eq!(media[0]["remote_only"], true);
+    assert_eq!(media[0]["can_open_full_size"], false);
     assert_eq!(media[1]["remote_only"], false);
+    assert_eq!(media[1]["can_open_full_size"], true);
 
     // putting the file back clears the mark
     h.state
@@ -6652,6 +6984,299 @@ async fn the_post_page_marks_media_whose_local_copy_was_reclaimed() {
             .iter()
             .all(|item| item["remote_only"] == false)
     );
+}
+
+#[derive(Clone, Default)]
+struct FakeS3 {
+    objects: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    gets: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+async fn fake_s3_handler(
+    axum::extract::State(state): axum::extract::State<FakeS3>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let signed = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("AWS4-HMAC-SHA256 "));
+    if !signed {
+        return (StatusCode::FORBIDDEN, "unsigned request").into_response();
+    }
+    let key = uri.path().to_string();
+    match method.as_str() {
+        "PUT" => {
+            state.objects.lock().unwrap().insert(key, body.to_vec());
+            StatusCode::OK.into_response()
+        }
+        "GET" => {
+            let bytes = state.objects.lock().unwrap().get(&key).cloned();
+            match bytes {
+                Some(bytes) => {
+                    state.gets.lock().unwrap().push(key);
+                    (StatusCode::OK, bytes).into_response()
+                }
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        "DELETE" => {
+            state.objects.lock().unwrap().remove(&key);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+/// A real loopback S3 stand-in: every request must carry a SigV4 header, and
+/// GETs are recorded so a test can prove which exact object key was read.
+async fn fake_s3() -> (String, FakeS3) {
+    let state = FakeS3::default();
+    let app: axum::Router = axum::Router::new()
+        .fallback(fake_s3_handler)
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}"), state)
+}
+
+#[tokio::test]
+async fn s3_only_originals_open_by_exact_ledger_key_without_rehydration() {
+    let (endpoint, s3) = fake_s3().await;
+    let mut h = harness();
+    Arc::make_mut(&mut h.state.cfg).storage.s3 = Some(nujijushi::config::S3SinkConfig {
+        endpoint: Some(endpoint),
+        region: "us-east-1".into(),
+        bucket: "art".into(),
+        access_key: "fixture-key".into(),
+        secret_key: "fixture-secret".into(),
+        path_style: true,
+    });
+    h.ws = WebState::new(h.state.clone()).unwrap();
+
+    let hidden = encode_image(
+        image::RgbImage::from_pixel(19, 23, image::Rgb([18, 52, 86])),
+        image::ImageFormat::Png,
+    );
+    let shown = encode_image(
+        image::RgbImage::from_pixel(11, 13, image::Rgb([1, 2, 3])),
+        image::ImageFormat::Png,
+    );
+    let id = archive_test_images(
+        &h.state,
+        "s3",
+        "s3-only",
+        &[(&hidden, "png"), (&shown, "png")],
+    );
+    let (hidden_hash, shown_hash): (String, String) = h
+        .state
+        .db
+        .with(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT blob_hash FROM media WHERE post_id = ?1 ORDER BY ordinal")?;
+            let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
+            let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((rows[0].clone(), rows[1].clone()))
+        })
+        .unwrap();
+    // Hiding the first item makes the archive role `originals/` for it.
+    h.state
+        .db
+        .with(|conn| {
+            conn.execute(
+                "INSERT INTO media_hidden_sources (post_id, blob_hash, occurrence)
+                 VALUES (?1, ?2, 0)",
+                rusqlite::params![id, hidden_hash],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(
+        nujijushi::storage::enqueue(&h.state, &[id]).await.unwrap(),
+        1
+    );
+    assert_eq!(nujijushi::storage::drain(&h.state, 10).await.unwrap(), 1);
+    let rows = h
+        .state
+        .db
+        .call(move |conn| nujijushi::db::mirrors::files(conn, id, "s3"))
+        .await
+        .unwrap();
+    let hidden_row = rows
+        .iter()
+        .find(|row| row.role == "originals" && row.blob_hash == hidden_hash)
+        .unwrap_or_else(|| panic!("no originals ledger row: {rows:?}"));
+    let hidden_key = format!("/art/{}", hidden_row.object_key);
+    assert!(
+        rows.iter()
+            .any(|row| row.role == "published" && row.blob_hash == shown_hash),
+        "the visible item is archived under published/: {rows:?}"
+    );
+
+    // Reclaim both local copies exactly as retention would: only the ledger
+    // remains as proof of where the bytes are.
+    for (hash, ext) in [(&hidden_hash, "png"), (&shown_hash, "png")] {
+        std::fs::remove_file(h.state.blobs.path_for(hash, ext)).unwrap();
+    }
+    let page = h.page(&format!("/api/v1/posts/{id}")).await;
+    let media = page["media"].as_array().unwrap();
+    assert_eq!(media[0]["hidden"], true);
+    assert_eq!(media[0]["remote_only"], true);
+    assert_eq!(media[0]["can_open_full_size"], true);
+    assert_eq!(media[1]["remote_only"], true);
+    assert_eq!(media[1]["can_open_full_size"], true);
+    assert!(
+        s3.gets.lock().unwrap().is_empty(),
+        "opening the detail page must not read a storage sink"
+    );
+
+    let cookie = format!("{}={}", auth::COOKIE, h.ws.session);
+    let get_media = |hash: &str| {
+        h.send(
+            Request::get(format!("/media/{hash}"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    // A cookie authenticates the existing route.
+    let response = get_media(&hidden_hash).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert_eq!(body_bytes(response).await, hidden);
+    assert_eq!(*s3.gets.lock().unwrap(), vec![hidden_key.clone()]);
+    s3.gets.lock().unwrap().clear();
+
+    // The Telegram-admin media ticket also authorizes the image URL.
+    let now = chrono::Utc::now().timestamp();
+    let init_data = test_init_data(1, now);
+    let session = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &init_data)])))
+        .await;
+    assert_eq!(session.status(), StatusCode::OK);
+    let ticket = Harness::json(&session)["media_ticket"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let response = h
+        .send(
+            Request::get(format!("/media/{shown_hash}?t={ticket}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_bytes(response).await, shown);
+    let shown_key = format!(
+        "/art/{}",
+        rows.iter()
+            .find(|row| row.role == "published" && row.blob_hash == shown_hash)
+            .unwrap()
+            .object_key
+    );
+    assert_eq!(*s3.gets.lock().unwrap(), vec![shown_key]);
+    s3.gets.lock().unwrap().clear();
+
+    // Viewing never puts the rehydrated file back into the local blob store.
+    assert!(!h.state.blobs.path_for(&hidden_hash, "png").is_file());
+    assert!(!h.state.blobs.path_for(&shown_hash, "png").is_file());
+
+    // Without a session the same URL is not readable at all.
+    let response = h
+        .send(
+            Request::get(format!("/media/{hidden_hash}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(s3.gets.lock().unwrap().is_empty());
+
+    // Corrupt bytes are refused, not served or cached.
+    s3.objects
+        .lock()
+        .unwrap()
+        .insert(hidden_key.clone(), b"not-the-archived-bytes".to_vec());
+    let response = get_media(&hidden_hash).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        body_text(response).await,
+        "The archived file could not be read"
+    );
+    assert!(!h.state.blobs.path_for(&hidden_hash, "png").is_file());
+
+    // A missing object behind a real ledger row is an upstream failure (502),
+    // not a "this content was never archived" 404.
+    s3.objects.lock().unwrap().remove(&hidden_key);
+    let response = get_media(&hidden_hash).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn a_missing_local_file_without_a_ledger_copy_stays_a_404() {
+    let mut h = harness();
+    // A restorable sink is configured but never recorded these bytes: the
+    // ledger, not the configuration, decides whether a remote copy exists.
+    Arc::make_mut(&mut h.state.cfg).storage.local = Some(nujijushi::config::LocalSinkConfig {
+        path: h._dir.path().join("unused-mirror"),
+    });
+    h.ws = WebState::new(h.state.clone()).unwrap();
+
+    let bytes = encode_image(
+        image::RgbImage::from_pixel(8, 10, image::Rgb([90, 20, 140])),
+        image::ImageFormat::Png,
+    );
+    let id = archive_test_images(&h.state, "local", "unmirrored", &[(&bytes, "png")]);
+    let hash: String = h
+        .state
+        .db
+        .with(|conn| {
+            let hash: String = conn.query_row(
+                "SELECT blob_hash FROM media WHERE post_id = ?1 AND ordinal = 0",
+                [id],
+                |row| row.get(0),
+            )?;
+            Ok(hash)
+        })
+        .unwrap();
+    std::fs::remove_file(h.state.blobs.path_for(&hash, "png")).unwrap();
+
+    let page = h.page(&format!("/api/v1/posts/{id}")).await;
+    assert_eq!(page["media"][0]["remote_only"], true);
+    assert_eq!(page["media"][0]["can_open_full_size"], false);
+    let response = h
+        .send(
+            Request::get(format!("/media/{hash}"))
+                .header(header::COOKIE, format!("{}={}", auth::COOKIE, h.ws.session))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+
+    let unknown = h
+        .send(
+            Request::get("/media/00000000000000000000000000000000")
+                .header(header::COOKIE, format!("{}={}", auth::COOKIE, h.ws.session))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

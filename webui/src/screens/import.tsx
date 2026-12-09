@@ -18,8 +18,13 @@ export function Import({ data }: { data: ImportPage }) {
         <InfoTip label="Import targets and options">
           <p>
             One target per line: a post URL (<code>https://www.pixiv.net/artworks/…</code>,
-            <code>https://pawchive.pw/…/post/…</code>, <code>https://x.com/user/status/…</code>) or a
-            folder on the server. Cookies are read from <code>{cookies}</code> when a site needs them.
+            <code>https://www.patreon.com/posts/…</code>, <code>https://pawchive.pw/…/post/…</code>,
+            <code>https://x.com/user/status/…</code>) or a folder on the server. Cookies are read from
+            <code>{cookies}</code> when a site needs them.
+          </p>
+          <p>
+            Patreon post links import natively and fall back to gallery-dl automatically; a Patreon
+            creator page downloads through gallery-dl. Use <b>Watched sources</b> to follow a creator.
           </p>
           <p>
             Pawchive post links import natively. A Pawchive creator page downloads every post through
@@ -39,7 +44,7 @@ export function Import({ data }: { data: ImportPage }) {
       <ActionForm action="/import" fields={{ targets }} dirtyGuard onSaved={(result) => {
         if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
       }}>
-        <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://pawchive.pw/patreon/user/2339026/post/176707628\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
+        <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://www.patreon.com/posts/123456789\nhttps://pawchive.pw/patreon/user/2339026/post/176707628\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
         <p className="hint">Each line is one job; the worker picks it up within seconds.</p>
         <div className="grid-form">
           <label>After import

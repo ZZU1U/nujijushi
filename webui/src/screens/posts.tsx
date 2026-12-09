@@ -11,6 +11,7 @@ import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatShortDateTime } from '../time'
 import { plural } from '../utils'
 import { ACTION, postStateLabel, ratingLabel } from '../labels'
+import { channelPath } from '../routes'
 
 export interface GridSnapshot {
   page: PostsPage
@@ -53,9 +54,11 @@ function PostCard({ card, setup, selected, select }: {
       <div className="row">
         <PageLink className="post-link" href={'/posts/' + card.id} aria-label={'Open post #' + card.id}>#{card.id}</PageLink>
         <Badge className={'state-' + card.state}>{postStateLabel(card.state)}</Badge>
-        {card.queue_badges.map((badge) => <Badge key={badge.channel + badge.class} tone={badge.class === 'sent' ? 'green' : badge.class === 'unknown' ? 'amber' : undefined}>
+        {card.queue_badges.map((badge) => <PageLink key={badge.channel_id}
+          className={'post-link badge ' + (badge.class === 'sent' ? 'green' : badge.class === 'unknown' ? 'amber' : '')}
+          href={channelPath(badge.channel_id, '/queue')} title={'Open the ' + badge.channel + ' queue'}>
           {badge.label} · {badge.channel}
-        </Badge>)}
+        </PageLink>)}
         <Badge>{ratingLabel(card.rating)}</Badge>
         {card.submitter_guest && <span className="badge amber" title={'submitted through Telegram by ' + card.submitter + ', who is not an admin'}>Via {card.submitter}</span>}
       </div>

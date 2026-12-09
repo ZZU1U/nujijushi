@@ -95,6 +95,7 @@ export function nsfwOverrideLabel(value: string): string {
 const SOURCES: Record<string, string> = {
   pixiv: 'Pixiv',
   fanbox: 'FANBOX',
+  patreon: 'Patreon',
   pawchive: 'Pawchive',
   twitter: 'X',
   bluesky: 'Bluesky',

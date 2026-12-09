@@ -10,7 +10,7 @@ import { formatCountdown } from '../../time'
 import { useNow } from '../../use-now'
 
 export function Dashboard({ data }: { data: DashboardPage }) {
-  const { setup, scheduler, stats, channels, recent_unknown, storage } = data
+  const { setup, scheduler, stats, channels, recent_unknown } = data
   const now = useNow(30_000)
   const jobs = useLiveJobs(data.jobs)
   const refresh = useActions().refresh
@@ -86,15 +86,6 @@ export function Dashboard({ data }: { data: DashboardPage }) {
         </AppLink>)}
       </div>}
     </section>
-
-    {storage.length > 0 && <section className="app-panel">
-      <h2>Storage</h2>
-      {storage.map((sink) => <div key={sink.name} className="app-row app-storage-row">
-        <span><strong>{sink.name}</strong><span className="hint"> {sink.where}</span></span>
-        <span className="hint">{sink.done} done · {sink.pending} pending{sink.failed ? ' · ' + sink.failed + ' failed' : ''}</span>
-      </div>)}
-      <ActionForm action="/storage/drain" className="app-form-actions"><button type="submit">Upload pending</button></ActionForm>
-    </section>}
 
     <section className="app-panel">
       <h2>Recent jobs</h2>

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { ActionForm, JobProgress, useActions, PageLink } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
+import { InfoTip } from '../components/InfoTip'
 import { Switch } from '../components/Switch'
 import { Badge } from '../components/Badge'
 import {
@@ -28,10 +29,7 @@ export function Settings({ data }: { data: SettingsPage }) {
   const [thumbnailsOnly, setThumbnailsOnly] = useThumbnailsOnly()
   return <>
     <div className="settings-toolbar">
-      <div>
-        <h1>Settings</h1>
-        <p className="hint">Archive defaults, browser preferences, maintenance and runtime status.</p>
-      </div>
+      <h1>Settings</h1>
       <nav className="settings-nav" aria-label="Settings sections">
         {sections.map(([id, label]) => <a key={id} href={'#' + id}>{label}</a>)}
       </nav>
@@ -39,29 +37,34 @@ export function Settings({ data }: { data: SettingsPage }) {
 
     <div className="settings-grid">
       <section className="panel settings-section" id="defaults">
-        <h2>Defaults</h2>
+        <div className="panel-heading">
+          <h2>Defaults</h2>
+          <InfoTip label="About queue defaults">
+            <p>A new queue item goes to this channel unless you pick another destination.</p>
+            <p>Channel schedules, NSFW policy and spacing live under
+              {' '}<PageLink href="/channels">Channels</PageLink>.</p>
+          </InfoTip>
+        </div>
         <ActionForm action="/settings" dirtyGuard>
           <label>Default queue channel
             <ChannelSelect channels={channels} defaultValue={default_channel ?? ''} name="channel" emptyLabel="No default" />
-            <span className="field-hint">
-              Preselected when you queue a post without choosing a destination.
-              {' '}<PageLink href="/channels">Manage channels →</PageLink>
-            </span>
           </label>
+          <div className="field-hint"><PageLink href="/channels">Manage channels →</PageLink></div>
           <div className="form-actions"><button type="submit">Save defaults</button></div>
         </ActionForm>
       </section>
 
       <section className="panel settings-section" id="appearance">
-        <h2>This browser</h2>
+        <div className="panel-heading">
+          <h2>This browser</h2>
+          <InfoTip label="About media previews">
+            <p>Keeps full-resolution media unloaded in the post gallery; click a preview to open the
+              original when needed.</p>
+            <p>This preference is stored in this browser, not in the archive.</p>
+          </InfoTip>
+        </div>
         <div className="setting-row">
-          <div>
-            <strong>{thumbnailPreference}</strong>
-            <p className="hint">
-              Keep full-resolution media unloaded in the post gallery. Click a preview to open the
-              original when needed. This preference is stored in this browser, not in the archive.
-            </p>
-          </div>
+          <strong>{thumbnailPreference}</strong>
           <Switch checked={thumbnailsOnly} onChange={setThumbnailsOnly} ariaLabel={thumbnailPreference} />
         </div>
       </section>
@@ -76,9 +79,32 @@ export function Settings({ data }: { data: SettingsPage }) {
 function Maintenance({ data }: { data: SettingsPage }) {
   return <section className="panel settings-section" id="maintenance">
     <h2>Maintenance</h2>
+    <StorageUpload sinks={data.system.storage_sinks} />
     <StoragePrune job={data.prune_job} system={data.system} />
     <StorageCleanup job={data.cleanup_job} />
   </section>
+}
+
+// Manual upload of pending mirrors, moved here from the dashboard. Hidden without
+// a configured sink because the job would have nothing to upload.
+function StorageUpload({ sinks }: { sinks: string[] }) {
+  if (sinks.length === 0) return null
+  return <div className="settings-subsection">
+    <h3>Pending uploads</h3>
+    <InfoTip label="About pending mirror uploads">
+      <p>Mirrors upload in the background. Queue a sweep now to upload waiting files without waiting
+        for the worker's next pass.</p>
+      <p>Files go to every configured sink ({sinks.join(', ')}). Uploading does not delete local copies.</p>
+    </InfoTip>
+    <div className="setting-row">
+      <span className="hint">
+        Queues a background job. <PageLink href="/jobs?kind=storage_drain">View storage jobs →</PageLink>
+      </span>
+      <ActionForm action="/storage/drain" fields={{ back: '/settings' }} feedback="inline">
+        <button type="submit" className="small" title="queue an upload of the pending mirrors">Upload pending mirrors</button>
+      </ActionForm>
+    </div>
+  </div>
 }
 
 function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system: SystemInfo }) {
@@ -120,34 +146,31 @@ function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system:
 
   return <div className="settings-subsection">
     <h3>Reclaim mirrored media</h3>
-    <p className="hint">
-      Remove local copies of files that every enabled restorable sink has already recorded.
-      Archive metadata and undo records stay, and no S3, WebDAV or local-sink objects are
-      deleted: the remote copies remain and files can be restored later. This pass works
-      whether or not automatic reclamation is on.
-    </p>
+    <InfoTip label="About reclaiming mirrored media">
+      <p>Removes local copies of files that every enabled restorable sink has already recorded. Archive
+        metadata and undo records stay, and no S3, WebDAV or local-sink objects are deleted: the remote
+        copies remain and files can be restored later. This pass works whether or not automatic
+        reclamation is on.</p>
+      <p>A file qualifies only when every enabled restorable sink records the exact same role, hash and
+        key, so a post with an unmirrored edit keeps the files its sinks do not have yet.</p>
+      {retentionDays > 0
+        ? <p>The worker reclaims eligible local copies every 6 hours for posts confirmed sent at least
+          {' '}{plural(retentionDays, 'day')} ago. Change <code>[storage] prune_sent_after_days</code> in
+          {' '}<code>config.toml</code>; turning it off stops future sweeps but does not bring files back.</p>
+        : <p>Uploading to S3, WebDAV or a local folder mirrors the files and does not delete the local
+          copies. Automatic reclamation is off by default; set
+          {' '}<code>[storage] prune_sent_after_days</code> in <code>config.toml</code> to opt in. This page
+          never enables it.</p>}
+      <p>A file is reclaimed only after the post's latest confirmed send is at least the selected number
+        of days old, no delivery or job for the post is in flight, every enabled restorable sink has
+        completed the upload, and a restored post has been local for 14 days.</p>
+    </InfoTip>
     <div className="setting-row">
-      <div>
-        <strong>Automatic reclamation</strong>
-        <p className="hint">
-          {retentionDays > 0
-            ? <>The worker reclaims eligible local copies every 6 hours for posts confirmed sent at least
-              {' '}{plural(retentionDays, 'day')} ago. Change <code>[storage] prune_sent_after_days</code> in
-              {' '}<code>config.toml</code>; turning it off stops future sweeps but does not bring files back.</>
-            : <>Uploading to S3, WebDAV or a local folder mirrors the files and does not delete the local
-              copies. Automatic reclamation is off by default; set
-              {' '}<code>[storage] prune_sent_after_days</code> in <code>config.toml</code> to opt in. This page
-              never enables it.</>}
-        </p>
-      </div>
+      <strong>Automatic reclamation</strong>
       <Badge tone={retentionDays > 0 ? 'green' : undefined}>
         {retentionDays > 0 ? 'After ' + plural(retentionDays, 'day') : 'Off'}
       </Badge>
     </div>
-    <p className="hint">
-      A file qualifies only when every enabled restorable sink records the exact same role, hash and
-      key, so a post with an unmirrored edit keeps the files its sinks do not have yet.
-    </p>
     {noSinks
       ? <p className="hint">
         Reclamation is unavailable because no restorable sink is enabled. Enable a local, WebDAV or S3
@@ -176,11 +199,7 @@ function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system:
         entry. Run <code>nujijushi storage sync --refresh</code> to rebuild the ledger, then preview
         again; their local copies are not treated as safely remote until then.
       </p>}
-      {!noSinks && report.posts === 0 && <p className="hint">
-        No eligible candidates yet. A file is reclaimed only after the post's latest confirmed send is
-        at least the selected number of days old, no delivery or job for the post is in flight, every
-        enabled restorable sink has completed the upload, and a restored post has been local for 14 days.
-      </p>}
+      {!noSinks && report.posts === 0 && <p className="hint">No eligible candidates yet.</p>}
       <ActionForm action="/storage/prune" fields={preview.confirmation} onSaved={() => setPreview(undefined)}
         data-confirm="Reclaim the local copies of these mirrored files? Every enabled restorable sink keeps the remote originals and archive metadata; no S3 objects are deleted. Restore from a sink to bring a file back.">
         <button type="submit" className="danger" disabled={active || noSinks || report.posts === 0}>
@@ -219,11 +238,12 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
 
   return <div className="settings-subsection">
     <h3>Undo-history cleanup</h3>
-    <p className="hint">
-      Keep the edited gallery of confirmed sent posts and remove the local originals and intermediate
-      versions retained only for undo. This is not an offload to S3: it uploads nothing and deletes no
-      remote objects, and it can remove undo originals before any sink has archived them.
-    </p>
+    <InfoTip label="About undo-history cleanup">
+      <p>Keeps the edited gallery of confirmed sent posts and removes the local originals and
+        intermediate versions retained only for undo.</p>
+      <p>This is not an offload to S3: it uploads nothing and deletes no remote objects, and it can
+        remove undo originals before any sink has archived them.</p>
+    </InfoTip>
     <form className="post-tool-row" onSubmit={check}>
       <label htmlFor="settings-cleanup-days">Days since latest confirmed send</label>
       <div className="settings-control-row">
