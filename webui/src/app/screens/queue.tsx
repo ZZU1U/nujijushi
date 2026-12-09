@@ -3,6 +3,8 @@ import { api, expired, friendly, type ChannelsPage, type QueuePage, type QueueRo
 import { useActions } from '../../context'
 import { Badge } from '../../components/Badge'
 import { DeliveryActions } from '../../components/DeliveryActions'
+import { OperationResults } from '../../components/OperationResults'
+import { queueActivityEntries } from '../../components/QueueActivity'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
 import { AppLink, AppThumb, ConfirmSubmit, Empty } from '../components'
@@ -73,6 +75,8 @@ function LiveQueue({ data, reload }: {
 
   const flushing = activity.jobs.some((job) => job.kind === 'flush_channel'
     && (job.state === 'pending' || job.state === 'running'))
+  const entries = queueActivityEntries(activity,
+    (postId) => <AppLink to={'/posts/' + postId}>post #{postId}</AppLink>)
 
   return <div className="app-stack">
     <AppLink to="/queue" className="hint">← Queue</AppLink>
@@ -99,23 +103,8 @@ function LiveQueue({ data, reload }: {
       </ActionForm>
     </section>
 
-    {activity.jobs.length > 0 && <section className="app-panel">
-      <h2>Publishing</h2>
-      {activity.jobs.map((job) => <div key={job.id} className="app-row">
-        <Badge>{job.label}</Badge>
-        {job.total > 0 && <span className="hint">{job.progress}/{job.total}</span>}
-        {job.message && <span className="hint">{job.message}</span>}
-      </div>)}
-    </section>}
-
-    {activity.latest_attempt && <section className="app-panel">
-      <h2>Latest attempt</h2>
-      <div className="app-row">
-        <Badge tone={activity.latest_attempt.state === 'Sent' ? 'green' : 'red'}>{activity.latest_attempt.state}</Badge>
-        {activity.latest_attempt.post_id && <AppLink to={'/posts/' + activity.latest_attempt.post_id}>post #{activity.latest_attempt.post_id}</AppLink>}
-      </div>
-      {activity.latest_attempt.error && <p className="hint err">{activity.latest_attempt.error}</p>}
-    </section>}
+    {entries.length > 0 && <OperationResults title="Publishing activity" id="queue-publish-jobs"
+      headingLevel={2} entries={entries} />}
 
     {items.length === 0 ? <Empty>Empty. Queue posts from the posts screen.</Empty> : <div className="app-list">
       {items.map((item) => <QueueItem key={item.id} item={item} channel={channel} now={now} />)}

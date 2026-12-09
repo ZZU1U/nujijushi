@@ -3,6 +3,8 @@ import { Badge } from '../components/Badge'
 import { CompactError } from '../components/CompactError'
 import { DataTable, type Column } from '../components/DataTable'
 import { DeliveryActions } from '../components/DeliveryActions'
+import { OperationResults } from '../components/OperationResults'
+import { queueActivityEntries } from '../components/QueueActivity'
 import { ActionForm, PageLink } from '../ui'
 import { Thumbnail } from '../components/Thumbnail'
 import { channelPath, postPath } from '../routes'
@@ -14,10 +16,11 @@ import { ACTION } from '../labels'
 export function Queue({ data }: { data: QueuePage }) {
   const { channel, activity, items, eta_hint } = data
   const now = useNow(10_000)
-  const attempt = activity.latest_attempt
   const channelRoot = channelPath(channel.id)
   const flushing = activity.jobs.some((job) => job.kind === 'flush_channel'
     && (job.state === 'pending' || job.state === 'running'))
+  const entries = queueActivityEntries(activity,
+    (postId) => <PageLink href={postPath(postId)}>post #{postId}</PageLink>)
   return <section className="panel" data-queue-revision={activity.revision}>
     <h2>Queue · {channel.title} <span className="hint">{channel.tg_id}</span></h2>
     <p className="hint">
@@ -34,20 +37,8 @@ export function Queue({ data }: { data: QueuePage }) {
       data-confirm={`Publish all queued posts to ${channel.title} (${channel.tg_id}) now? This ignores the schedule and daily cap.`}>
       <button className="small" type="submit" disabled={activity.queued === 0 || flushing}>Flush queue</button>
     </ActionForm>
-    {attempt && <p className="queue-attempt">
-      Latest send attempt{attempt.post_id && <> for <PageLink href={postPath(attempt.post_id)}>post #{attempt.post_id}</PageLink></>}
-      {' '}<Badge tone={attempt.state === 'Sent' ? 'green' : 'red'}>{attempt.state}</Badge>
-      {attempt.error && <span className="hint">{attempt.error}</span>}
-    </p>}
-    {activity.jobs.length > 0 && <ul id="queue-publish-jobs" className="queue-jobs">
-      {activity.jobs.map((job) => <li key={job.id} data-publish-job={job.id}>
-        <span>{job.queue_id ? 'Queue item #' + job.queue_id : job.kind === 'flush_channel' ? 'Flush queue' : 'Publish next'}</span>
-        <Badge tone={job.state === 'failed' ? 'red' : undefined} data-live-state={job.state}>{job.label}</Badge>
-        {job.kind === 'flush_channel' && job.state === 'running' && job.total > 0 &&
-          <span className="hint">{job.progress}/{job.total} processed</span>}
-        {job.message && (job.state === 'failed' ? <CompactError message={job.message} /> : <span className="hint">{job.message}</span>)}
-      </li>)}
-    </ul>}
+    {entries.length > 0 && <OperationResults title="Publishing activity" id="queue-publish-jobs"
+      headingLevel={3} entries={entries} />}
     <QueueTable channel={channel} activity={activity} items={items} now={now} />
     {items.length > 0 && <p className="hint">
       <b>Order</b> is the scheduler's projected pick order; <b>Est.</b> is when that post would

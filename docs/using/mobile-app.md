@@ -2,6 +2,8 @@
 
 The bundled frontend has a second, phone-first admin entry at `/app`. With a base path it lives at `/archive/app`. The desktop admin stays at `/`; below 640px it shows an **Open the mobile app** banner because its tables are designed for a wide screen. Admins get the same archive tools as the desktop UI, so imports, review, queues and publishing keep working the same way. The import form can also pick a channel and priority: the imported posts are queued there when the import finishes. Guests land on **Browse**, the catalogue of what the channels already published, with their own submissions and rating on a second tab. The post-detail artwork section has a **thumbnails only** chip that switches images (and video posters) to archive thumbnails; it shares the preference with the desktop gallery.
 
+In a channel queue, **Publishing activity** shows the latest delivery attempt and recent publish jobs in separate rows. Running flushes show progress, and you can tap an error to open its full message without leaving the queue.
+
 ## Open it
 
 * In a browser, open `https://your-host/app` (or `https://your-host/archive/app` with `[web] base_path`) and sign in with the UI token.

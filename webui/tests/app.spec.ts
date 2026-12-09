@@ -386,6 +386,34 @@ test.describe('with touch input', () => {
     await message.tap()
     await expect(page.getByRole('tooltip')).toBeHidden()
   })
+
+  test('publishing activity keeps status, progress, and errors readable on a phone', async ({ page }) => {
+    const error = 'Telegram did not confirm delivery. ' + 'x'.repeat(240) + ' End of details.'
+    await page.route('**/api/v1/channels/1/queue', async (route) => {
+      const response = await route.fetch()
+      const data = await response.json()
+      data.activity.latest_attempt = { id: 1, post_id: 1, state: 'Delivery unconfirmed', error }
+      data.activity.jobs = [{ id: 2, kind: 'flush_channel', queue_id: null, label: 'Running',
+        state: 'running', message: null, progress: 2, total: 3 }]
+      await route.fulfill({ response, json: data })
+    })
+    await page.goto(base + '/app/queue/1')
+    await page.getByLabel(/token/i).fill(token)
+    await page.getByRole('button', { name: /sign in/i }).tap()
+
+    const activity = page.getByRole('region', { name: 'Publishing activity' })
+    await expect(activity.getByRole('listitem')).toHaveCount(2)
+    const attempt = activity.getByRole('listitem').filter({ hasText: 'Delivery unconfirmed' })
+    await expect(attempt).toHaveAttribute('data-tone', 'warning')
+    await expect(attempt.getByRole('link', { name: /post #1/i })).toHaveAttribute('href', '/app/posts/1')
+    const flush = activity.getByRole('listitem').filter({ hasText: 'Flush queue' })
+    await expect(flush).toHaveAttribute('data-tone', 'active')
+    await expect(flush.getByRole('progressbar')).toHaveAttribute('value', '2')
+    await expect(flush.getByRole('progressbar')).toHaveAttribute('max', '3')
+    await attempt.getByRole('button', { name: 'Full error message' }).tap()
+    await expect(attempt.getByRole('tooltip')).toContainText('End of details.')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  })
 })
 
 test('queue actions refresh the queue', async ({ page }) => {

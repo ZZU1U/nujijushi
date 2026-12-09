@@ -124,8 +124,6 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   main .panel { min-width: 0; }
 }
 
-.queue-jobs { list-style: none; padding: 0; margin: .75rem 0; }
-.queue-jobs li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .55rem; padding: .3rem 0; }
 .queue-connection { text-align: center; color: var(--muted); padding: .3rem .75rem; font-size: .85rem; }
 
 @media (prefers-reduced-motion: no-preference) {

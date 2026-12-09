@@ -1,0 +1,115 @@
+.operation-results {
+  margin-block: .85rem;
+  padding: .65rem;
+  min-inline-size: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+
+.operation-results .operation-results-heading {
+  margin: 0 .1rem .5rem;
+  color: var(--muted);
+  font-size: .73rem;
+  font-weight: 650;
+  letter-spacing: .045em;
+  text-transform: uppercase;
+}
+
+.operation-results-list {
+  display: grid;
+  gap: .35rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.operation-result {
+  --result-color: var(--muted);
+  --result-indent: 2rem;
+  min-inline-size: 0;
+  padding: .45rem .55rem;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid color-mix(in srgb, var(--result-color) 75%, var(--line));
+  border-radius: 6px;
+  background: var(--panel);
+}
+.operation-result[data-tone="active"] { --result-color: var(--accent); }
+.operation-result[data-tone="success"] { --result-color: var(--ok); }
+.operation-result[data-tone="warning"] { --result-color: var(--amber); }
+.operation-result[data-tone="danger"] { --result-color: var(--err); }
+
+.operation-result-header {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .5rem;
+}
+
+.operation-result-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--result-color) 12%, var(--panel));
+  color: var(--result-color);
+}
+
+.operation-result-title {
+  color: var(--text);
+  font-size: .86rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.operation-result-status {
+  max-inline-size: 10rem;
+  padding: .1rem .5rem;
+  border: 1px solid color-mix(in srgb, var(--result-color) 37%, var(--line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--result-color) 11%, var(--panel));
+  color: var(--result-color);
+  font-size: .72rem;
+  font-weight: 650;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.operation-result-body {
+  display: grid;
+  gap: .3rem;
+  padding-inline-start: var(--result-indent);
+  margin-block-start: .2rem;
+  font-size: .78rem;
+  overflow-wrap: anywhere;
+}
+.operation-result-meta { color: var(--muted); }
+.operation-result-message { min-inline-size: 0; white-space: pre-wrap; }
+.operation-result-message .compact-error-line { max-inline-size: 100%; color: var(--result-color); }
+
+.operation-result-progress {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.operation-result-progress progress {
+  inline-size: min(12rem, 55%);
+  block-size: .4rem;
+  appearance: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: var(--panel-2);
+  accent-color: var(--result-color);
+}
+.operation-result-progress progress::-webkit-progress-bar { background: var(--panel-2); }
+.operation-result-progress progress::-webkit-progress-value { background: var(--result-color); }
+.operation-result-progress progress::-moz-progress-bar { background: var(--result-color); }
+
+@media (max-width: 430px) {
+  .operation-result { --result-indent: 0rem; }
+  .operation-result-status { max-inline-size: 7rem; }
+}

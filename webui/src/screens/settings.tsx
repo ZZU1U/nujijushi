@@ -1,16 +1,18 @@
 import { useState, type FormEvent } from 'react'
-import { ActionForm, JobProgress, useActions, PageLink } from '../ui'
+import { ActionForm, useActions, PageLink } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { InfoTip } from '../components/InfoTip'
+import { OperationResults, type OperationResult } from '../components/OperationResults'
 import { Switch } from '../components/Switch'
 import { Badge } from '../components/Badge'
 import {
   api, expired, friendly,
-  type CleanupPreview, type PrunePreview, type SettingsPage, type SystemInfo,
+  type CleanupPreview, type Job, type PrunePreview, type SettingsPage, type SystemInfo,
 } from '../api'
 import { useThumbnailsOnly } from '../preferences'
 import { plural } from '../utils'
-import { formatDateTime } from '../time'
+import { jobStateLabel } from '../labels'
+import { formatDateTime, formatShortDateTime } from '../time'
 import { SettingsStorage } from './settings_storage'
 
 const archiveBytes = new Intl.NumberFormat(undefined, { notation: 'compact', style: 'unit', unit: 'byte' })
@@ -83,6 +85,29 @@ function Maintenance({ data }: { data: SettingsPage }) {
     <StoragePrune job={data.prune_job} system={data.system} />
     <StorageCleanup job={data.cleanup_job} />
   </section>
+}
+
+// One entry per stored job, reusing the Jobs page wording so the Settings
+// summary cannot drift from the job it describes.
+function latestRunEntry(title: string, job: Job): OperationResult {
+  const tone = job.state === 'done' ? 'success'
+    : job.state === 'failed' ? 'danger'
+      : job.active ? 'active' : 'neutral'
+  const when = job.active
+    ? job.started_at
+      ? 'Started ' + formatShortDateTime(job.started_at)
+      : 'Queued ' + formatShortDateTime(job.created_at)
+    : job.finished_at ? 'Finished ' + formatShortDateTime(job.finished_at) : null
+  return {
+    id: job.id,
+    title,
+    status: jobStateLabel(job.state),
+    tone,
+    message: job.message,
+    meta: when ?? undefined,
+    progress: job.active && job.total > 0 ? { completed: job.progress, total: job.total } : undefined,
+    liveState: job.active ? job.state : undefined,
+  }
 }
 
 // Manual upload of pending mirrors, moved here from the dashboard. Hidden without
@@ -207,7 +232,8 @@ function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system:
         </button>
       </ActionForm>
     </div>}
-    {currentJob && <JobProgress initial={currentJob} />}
+    {currentJob && <OperationResults headingLevel={4} title="Latest run"
+      entries={[latestRunEntry('Reclaim mirrored media', currentJob)]} />}
     <p className="hint">Reclamation runs as a background job; follow it on <PageLink href="/jobs">Jobs</PageLink>.</p>
   </div>
 }
@@ -261,7 +287,8 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
         <button type="submit" className="danger" disabled={active || (preview.posts === 0 && preview.files === 0)}>Apply cleanup</button>
       </ActionForm>
     </div>}
-    {currentJob && <JobProgress initial={currentJob} />}
+    {currentJob && <OperationResults headingLevel={4} title="Latest run"
+      entries={[latestRunEntry('Undo-history cleanup', currentJob)]} />}
     <p className="hint">Cleanup runs as a background job; follow it on <PageLink href="/jobs">Jobs</PageLink>.</p>
   </div>
 }

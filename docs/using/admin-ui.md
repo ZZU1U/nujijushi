@@ -16,6 +16,8 @@ Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, 
 
 Archive defaults need **Save defaults**. Browser preferences apply immediately and are stored in this browser only. When a storage sink is configured, use **Maintenance → Pending uploads** rather than the dashboard to queue mirror uploads; follow the result via **View storage jobs**. Other maintenance actions also run as background jobs. System groups build, scheduler, Telegram, access, storage and instance details into cards and never prints tokens or proxy credentials.
 
+**Reclaim mirrored media** and **Undo-history cleanup** show a **Latest run** panel after a job is queued. It separates the status, progress and result, and updates while the job runs. Hover, focus or tap a failed result to read the full details.
+
 **Storage usage** separates total, used and available space on the server volume that holds the archive home from the archive's own local footprint. The latter counts media, thumbnails, the database and staging files, not exports or remote mirrors. Use **Refresh** to request a new reading after importing, reclaiming or cleaning up files. Readings are cached briefly to avoid repeatedly scanning the archive.
 
 Small circled **i** icons next to Settings headings hold explanations for the controls, like the help on **Users**. Hover to open one, or click or press Enter to pin it open; Escape or an outside click closes it. Blocking conditions and confirmation prompts stay visible when they matter.
@@ -65,6 +67,8 @@ Open a channel's editor and choose **Remove channel…**. The confirmation lists
 The bottom of a channel's editor summarizes successful and failed sends over the last 7 and 30 days and lists the last ten attempts. Each attempt links to the post and, when Telegram returned a message id, to the delivered message (private channels use the `t.me/c/…` form). The channel recorded with the attempt is used, so the links stay correct after the channel's id or username changes.
 
 ## Queue projection and previews
+
+**Publishing activity** in a channel queue separates the latest Telegram send attempt from the recent publish and flush jobs. Look at the send attempt to see whether delivery was **Sent**, **Failed**, or **Delivery unconfirmed**; a **Finished** job does not necessarily mean a post was sent. A running flush shows how many posts it has processed. Hover, focus or tap an error to see its full message.
 
 The queue's **Order** column is the scheduler's projected pick order; **Est.** is the time at that pick if nobody interferes. The actual draw is fresh at send time. Queue, preview, caption and channel-activity times use the channel's timezone; the queue's **Added** column is your local time. Times use a 24-hour clock. Long queues scroll with the page rather than inside a fixed-height box. The next-slots preview includes the first four outgoing artwork thumbnails per slot, with the NSFW reveal treatment.
 
