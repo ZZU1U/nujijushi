@@ -14,6 +14,8 @@ To fit an existing video for publishing, submit `POST /api/v1/posts/{post_id}/me
 
 `GET /api/v1/posts/{post_id}` includes `remote_only` on media with no local full-size copy. The `can_open_full_size` flag is true when the file is local or an enabled restorable sink has a copy on record. The authenticated `GET /media/{hash}` route serves the local file first, or reads and verifies the recorded mirror copy without restoring it locally. The `hidden` flag controls inclusion in outgoing copies, not whether an admin can view the file.
 
+`GET /api/v1/posts?ai=yes` lists AI-generated posts; `ai=no` excludes them. Cards and post details expose `ai_generated`. For an identified artist, a post's `artist_tags` lists the shared tags, and tag provenance includes an `artist` flag. `POST /api/v1/posts/{post_id}/tags` with `csrf`, `action=replace_artist_tags`, and a comma-separated `tags` field replaces the artist's list. Submit an empty `tags` field to clear it.
+
 Recurring-media rules hide one exact file for one artist automatically. `POST /api/v1/recurring` takes `csrf`, `post_id`, and `blob_hash` (a 64-hex content hash present in that post) and records the rule for the post's author, hides the file in that author's existing and future posts, and suppresses its duplicate pairs. `DELETE /api/v1/recurring` takes `csrf`, `blob_hash`, and `author_id` to stop the rule (existing hides stay). `GET /api/v1/recurring` returns `{ "rules": [ { "blob_hash", "author_id", "author_name", "created_at", "thumb" } ] }`, where `thumb` says whether a thumbnail is on disk. The authenticated `GET /api/v1/duplicates` payload carries the same `recurring` list.
 
 

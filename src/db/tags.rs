@@ -7,6 +7,8 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::error::Result;
 use crate::model::TagRuleAction;
 
+pub const AI_GENERATED: &str = "ai_generated";
+
 /// Canonical archive tag form: lowercase, trimmed, spaces to `_`.
 pub fn normalize(raw: &str) -> Option<String> {
     let cleaned: String = raw
@@ -47,7 +49,11 @@ pub fn normalize(raw: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.len() > 48 || trimmed.chars().all(|c| c == '_') {
         return None;
     }
-    Some(trimmed.to_string())
+    let canonical = match trimmed {
+        "aigenerated" | "ai_generated_art" | "ai生成" | "ai生成作品" => AI_GENERATED,
+        _ => trimmed,
+    };
+    Some(canonical.to_string())
 }
 
 /// Normalize a list: drop invalid, dedupe, preserve order.
@@ -84,10 +90,14 @@ pub fn load_aliases(conn: &Connection) -> Result<HashMap<String, String>> {
 pub fn apply_aliases(tags: Vec<String>, aliases: &HashMap<String, String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for tag in tags {
-        let mapped = aliases
-            .get(&tag)
-            .and_then(|to| normalize(to))
-            .unwrap_or(tag);
+        let mapped = if tag == AI_GENERATED {
+            tag
+        } else {
+            aliases
+                .get(&tag)
+                .and_then(|to| normalize(to))
+                .unwrap_or(tag)
+        };
         if !out.contains(&mapped) {
             out.push(mapped);
         }
@@ -98,6 +108,11 @@ pub fn apply_aliases(tags: Vec<String>, aliases: &HashMap<String, String>) -> Ve
 pub fn set_alias(conn: &Connection, from: &str, to: &str) -> Result<()> {
     let from = normalize(from).unwrap_or_else(|| from.trim().to_lowercase());
     let to = normalize(to).unwrap_or_else(|| to.trim().to_lowercase());
+    if from == AI_GENERATED {
+        return Err(crate::error::Error::invalid(
+            "ai_generated is a reserved tag",
+        ));
+    }
     conn.execute(
         "INSERT INTO tag_aliases (from_tag, to_tag) VALUES (?1, ?2)
          ON CONFLICT (from_tag) DO UPDATE SET to_tag = excluded.to_tag",
@@ -198,20 +213,80 @@ pub fn add_manual(conn: &Connection, post_id: i64, raw: &[String]) -> Result<()>
 }
 
 pub(crate) fn add_post_tags(conn: &mut Connection, post_id: i64, raw: &str) -> Result<()> {
+    let tags = parse_tag_input(raw)?;
+    if tags.is_empty() {
+        return Err(crate::error::Error::invalid("Enter at least one tag"));
+    }
+    super::transaction(conn, |conn| {
+        super::posts::get(conn, post_id)?;
+        add_manual(conn, post_id, &tags)
+    })
+}
+
+fn parse_tag_input(raw: &str) -> Result<Vec<String>> {
     let tags: Vec<_> = raw
         .split([',', '\n'])
         .map(str::trim)
         .filter(|tag| !tag.is_empty())
         .map(str::to_owned)
         .collect();
-    if tags.is_empty() || tags.iter().any(|tag| normalize(tag).is_none()) {
+    if tags.iter().any(|tag| normalize(tag).is_none()) {
         return Err(crate::error::Error::invalid(
             "Enter valid tags of up to 48 bytes",
         ));
     }
+    Ok(tags)
+}
+
+/// A placeholder author can be shared by unrelated posts from the same source.
+pub(crate) fn is_taggable_artist(source: &str, source_id: &str) -> bool {
+    !source_id.is_empty()
+        && source_id != "unknown"
+        && !(source == "telegram" && source_id.starts_with("hidden:"))
+}
+
+pub(crate) fn for_artist(conn: &Connection, author_id: i64) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.name FROM artist_tags at JOIN tags t ON t.id = at.tag_id
+         WHERE at.author_id = ?1 ORDER BY t.name",
+    )?;
+    let rows = stmt.query_map([author_id], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn replace_artist_tags(conn: &mut Connection, post_id: i64, raw: &str) -> Result<()> {
+    let tags = parse_tag_input(raw)?;
     super::transaction(conn, |conn| {
-        super::posts::get(conn, post_id)?;
-        add_manual(conn, post_id, &tags)
+        let author = conn
+            .query_row(
+                "SELECT a.id, a.source, a.source_id FROM posts p
+             JOIN authors a ON a.id = p.author_id WHERE p.id = ?1",
+                [post_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (author_id, _, _) = author
+            .filter(|(_, source, source_id)| is_taggable_artist(source, source_id))
+            .ok_or_else(|| crate::error::Error::invalid("This post has no identified artist"))?;
+        let mut aliases = load_aliases(conn)?;
+        for name in for_artist(conn, author_id)? {
+            aliases.remove(&name);
+        }
+        let names = apply_aliases(normalize_all(tags), &aliases);
+        conn.execute("DELETE FROM artist_tags WHERE author_id = ?1", [author_id])?;
+        for name in names {
+            conn.execute(
+                "INSERT INTO artist_tags (author_id, tag_id) VALUES (?1, ?2)",
+                rusqlite::params![author_id, upsert_tag(conn, &name)?],
+            )?;
+        }
+        Ok(())
     })
 }
 
@@ -262,7 +337,9 @@ pub fn remove(conn: &Connection, post_id: i64, raw: &[String]) -> Result<()> {
     let aliases = load_aliases(conn)?;
     let active = provenance(conn, post_id)?;
     for name in normalize_all(raw) {
-        let canonical = aliases.get(&name).and_then(|to| normalize(to));
+        let canonical = (name != AI_GENERATED)
+            .then(|| aliases.get(&name).and_then(|to| normalize(to)))
+            .flatten();
         let tag = active.iter().find(|tag| tag.name == name).or_else(|| {
             let canonical = canonical.as_deref()?;
             active.iter().find(|tag| tag.name == canonical)
@@ -306,13 +383,14 @@ pub struct TagProvenance {
     pub name: String,
     pub source: bool,
     pub manual: bool,
+    pub artist: bool,
 }
 
 pub fn provenance(conn: &Connection, post_id: i64) -> Result<Vec<TagProvenance>> {
     let mut stmt = conn.prepare(
-        "SELECT pt.tag_id, t.name, pt.source, pt.manual
+        "SELECT pt.tag_id, t.name, pt.source, pt.manual, pt.artist
          FROM active_post_tags pt JOIN tags t ON t.id = pt.tag_id
-         WHERE pt.post_id = ?1 ORDER BY pt.position",
+         WHERE pt.post_id = ?1 ORDER BY pt.position, pt.tag_id",
     )?;
     let rows = stmt.query_map([post_id], |row| {
         Ok(TagProvenance {
@@ -320,6 +398,7 @@ pub fn provenance(conn: &Connection, post_id: i64) -> Result<Vec<TagProvenance>>
             name: row.get(1)?,
             source: row.get(2)?,
             manual: row.get(3)?,
+            artist: row.get(4)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -348,7 +427,7 @@ pub fn removals(conn: &Connection, post_id: i64) -> Result<Vec<TagRemoval>> {
 pub fn for_post(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT t.name FROM active_post_tags pt JOIN tags t ON t.id = pt.tag_id
-         WHERE pt.post_id = ?1 ORDER BY pt.position",
+         WHERE pt.post_id = ?1 ORDER BY pt.position, pt.tag_id",
     )?;
     let rows = stmt.query_map([post_id], |row| row.get::<_, String>(0))?;
     let mut out = Vec::new();
@@ -368,11 +447,13 @@ pub fn card_tags(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, String)>> {
             SELECT post_id, tag_id, MIN(position) AS position FROM visible_post_tag_links
             WHERE post_id IN ({slots}) GROUP BY post_id, tag_id
          ), ranked AS (
-            SELECT post_id, tag_id, ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY position) AS rank
-            FROM visible
+            SELECT v.post_id, t.name, t.name = '{AI_GENERATED}' AS important,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY v.post_id, t.name = '{AI_GENERATED}' ORDER BY v.position, v.tag_id
+                   ) AS rank
+            FROM visible v JOIN tags t ON t.id = v.tag_id
          )
-         SELECT ranked.post_id, t.name FROM ranked JOIN tags t ON t.id = ranked.tag_id
-         WHERE rank <= 3 ORDER BY ranked.post_id, rank"
+         SELECT post_id, name FROM ranked WHERE rank <= 3 ORDER BY post_id, important DESC, rank"
     ))?;
     Ok(stmt
         .query_map(rusqlite::params_from_iter(ids), |row| {
@@ -461,6 +542,14 @@ mod tests {
         aliases.insert("twt".to_string(), "twitter".to_string());
         let mapped = apply_aliases(vec!["artwork".into(), "art".into(), "twt".into()], &aliases);
         assert_eq!(mapped, vec!["art", "twitter"]);
+    }
+
+    #[test]
+    fn explicit_ai_spellings_are_reserved_and_not_remapped() {
+        let tags = normalize_all(["AI-generated", "#AIGenerated", "AI生成作品", "AI art"]);
+        assert_eq!(tags, [AI_GENERATED, "ai_art"]);
+        let aliases = HashMap::from([(AI_GENERATED.into(), "other".into())]);
+        assert_eq!(apply_aliases(tags, &aliases), [AI_GENERATED, "ai_art"]);
     }
 
     #[test]

@@ -41,6 +41,7 @@ pub struct PostFilter {
     pub tag: Option<String>,
     #[serde(default)]
     pub nsfw: Option<String>,
+    pub ai: Option<String>,
     /// `yes` = only posts already out, `all` = include them; absent = hide them.
     #[serde(default)]
     pub sent: Option<String>,
@@ -85,6 +86,7 @@ impl PostFilter {
             ("state", &self.state),
             ("source", &self.source),
             ("nsfw", &self.nsfw),
+            ("ai", &self.ai),
             ("sent", &self.sent),
         ] {
             if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {

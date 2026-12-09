@@ -331,6 +331,17 @@ td.mini img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; 
 .badge.red { color: var(--err); border-color: var(--err-line); }
 .badge.corner { position: absolute; top: .4rem; right: .4rem; background: var(--corner-bg); }
 .badge.accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.badge.ai-badge {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+  padding: .18rem .55rem;
+  font-size: .79rem;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.badge.ai-corner { position: absolute; top: .35rem; left: .35rem; }
 /* a submitter who is not an admin: the one thing worth reading at a glance */
 .badge.amber { color: var(--amber); border-color: var(--amber-line); background: color-mix(in srgb, var(--amber) 10%, transparent); font-weight: 600; }
 /* curation state: "new" needs a look, "approved" is done, "rejected" is final */

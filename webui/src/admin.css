@@ -770,3 +770,21 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   padding: .7rem 1rem;
   font-size: 1.02rem;
 }
+
+/* Clear the post pick checkbox in the card's top-left corner. */
+.badge.ai-corner { left: 2.35rem; }
+.filters .filter-ai { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.post-chip[data-artist] { border-style: dashed; }
+.post-chip .tag-origin { color: var(--muted); font-size: .62rem; text-transform: uppercase; letter-spacing: .04em; }
+.post-heading-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.artist-tags { margin-top: .8rem; border-top: 1px solid var(--line); padding-top: .65rem; }
+.artist-tags h3 {
+  margin: 0 0 .3rem;
+  font-size: .78rem;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--muted);
+}
+.artist-tags-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.artist-tags-form input { flex: 1 1 12rem; min-width: 0; }
+.ai-mark-form { display: inline-flex; }

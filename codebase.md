@@ -38,7 +38,7 @@ pub struct AppState {
 See [.env.example](.env.example) for environment overrides. `AppState::open` creates
 the home layout, opens and migrates the DB, and builds the blob store and renderer.
 
-## Data model (SQLite, schema v31 via `PRAGMA user_version`)
+## Data model (SQLite, schema v32 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -67,6 +67,7 @@ the home layout, opens and migrates the DB, and builds the blob store and render
 | `0029_job_timing.sql` | `jobs` | worker start and finish timestamps, separate from submission and the latest progress update |
 | `0030_watch_batch_cap.sql` | `watched_sources` | widen the first-check limit to 1–3000 while preserving checkpoints and children |
 | `0031_recurring_media.sql` | `recurring_media` | author-scoped exact blobs that are auto-hidden from outgoing copies and excluded from duplicate review |
+| `0032_artist_tags.sql` | `artist_tags`, `visible_post_tag_links`, `active_post_tags` | live artist tag inheritance, canonical AI-generated tag and Pixiv metadata backfill |
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. SQLite
@@ -235,6 +236,8 @@ description, hashtags, source link, nsfw/spoiler flags), `Renderer::render` appl
 channel's template, `truncate::fit_caption` clips to 1024 characters and closes any tag it
 cut through. The bundled Default, Compact, and Detailed presets live in
 `templates/captions/`. A channel can also supply its own inline template.
+The canonical `ai_generated` tag is an independent caption disclosure, included before
+the template body so regular tag limits and tail clipping cannot remove it.
 
 ## Flow 3 — the web UI
 

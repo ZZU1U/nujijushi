@@ -89,6 +89,31 @@ pub(super) fn add_title_tags(mut tags: Vec<String>, title: Option<&str>) -> Vec<
     tags
 }
 
+/// Mark a post as AI-generated. Pixiv reports the flag explicitly; this tag is
+/// kept out of the caption's regular tag budget and disclosed separately.
+pub(super) fn mark_ai_generated(tags: &mut Vec<String>) {
+    if !tags.iter().any(|tag| tag == tags::AI_GENERATED) {
+        tags.push(tags::AI_GENERATED.to_string());
+    }
+}
+
+/// Pixiv's AI flag in gallery-dl metadata or a stored native API body. Only the
+/// platform's explicit value counts (`2`); names and descriptions are not
+/// evidence.
+pub(super) fn pixiv_ai_generated(meta: &Value) -> bool {
+    ["illust_ai_type", "ai_type", "aiType"]
+        .iter()
+        .any(|key| json_integer(meta.get(*key)) == Some(2))
+}
+
+fn json_integer(value: Option<&Value>) -> Option<i64> {
+    match value? {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
 fn first_string(value: &Value, keys: &[&str]) -> Option<String> {
     for key in keys {
         match value.get(*key) {
@@ -548,6 +573,9 @@ pub fn from_gallery_metadata(
         ],
     );
     post.tags = add_title_tags(tags, post.title.as_deref());
+    if source == "pixiv" && pixiv_ai_generated(meta) {
+        mark_ai_generated(&mut post.tags);
+    }
 
     // rating: explicit field first, then flags, then tag heuristics
     let mut rating = first_string(meta, &["rating", "x_restrict", "safety", "rating_general"])
@@ -851,6 +879,65 @@ mod tests {
         assert!(post.tags.contains(&"landscape".to_string()));
         assert_eq!(post.description.as_deref(), Some("a warm evening"));
         assert!(post.posted_at.is_some());
+    }
+
+    #[test]
+    fn pixiv_ai_flag_is_explicit_and_never_guessed() {
+        for key in ["illust_ai_type", "ai_type", "aiType"] {
+            let mut meta = json!({"category": "pixiv", "id": 123});
+            meta[key] = json!(2);
+            let post = from_gallery_metadata(&meta, vec![], "pixiv", None).unwrap();
+            assert!(
+                post.tags.contains(&tags::AI_GENERATED.to_string()),
+                "{key} == 2 should mark the post"
+            );
+        }
+        for key in ["illust_ai_type", "ai_type", "aiType"] {
+            for value in [json!(0), json!(1), json!("0"), json!("1"), json!(null)] {
+                let label = value.to_string();
+                let mut meta = json!({"category": "pixiv", "id": 123});
+                meta[key] = value;
+                let post = from_gallery_metadata(&meta, vec![], "pixiv", None).unwrap();
+                assert!(
+                    !post.tags.contains(&tags::AI_GENERATED.to_string()),
+                    "{key} = {label} is not a signal"
+                );
+            }
+        }
+        // Wording alone is not evidence.
+        let meta = json!({
+            "category": "pixiv",
+            "id": 123,
+            "title": "AI generated",
+            "caption": "made with an AI workflow",
+            "tags": ["aiart"]
+        });
+        let post = from_gallery_metadata(&meta, vec![], "pixiv", None).unwrap();
+        assert!(!post.tags.contains(&tags::AI_GENERATED.to_string()));
+        // An explicit flag on another source is not a Pixiv AI signal.
+        let meta = json!({"category": "twitter", "tweet_id": 9, "aiType": 2});
+        let post = from_gallery_metadata(&meta, vec![], "twitter", None).unwrap();
+        assert!(!post.tags.contains(&tags::AI_GENERATED.to_string()));
+    }
+
+    #[test]
+    fn pixiv_ai_flag_does_not_duplicate_a_source_tag() {
+        let meta = json!({
+            "category": "pixiv",
+            "id": 123,
+            "illust_ai_type": 2,
+            "tags": ["AI generated", "original"]
+        });
+        let post = from_gallery_metadata(&meta, vec![], "pixiv", None).unwrap();
+        assert_eq!(
+            post.tags
+                .iter()
+                .filter(|tag| *tag == tags::AI_GENERATED)
+                .count(),
+            1,
+            "{:?}",
+            post.tags
+        );
     }
 
     #[test]

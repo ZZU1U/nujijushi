@@ -605,6 +605,183 @@ async fn catalogue_filters_search_tags_and_dates_with_a_stable_cursor() {
 }
 
 #[tokio::test]
+async fn catalogue_marks_and_hides_ai_generated_posts() {
+    let harness = harness();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    harness
+        .state
+        .db
+        .with(|conn| {
+            let manual = post_with_media(
+                &harness,
+                conn,
+                1,
+                Rating::Sfw,
+                PostState::Approved,
+                tags::AI_GENERATED,
+            );
+            deliver(
+                conn,
+                public,
+                manual,
+                101,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 12, 0),
+            );
+            // The artist carries the tag; the post itself only has a subject tag.
+            let inherited = post_with_media(
+                &harness,
+                conn,
+                2,
+                Rating::Sfw,
+                PostState::Approved,
+                "cityscape",
+            );
+            conn.execute(
+                "INSERT OR IGNORE INTO artist_tags (author_id, tag_id) \
+                 SELECT p.author_id, t.id FROM posts p JOIN tags t ON t.name = ?2 \
+                 WHERE p.id = ?1",
+                rusqlite::params![inherited, tags::AI_GENERATED],
+            )?;
+            deliver(
+                conn,
+                public,
+                inherited,
+                102,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 11, 0),
+            );
+            let plain = post_with_media(
+                &harness,
+                conn,
+                3,
+                Rating::Sfw,
+                PostState::Approved,
+                "cityscape",
+            );
+            deliver(
+                conn,
+                public,
+                plain,
+                103,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 10, 0),
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let query = format!("/api/v1/app/browse?channel={public}");
+    let page = harness.json(&query, &guest).await;
+    let posts = page["posts"].as_array().unwrap();
+    assert_eq!(posts.len(), 3);
+    assert_eq!(
+        posts
+            .iter()
+            .map(|post| post["ai_generated"].as_bool().unwrap())
+            .collect::<Vec<_>>(),
+        vec![true, true, false],
+        "manual and artist-inherited tags both mark a post"
+    );
+    let count = |name: &str| {
+        page["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tag| tag["name"] == name)
+            .map(|tag| tag["count"].as_i64().unwrap())
+    };
+    assert_eq!(count(tags::AI_GENERATED), Some(2));
+    assert_eq!(count("cityscape"), Some(2));
+
+    let hidden = harness.json(&format!("{query}&hide_ai=true"), &guest).await;
+    let posts = hidden["posts"].as_array().unwrap();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["message_id"], 103);
+    assert_eq!(posts[0]["ai_generated"], false);
+    assert!(hidden["next_cursor"].is_null());
+    let facets = hidden["tags"].as_array().unwrap();
+    assert_eq!(
+        facets.len(),
+        1,
+        "hidden posts leave the tag counts: {hidden}"
+    );
+    assert_eq!(facets[0]["name"], "cityscape");
+    assert_eq!(facets[0]["count"], 1);
+
+    // The preference is a filter, not an access rule: admins may use it too.
+    let admin = harness.token(ADMIN).await;
+    let admin_hidden = harness.json(&format!("{query}&hide_ai=true"), &admin).await;
+    assert_eq!(admin_hidden["posts"].as_array().unwrap().len(), 1);
+
+    let invalid = harness
+        .get(&format!("{query}&hide_ai=maybe"), Some(&guest))
+        .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn hiding_ai_posts_keeps_pages_and_facets_consistent() {
+    let harness = harness();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    harness
+        .state
+        .db
+        .with(|conn| {
+            for n in 1..=30 {
+                let ai = n % 2 == 0;
+                let post = post_with_media(
+                    &harness,
+                    conn,
+                    n,
+                    Rating::Sfw,
+                    PostState::Approved,
+                    if ai { tags::AI_GENERATED } else { "cityscape" },
+                );
+                deliver(
+                    conn,
+                    public,
+                    post,
+                    2000 + n,
+                    Some(PUBLIC_CHAT),
+                    Some("public_art"),
+                    on(today, 11, 0) - Duration::minutes(i64::from(n)),
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let query = format!("/api/v1/app/browse?channel={public}");
+    let first = harness.json(&query, &guest).await;
+    assert_eq!(first["posts"].as_array().unwrap().len(), 24);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let second = harness
+        .json(&format!("{query}&cursor={}", form_value(cursor)), &guest)
+        .await;
+    assert_eq!(second["posts"].as_array().unwrap().len(), 6);
+
+    // Hiding happens in SQL before the page limit, so the 15 safe posts fit on
+    // one page and the tag counts describe exactly what the guest can see.
+    let hidden = harness.json(&format!("{query}&hide_ai=true"), &guest).await;
+    let posts = hidden["posts"].as_array().unwrap();
+    assert_eq!(posts.len(), 15);
+    assert!(hidden["next_cursor"].is_null());
+    assert!(posts.iter().all(|post| post["ai_generated"] == false));
+    let facets = hidden["tags"].as_array().unwrap();
+    assert_eq!(facets.len(), 1);
+    assert_eq!(facets[0]["name"], "cityscape");
+    assert_eq!(facets[0]["count"], 15);
+}
+
+#[tokio::test]
 async fn catalogue_full_size_links_serve_only_eligible_items() {
     let harness = harness();
     let (public, _private) = channels(&harness);

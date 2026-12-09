@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0029_job_timing.sql"),
     include_str!("../../migrations/0030_watch_batch_cap.sql"),
     include_str!("../../migrations/0031_recurring_media.sql"),
+    include_str!("../../migrations/0032_artist_tags.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -115,6 +116,7 @@ mod tests {
             .collect::<std::result::Result<_, _>>()
             .unwrap();
         for expected in [
+            "artist_tags",
             "authors",
             "blobs",
             "channels",
@@ -423,6 +425,49 @@ mod tests {
         assert_eq!(tags[1].name, "imported");
         assert!(tags[1].source && !tags[1].manual);
         assert!(crate::db::tags::removals(&conn, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ai_migration_backfills_explicit_evidence_and_preserves_source_removals() {
+        use crate::db::tags::{self, AI_GENERATED, TagRules};
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..31] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 31).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO posts (id, source, source_id, imported_at, updated_at, raw_json)
+               SELECT id, source, id, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', metadata
+               FROM (SELECT 1 AS id, 'pixiv' AS source, '{"aiType":2}' AS metadata
+                 UNION ALL SELECT 2, 'pixiv', '{"illust_ai_type":2}'
+                 UNION ALL SELECT 3, 'pixiv', '{"aiType":1}'
+                 UNION ALL SELECT 4, 'pixiv', '<invalid JSON>'
+                 UNION ALL SELECT 5, 'other', '{"aiType":2}'
+                 UNION ALL SELECT 6, 'pixiv', NULL
+                 UNION ALL SELECT 7, 'pixiv', NULL);
+               INSERT INTO tags (id, name) VALUES (9, 'ai生成'), (10, 'ai_generated');
+               INSERT INTO post_tags VALUES (1, 9, 'source'), (3, 9, 'manual'),
+                   (6, 9, 'source'), (6, 10, 'source'), (7, 9, 'source'), (7, 10, 'source');
+               INSERT INTO post_tag_removals VALUES (1, 9), (6, 9), (7, 10);
+               INSERT INTO tag_rules (tag, action) VALUES ('ai生成', 'block');"#,
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        assert!(tags::for_post(&conn, 1).unwrap().is_empty());
+        assert_eq!(tags::removals(&conn, 1).unwrap()[0].name, AI_GENERATED);
+        assert!(tags::provenance(&conn, 2).unwrap()[0].source);
+        assert!(tags::provenance(&conn, 3).unwrap()[0].manual);
+        for id in [4, 5] {
+            assert!(tags::for_post(&conn, id).unwrap().is_empty());
+        }
+        for id in [6, 7] {
+            assert_eq!(tags::for_post(&conn, id).unwrap(), [AI_GENERATED]);
+            assert!(tags::removals(&conn, id).unwrap().is_empty());
+        }
+        assert_eq!(TagRules::load(&conn).unwrap().block, [AI_GENERATED]);
     }
 
     #[test]

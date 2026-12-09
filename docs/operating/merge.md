@@ -18,6 +18,7 @@ nujijushi merge bundle/
 | area | matched by | when both machines have it |
 |---|---|---|
 | posts, media, tags, gallery edits | source and source id | the target's copy wins (local edits survive) |
+| artist tags | artist source account + tag | assignments from either archive apply; a merge doesn't remove an existing assignment |
 | channels | Telegram chat id | the target's settings win; schedule state follows whoever sent more recently |
 | queue and send history | post + channel (+ send time) | new rows arrive; a stale in-flight send becomes `unknown`, never auto-resent |
 | watches | URL | run state (checkpoint, last run, enabled) follows whoever ran the watch more recently |

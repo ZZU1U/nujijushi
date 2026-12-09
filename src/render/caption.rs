@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use minijinja::Value;
 
+use crate::db::tags::AI_GENERATED;
 use crate::model::{Attribution, Channel, Post, TagStyle};
 use crate::render::truncate::CAPTION_LIMIT;
 
@@ -16,6 +17,7 @@ pub struct CaptionContext {
     pub limit: usize,
     pub nsfw: bool,
     pub spoiler: bool,
+    pub ai_generated: bool,
     pub tags: Vec<String>,
 }
 
@@ -34,7 +36,15 @@ pub fn tag_block(tags: &[String], style: TagStyle) -> String {
 
 /// Effective tag list for a caption: capped, plus `#nsfw` and the source tag.
 pub fn caption_tags(channel: &Channel, post: &Post, spoiler: bool) -> Vec<String> {
-    let mut tags: Vec<String> = post.tags.clone();
+    // The AI disclosure is rendered in front of the template body, outside the
+    // regular tag block, so it is never charged to `max_tags` and cannot appear
+    // twice.
+    let mut tags: Vec<String> = post
+        .tags
+        .iter()
+        .filter(|tag| tag.as_str() != AI_GENERATED)
+        .cloned()
+        .collect();
     let cap = channel.max_tags.max(0) as usize;
     if cap > 0 && tags.len() > cap {
         tags.truncate(cap);
@@ -54,6 +64,20 @@ pub fn caption_tags(channel: &Channel, post: &Post, spoiler: bool) -> Vec<String
     tags
 }
 
+/// Front-of-caption disclosure for a post marked `ai_generated`.
+///
+/// It is rendered independently of the channel template: a `tag_style` of
+/// `None`, a custom template that omits tags, and tail clipping all leave it in
+/// place.
+pub fn with_ai_disclosure(body: String) -> String {
+    let disclosure = format!("<b>AI-generated</b> #{AI_GENERATED}");
+    if body.trim().is_empty() {
+        disclosure
+    } else {
+        format!("{disclosure}\n\n{body}")
+    }
+}
+
 pub fn build_context(
     channel: &Channel,
     post: &Post,
@@ -63,6 +87,7 @@ pub fn build_context(
 ) -> CaptionContext {
     let tags = caption_tags(channel, post, spoiler);
     let hashtags = tag_block(&tags, channel.tag_style);
+    let ai_generated = post.tags.iter().any(|tag| tag == AI_GENERATED);
 
     let source_label = crate::source::source_label(&post.source);
     let source_url = post.caption_url.as_deref().or(post.url.as_deref());
@@ -194,12 +219,14 @@ pub fn build_context(
     );
     root.insert("nsfw".to_string(), Value::from(nsfw));
     root.insert("spoiler".to_string(), Value::from(spoiler));
+    root.insert("ai_generated".to_string(), Value::from(ai_generated));
 
     CaptionContext {
         value: Value::from(root),
         limit: limit.clamp(64, CAPTION_LIMIT),
         nsfw,
         spoiler,
+        ai_generated,
         tags,
     }
 }
@@ -407,6 +434,59 @@ mod tests {
         let tags = caption_tags(&channel, &post, false);
         // the source tag is off by default now, so the cap leaves one tag
         assert_eq!(tags, vec!["original".to_string()]);
+    }
+
+    #[test]
+    fn ai_generated_is_outside_the_regular_tag_budget() {
+        let mut channel = Channel::new("ch", "@ch");
+        channel.max_tags = 1;
+        let mut post = sample_post();
+        post.tags = vec![
+            AI_GENERATED.to_string(),
+            "original".to_string(),
+            "landscape".to_string(),
+        ];
+        assert_eq!(caption_tags(&channel, &post, false), vec!["original"]);
+    }
+
+    #[test]
+    fn ai_disclosure_survives_tag_none_and_custom_templates() {
+        let renderer = Renderer::new().unwrap();
+        let mut channel = Channel::new("ch", "@ch");
+        channel.tag_style = TagStyle::None;
+        channel.template = Some("{{ post.title }}".into());
+        let mut post = sample_post();
+        post.tags.push(AI_GENERATED.to_string());
+        let context = build_context(&channel, &post, false, false, CAPTION_LIMIT);
+        let out = renderer.render(&channel, &context).unwrap();
+        assert_eq!(
+            out.text.lines().next(),
+            Some("<b>AI-generated</b> #ai_generated")
+        );
+        assert!(out.text.contains("Summer lights"));
+        assert!(!out.text.contains("#original"));
+        assert_eq!(out.text.matches("#ai_generated").count(), 1);
+    }
+
+    #[test]
+    fn ai_disclosure_survives_caption_truncation() {
+        let renderer = Renderer::new().unwrap();
+        let mut channel = Channel::new("ch", "@ch");
+        channel.tag_style = TagStyle::None;
+        channel.template = Some("{{ post.description }}".into());
+        let mut post = sample_post();
+        post.tags.push(AI_GENERATED.to_string());
+        post.description = Some("word ".repeat(900));
+        let context = build_context(&channel, &post, false, false, CAPTION_LIMIT);
+        let out = renderer.render(&channel, &context).unwrap();
+        assert!(out.truncated);
+        assert!(out.length <= 1024);
+        assert!(
+            out.text
+                .starts_with("<b>AI-generated</b> #ai_generated\n\n"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]

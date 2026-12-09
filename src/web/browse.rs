@@ -34,6 +34,9 @@ pub(super) struct BrowseQuery {
     channel: Option<i64>,
     q: Option<String>,
     tags: Option<String>,
+    /// Guest preference; applied in SQL so pages and tag counts stay aligned.
+    #[serde(default)]
+    hide_ai: Option<bool>,
     #[serde(default)]
     since: Option<NaiveDate>,
     #[serde(default)]
@@ -66,6 +69,8 @@ struct PostView {
     /// The archive's author page, only when it is a plain http(s) URL.
     artist_url: Option<String>,
     tags: Vec<String>,
+    /// The post's effective tags include the AI-generated marker.
+    ai_generated: bool,
     posted_at: DateTime<Utc>,
     url: String,
     thumb: Option<String>,
@@ -192,10 +197,11 @@ pub(super) async fn catalogue(
             let tags = browse::card_tags(conn, &ids)?;
             let thumbs = browse::thumbs(conn, &ids)?;
             let media = browse::gallery_media(conn, &ids)?;
-            Ok((page, tags, thumbs, media))
+            let ai = browse::ai_generated(conn, &ids)?;
+            Ok((page, tags, thumbs, media, ai))
         })
         .await;
-    let (page, tags, thumbs, media) = match loaded {
+    let (page, tags, thumbs, media, ai) = match loaded {
         Ok(loaded) => loaded,
         Err(err) => return super::routes::WebError::from(err).into_response(),
     };
@@ -279,6 +285,7 @@ pub(super) async fn catalogue(
                 artist: row.artist.clone(),
                 artist_url: safe_author_url(row.artist_url.as_deref()),
                 tags: tags.get(&row.post_id).cloned().unwrap_or_default(),
+                ai_generated: ai.contains(&row.post_id),
                 posted_at: row.sent_at,
                 url,
                 thumb: thumbs.get(&row.post_id).cloned().flatten(),
@@ -340,6 +347,7 @@ fn parse_filter(
     Ok(browse::CatalogueFilter {
         channel_id,
         allow_nsfw,
+        hide_ai: query.hide_ai.unwrap_or(false),
         search: search.map(str::to_lowercase),
         tags: selected,
         since: query.since,

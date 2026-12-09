@@ -228,6 +228,13 @@ fn merge_tables(tx: &Connection) -> Result<MergeReport> {
     )?;
     step(
         tx,
+        "INSERT OR IGNORE INTO main.artist_tags (author_id, tag_id)
+         SELECT am.new, tm.new FROM src.artist_tags s
+         JOIN temp.map_author am ON am.old = s.author_id
+         JOIN temp.map_tag tm ON tm.old = s.tag_id",
+    )?;
+    step(
+        tx,
         "INSERT OR IGNORE INTO main.post_tags (post_id, tag_id, origin)
          SELECT pm.new, tm.new, s.origin
          FROM src.post_tags s
@@ -648,6 +655,31 @@ mod tests {
                 VALUES (55, 5, 5, 'approved suggestion');",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn artist_tags_follow_mapped_identity_on_progress_merge() {
+        use crate::db::tags;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut source = conn();
+        seed(&source);
+        tags::replace_artist_tags(&mut source, 1, "AI-generated").unwrap();
+        let path = bundle(&mut source, tmp.path(), "artist-tags");
+
+        let mut target = conn();
+        seed_target(&target);
+        tags::replace_artist_tags(&mut target, 100, "favorite").unwrap();
+        merge_progress(&mut target, &path, false).unwrap();
+        assert_eq!(
+            tags::for_artist(&target, 5).unwrap(),
+            ["ai_generated", "favorite"]
+        );
+        assert!(
+            tags::for_post(&target, 100)
+                .unwrap()
+                .contains(&tags::AI_GENERATED.into())
+        );
     }
 
     /// Snapshot `source` into a bundle file with the markers the exporter

@@ -1,5 +1,6 @@
 //! Snapshot tests: the exact text sent to Telegram, per channel configuration.
 
+use nujijushi::db::tags::AI_GENERATED;
 use nujijushi::model::{Attribution, Channel, NsfwPolicy, Post, PostState, Rating, TagStyle};
 use nujijushi::render::{CAPTION_LIMIT, Renderer, build_context};
 
@@ -124,6 +125,50 @@ fn minimal_caption_without_author_or_description() {
     post.title = None;
     post.url = None;
     insta::assert_snapshot!("minimal_caption", render(&channel, &post, false, false));
+}
+
+#[test]
+fn ai_generated_disclosure_is_independent_of_the_template() {
+    let mut channel = Channel::new("night shift", "@night_shift");
+    // The disclosure must survive a tag-free style and a template that never
+    // prints tags; the AI tag must not appear a second time as a regular tag.
+    channel.tag_style = TagStyle::None;
+    channel.template = Some("{{ post.description }}".into());
+    let mut post = post();
+    post.tags.insert(0, AI_GENERATED.to_string());
+    let rendered = render(&channel, &post, false, false);
+    assert!(
+        rendered.starts_with("<b>AI-generated</b> #ai_generated\n\n"),
+        "{rendered}"
+    );
+    assert_eq!(rendered.matches("#ai_generated").count(), 1);
+    insta::assert_snapshot!("ai_generated_caption", rendered);
+}
+
+#[test]
+fn ai_generated_disclosure_survives_truncation() {
+    let mut channel = Channel::new("long", "@long");
+    channel.template = Some("{{ post.description }}".into());
+    let mut post = post();
+    post.tags.push(AI_GENERATED.to_string());
+    post.description = Some("x".repeat(4000));
+    let renderer = Renderer::new().unwrap();
+    let caption = renderer
+        .render(
+            &channel,
+            &build_context(&channel, &post, false, false, CAPTION_LIMIT),
+        )
+        .unwrap();
+    assert!(caption.truncated);
+    assert!(caption.length <= CAPTION_LIMIT);
+    assert!(
+        caption
+            .text
+            .starts_with("<b>AI-generated</b> #ai_generated\n\n"),
+        "{}",
+        caption.text
+    );
+    assert!(caption.text.ends_with('…'), "{}", caption.text);
 }
 
 #[test]

@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { api, friendly, type PostDeletePage, type PostDetailPage } from '../../api'
+import { AiGeneratedBadge, AiGeneratedControls } from '../../components/AiGenerated'
+import { ArtistTags } from '../../components/ArtistTags'
 import { Badge } from '../../components/Badge'
 import { CaptionPreview } from '../../components/CaptionPreview'
 import { ChannelSelect } from '../../components/ChannelSelect'
@@ -24,6 +26,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
       <div className="app-row">
         <Badge className={'state-' + post.state}>{postStateLabel(post.state)}</Badge>
         {post.nsfw && <Badge tone="red">NSFW</Badge>}
+        {post.ai_generated && <AiGeneratedBadge />}
         <Badge>{ratingLabel(post.rating)}</Badge>
         <span className="hint">#{post.id} · {post.source}</span>
       </div>
@@ -113,6 +116,12 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
         <label>Notes<textarea name="notes" rows={2} defaultValue={post.notes ?? ''} /></label>
         <button type="submit">Save changes</button>
       </ActionForm>
+    </section>
+
+    <section className="app-panel" aria-label="AI and artist tags">
+      <h2>AI and artist tags</h2>
+      <AiGeneratedControls postId={post.id} marked={post.ai_generated} />
+      <ArtistTags post={post} />
     </section>
 
     <section className="app-panel">

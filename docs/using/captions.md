@@ -22,7 +22,7 @@ Per-channel template (UI → channel → *caption template*, or `--template-file
 
 Context: `post.{id,source,source_id,url,title,description,rating,date,media_count}`,
 `author.{label,given,handle,mention,url}`, `channel.{id,title,tg_id}`, `tags`, `hashtags`,
-`source_label`, `source_link`, `attribution_inline`, `attribution_footer`, `nsfw`, `spoiler`.
+`source_label`, `source_link`, `attribution_inline`, `attribution_footer`, `nsfw`, `spoiler`, `ai_generated`.
 `author.label` is the name, else the handle, else "unknown artist"; `author.given` is the
 real display name only (empty for a handle-only account), and the duplicate `(handle)` is
 dropped when the two are the same word. `author.name` is kept as an alias of `label`.
@@ -44,5 +44,6 @@ and reads the same in a caption, the posts grid and the post editor.
 Per-channel options include `--tag-style hashtags|plain|none`, `--max-tags N`,
 `--attribution footer|link|none`, `--include-source-tag true`, `--silent true`, and
 `--protect true`. Enable the source tag to append tags such as `#twitter` or `#pixiv`.
+Posts tagged `ai_generated`, including by inheritance from an artist, start with a bold **AI-generated** label and `#ai_generated`. The disclosure doesn't use a regular tag slot or appear again in the automatic tag list. It's included even with `--tag-style none`, a custom template, or a long caption that needs clipping.
 Multiline text is kept, but `#hashtags` and `@mentions` are stripped at import, runs of blank
 lines collapse to one, and a body longer than 1000 characters is cut with `…`.

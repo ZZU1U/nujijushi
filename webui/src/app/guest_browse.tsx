@@ -8,6 +8,7 @@ import {
   type MouseEvent,
 } from 'react'
 import { api, expired, friendly } from '../api'
+import { AiGeneratedBadge } from '../components/AiGenerated'
 import { appUrl } from '../paths'
 import { externalUrl } from '../utils'
 import './guest_browse.css'
@@ -25,6 +26,7 @@ export interface BrowsePost {
   artist: string | null
   artist_url: string | null
   tags: string[]
+  ai_generated: boolean
   posted_at: string
   url: string | null
   thumb: string | null
@@ -64,15 +66,42 @@ interface Filters {
   tags: string[]
   since: string
   until: string
+  /** Remembered on this device; sent to the server so pages stay aligned. */
+  hideAi: boolean
 }
 
-const emptyFilters = (): Filters => ({ q: '', tags: [], since: '', until: '' })
+const emptyFilters = (hideAi = false): Filters => ({
+  q: '',
+  tags: [],
+  since: '',
+  until: '',
+  hideAi,
+})
 
 const MAX_SEARCH = 200
 const MAX_TAG_QUERY = 80
 const MAX_TAGS = 8
 const MAX_SUGGESTIONS = 12
 const DEBOUNCE_MS = 200
+const HIDE_AI_KEY = 'nujijushi.guest-browse-hide-ai'
+
+function storedHideAi(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(HIDE_AI_KEY) === 'true'
+  } catch {
+    // Storage can be unavailable in a locked-down WebView.
+    return false
+  }
+}
+
+function storeHideAi(next: boolean) {
+  try {
+    window.localStorage.setItem(HIDE_AI_KEY, String(next))
+  } catch {
+    // The switch still applies to this session when storage is refused.
+  }
+}
 
 interface TelegramLinkWebApp {
   platform?: string
@@ -199,7 +228,10 @@ function BrowsePostCard({ post, ticket, onTag, onOpen }: {
   return <article className="app-panel app-browse-post">
     <BrowseThumb post={post} ticket={ticket} onOpen={onOpen} />
     <div className="app-browse-post-body">
-      <h3 className="app-browse-title">{title}</h3>
+      <div className="app-browse-heading">
+        <h3 className="app-browse-title">{title}</h3>
+        {post.ai_generated && <AiGeneratedBadge className="app-browse-ai-badge" />}
+      </div>
       {artist ? <p className="app-browse-artist hint">{artistUrl
         ? <a href={artistUrl} target="_blank" rel="noopener noreferrer">{artist}</a>
         : artist}</p> : null}
@@ -302,7 +334,10 @@ function BrowseMediaViewer({ post, ticket, onClose }: {
     <div ref={panelRef} className="app-browse-viewer" role="dialog" aria-modal="true" aria-label={title}>
       <header className="app-browse-viewer-head">
         <div className="app-browse-viewer-title">
-          <h2>{title}</h2>
+          <div className="app-browse-heading">
+            <h2>{title}</h2>
+            {post.ai_generated && <AiGeneratedBadge className="app-browse-ai-badge" />}
+          </div>
           {artist ? <p className="hint">{artistUrl
             ? <a href={artistUrl} target="_blank" rel="noopener noreferrer">{artist}</a>
             : artist}</p> : null}
@@ -376,7 +411,7 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
   const [channelsLoading, setChannelsLoading] = useState(true)
   const [channelError, setChannelError] = useState('')
   const [channelId, setChannelId] = useState<number | null>(null)
-  const [filters, setFilters] = useState<Filters>(emptyFilters)
+  const [filters, setFilters] = useState<Filters>(() => emptyFilters(storedHideAi()))
   const [tagDraft, setTagDraft] = useState('')
   const [posts, setPosts] = useState<BrowsePost[]>([])
   const [tags, setTags] = useState<BrowseTag[]>([])
@@ -442,6 +477,7 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
     params.set('channel', String(channel))
     if (next.q.trim()) params.set('q', next.q.trim())
     if (next.tags.length) params.set('tags', next.tags.join(','))
+    if (next.hideAi) params.set('hide_ai', 'true')
     if (next.since) params.set('since', next.since)
     if (next.until) params.set('until', next.until)
     if (before) params.set('cursor', before)
@@ -508,8 +544,14 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
   }, [])
 
   const clearFilters = useCallback(() => {
-    setFilters(emptyFilters())
+    // The AI switch is a device preference, not one of the transient filters.
+    setFilters((current) => emptyFilters(current.hideAi))
     setTagDraft('')
+  }, [])
+
+  const setHideAi = useCallback((next: boolean) => {
+    setFilters((current) => ({ ...current, hideAi: next }))
+    storeHideAi(next)
   }, [])
 
   const suggestions = useMemo(() => {
@@ -534,6 +576,14 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
   }, [channelId, cursor, filters, loadingMore, load])
 
   const hasFilters = Boolean(filters.q || filters.tags.length || filters.since || filters.until)
+
+  // The server owns pagination and facet counts, but the previous page can stay
+  // on screen while a debounced request runs or after it fails. Filtering the
+  // rendered list immediately keeps the switch honest in those moments.
+  const visiblePosts = useMemo(
+    () => filters.hideAi ? posts.filter((post) => !post.ai_generated) : posts,
+    [filters.hideAi, posts],
+  )
 
   return <>
     <section className="app-panel app-browse-filters" aria-label="Browse filters">
@@ -637,6 +687,14 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
       </div>
 
       <div className="app-browse-actions">
+        <label className="app-browse-toggle">
+          <input
+            type="checkbox"
+            checked={filters.hideAi}
+            onChange={(event) => setHideAi(event.target.checked)}
+          />
+          <span>Hide AI-generated</span>
+        </label>
         <button type="button" className="ghost small" onClick={clearFilters} disabled={!hasFilters}>
           Clear filters
         </button>
@@ -669,12 +727,12 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
         ? <p className="app-empty">No channels are available to browse yet.</p>
         : null}
 
-      {!channelsLoading && !loading && !channelError && !error && listLoaded && posts.length === 0
+      {!channelsLoading && !loading && !channelError && !error && listLoaded && visiblePosts.length === 0
         ? <p className="app-empty">No posts match these filters.</p>
         : null}
 
-      {posts.length ? <div className="app-browse-posts">
-        {posts.map((post) => <BrowsePostCard
+      {visiblePosts.length ? <div className="app-browse-posts">
+        {visiblePosts.map((post) => <BrowsePostCard
           key={post.message_id}
           post={post}
           ticket={ticket}

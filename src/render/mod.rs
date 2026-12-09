@@ -104,6 +104,11 @@ impl Renderer {
         let template = env.get_template(name).map_err(template_error)?;
         let text = template.render(&ctx.value).map_err(template_error)?;
         let cleaned = normalize_whitespace(&text);
+        let cleaned = if ctx.ai_generated {
+            caption::with_ai_disclosure(cleaned)
+        } else {
+            cleaned
+        };
         Ok(truncate::fit_caption(cleaned, ctx.limit))
     }
 

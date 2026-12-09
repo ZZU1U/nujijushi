@@ -959,3 +959,20 @@ body.app-body label {
     transition: none !important;
   }
 }
+
+.app-filter-label {
+  align-self: center;
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 600;
+}
+.app-panel .artist-tags { border-top: 1px solid var(--line); margin-top: .7rem; padding-top: .55rem; }
+.app-panel .artist-tags h3 {
+  margin: 0 0 .3rem;
+  color: var(--muted);
+  font-size: .78rem;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.app-panel .artist-tags-form,
+.app-panel .ai-mark-form { display: grid; gap: .45rem; }

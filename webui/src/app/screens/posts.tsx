@@ -6,6 +6,7 @@ import {
   api, expired, friendly,
   type ActionFields, type Card, type CardsPage, type PostsPage,
 } from '../../api'
+import { AiGeneratedBadge } from '../../components/AiGenerated'
 import { Badge } from '../../components/Badge'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { Actions, useActions } from '../../context'
@@ -19,16 +20,18 @@ interface Filters {
   search: string
   state: string
   nsfw: string
+  ai: string
   sent: string
 }
 
-const initialFilters: Filters = { search: '', state: '', nsfw: '', sent: '' }
+const initialFilters: Filters = { search: '', state: '', nsfw: '', ai: '', sent: '' }
 
 function query(filters: Filters): string {
   const params = new URLSearchParams({ per_page: '24' })
   if (filters.search.trim()) params.set('search', filters.search.trim())
   if (filters.state) params.set('state', filters.state)
   if (filters.nsfw) params.set('nsfw', filters.nsfw)
+  if (filters.ai) params.set('ai', filters.ai)
   if (filters.sent) params.set('sent', filters.sent)
   return params.toString()
 }
@@ -133,6 +136,12 @@ export function Posts() {
         <FilterChip active={applied.nsfw === 'yes'} onClick={() => apply({ ...filters, nsfw: 'yes' })}>NSFW</FilterChip>
         <FilterChip active={applied.nsfw === 'no'} onClick={() => apply({ ...filters, nsfw: 'no' })}>SFW</FilterChip>
         <FilterChip active={applied.sent === 'all'} onClick={() => apply({ ...filters, sent: applied.sent === 'all' ? '' : 'all' })}>Sent</FilterChip>
+      </div>
+      <div className="app-chips" aria-label="AI artwork filter">
+        <span className="app-filter-label">AI artwork</span>
+        <FilterChip active={!applied.ai} onClick={() => apply({ ...filters, ai: '' })}>All</FilterChip>
+        <FilterChip active={applied.ai === 'yes'} onClick={() => apply({ ...filters, ai: 'yes' })}>Show only</FilterChip>
+        <FilterChip active={applied.ai === 'no'} onClick={() => apply({ ...filters, ai: 'no' })}>Hide</FilterChip>
       </div>
 
       <div className="app-posts-meta">
@@ -242,6 +251,7 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
       {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">No media</span>}
       {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}
       {card.nsfw && <Badge tone="red" className="app-corner">NSFW</Badge>}
+      {card.ai_generated && <AiGeneratedBadge className="ai-corner" />}
     </AppLink>
     <div className="app-post-meta">
       <div className="app-row">

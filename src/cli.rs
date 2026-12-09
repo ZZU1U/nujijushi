@@ -1909,6 +1909,7 @@ async fn cmd_ls(
         limit,
         offset: 0,
         author_id: None,
+        ai_generated: None,
     };
     let cards = state
         .db

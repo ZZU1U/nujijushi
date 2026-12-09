@@ -1556,6 +1556,123 @@ test('tags use one chip per canonical tag with source undo and inline suggestion
   await expect(tags.getByRole('link', { name: '#browser_source' })).toBeVisible()
 })
 
+test('AI artwork can be marked from the tags editor, badged, and filtered on Posts', async ({ page }) => {
+  const aiId = await browserPostWithSource('AI filter example', {
+    artist: 'Filter Artist',
+    handle: '@filter_artist',
+    tags: ['illustration'],
+  })
+  const plainId = await browserPostWithSource('Plain filter example', {
+    artist: 'Plain Artist',
+    handle: '@plain_artist',
+    tags: ['illustration'],
+  })
+
+  await signIn(page, '/posts/' + aiId)
+  const tags = page.locator('#post-tags')
+  await tags.getByRole('button', { name: 'Mark as AI-generated' }).click()
+  await expect(tags.locator('.ai-badge')).toHaveText('AI-generated')
+  await expect(page.locator('.post-heading-actions [role="status"]')).toHaveText('All changes saved')
+  await expect(page.locator('.post-heading-meta .ai-badge')).toBeVisible()
+
+  const detail: PostDetailPage = await (await page.request.get(base + '/api/v1/posts/' + aiId)).json()
+  expect(detail.post.ai_generated).toBe(true)
+  expect(detail.post.tags.find((tag) => tag.name === 'ai_generated')).toMatchObject({
+    manual: true, source: false, artist: false,
+  })
+
+  await page.goto(base + '/posts?search=filter+example')
+  const aiCard = page.locator(`[data-post-card="${aiId}"]`)
+  const plainCard = page.locator(`[data-post-card="${plainId}"]`)
+  await expect(aiCard.locator('.ai-badge')).toHaveText('AI-generated')
+  await expect(plainCard.locator('.ai-badge')).toHaveCount(0)
+
+  const filter = page.getByRole('radiogroup', { name: 'AI artwork' })
+  const all = filter.getByRole('radio', { name: 'All', exact: true })
+  const only = filter.getByRole('radio', { name: 'Show only', exact: true })
+  const hide = filter.getByRole('radio', { name: 'Hide', exact: true })
+  await expect(all).toBeChecked()
+  await all.press('ArrowRight')
+  await expect(only).toBeChecked()
+  await expect(page).toHaveURL(/search=filter.*ai=yes/)
+  await expect(aiCard).toHaveCount(1)
+  await expect(plainCard).toHaveCount(0)
+
+  const filtered = await (await page.request.get(base + '/api/v1/posts?search=filter+example&ai=yes')).json()
+  expect(filtered.filters.ai).toBe('yes')
+  expect(filtered.cards.map((card: { id: number }) => card.id)).toEqual([aiId])
+
+  await only.press('ArrowRight')
+  await expect(hide).toBeChecked()
+  await expect(page).toHaveURL(/search=filter.*ai=no/)
+  await expect(aiCard).toHaveCount(0)
+  await expect(plainCard).toHaveCount(1)
+})
+
+test('artist tags apply to every post by the artist and survive tag removal', async ({ page }) => {
+  const first = await browserPostWithSource('Artist tags first', {
+    artist: 'Tag Artist',
+    handle: '@tag_artist',
+    tags: ['shared_source', 'keep_source'],
+  })
+  const second = await browserPostWithSource('Artist tags second', {
+    artist: 'Tag Artist',
+    handle: '@tag_artist',
+  })
+
+  await signIn(page, '/posts/' + first)
+  const tags = page.locator('#post-tags')
+  await expect(tags.getByRole('heading', { name: 'Artist tags' })).toBeVisible()
+  await expect(tags.getByText(/existing and future post by Tag Artist/)).toBeVisible()
+
+  const input = tags.getByRole('textbox', { name: 'Artist tag list' })
+  await input.fill('landscape, shared_source')
+  await tags.getByRole('button', { name: 'Save artist tags' }).click()
+  await expect(tags.getByRole('link', { name: '#landscape' })).toBeVisible()
+  const shared = tags.locator('.post-chip').filter({ has: page.getByRole('link', { name: '#shared_source' }) })
+  await expect(shared).toHaveAttribute('data-artist', 'true')
+  await expect(shared.getByRole('button', { name: 'Remove tag shared_source' })).toBeVisible()
+
+  const saved: PostDetailPage = await (await page.request.get(base + '/api/v1/posts/' + first)).json()
+  expect(saved.post.artist_tags).toEqual(['landscape', 'shared_source'])
+
+  // The same artist's other post inherits the tags.
+  await page.goto(base + '/posts/' + second)
+  const secondTags = page.locator('#post-tags')
+  await expect(secondTags.getByRole('link', { name: '#landscape' })).toBeVisible()
+  await expect(secondTags.getByRole('button', { name: 'Remove tag landscape' })).toHaveCount(0)
+  await expect(secondTags.getByRole('textbox', { name: 'Artist tag list' })).toHaveValue('landscape, shared_source')
+
+  // Removing the post's own tag still leaves the inherited copy visible.
+  await page.goto(base + '/posts/' + first)
+  const firstTags = page.locator('#post-tags')
+  const firstShared = firstTags.locator('.post-chip').filter({ has: page.getByRole('link', { name: '#shared_source' }) })
+  await firstShared.getByRole('button', { name: 'Remove tag shared_source' }).click()
+  await expect(firstTags.getByRole('link', { name: '#shared_source' })).toBeVisible()
+  await expect(firstTags.locator('.post-chip').filter({ has: page.getByRole('link', { name: '#shared_source' }) }))
+    .toHaveAttribute('data-artist', 'true')
+  await expect(firstTags.getByRole('button', { name: 'Remove tag shared_source' })).toHaveCount(0)
+
+  // Remove-all clears source/manual tags only, never the inherited ones.
+  const removeAll = firstTags.getByRole('button', { name: 'Remove all source and manual tags' })
+  page.once('dialog', async (dialog) => {
+    expect(dialog.message()).toContain('Artist tags are kept')
+    await dialog.accept()
+  })
+  await removeAll.click()
+  await expect(firstTags.getByRole('link', { name: '#landscape' })).toBeVisible()
+  await expect(firstTags.getByRole('link', { name: '#shared_source' })).toBeVisible()
+  await expect(firstTags.getByRole('link', { name: '#keep_source' })).toHaveCount(0)
+  await expect(firstTags.getByRole('button', { name: 'Remove all source and manual tags' })).toHaveCount(0)
+
+  await input.fill('')
+  await firstTags.getByRole('button', { name: 'Save artist tags' }).click()
+  await expect(firstTags.getByRole('link', { name: '#landscape' })).toHaveCount(0)
+  await expect(firstTags.getByRole('link', { name: '#shared_source' })).toHaveCount(0)
+  const cleared: PostDetailPage = await (await page.request.get(base + '/api/v1/posts/' + first)).json()
+  expect(cleared.post.artist_tags).toEqual([])
+})
+
 test('the mobile post header shows the state control and confirmed Telegram delivery', async ({ page }) => {
   const id = await browserPost('Posted artwork example', [19])
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))

@@ -8,6 +8,12 @@ The first native watch check fetches publication times for the creator's visible
 
 Other Pixiv URL types use gallery-dl. Set `pixiv_backend = "gallery-dl"` to switch existing imports and watches back to gallery-dl.
 
+## AI-generated artwork
+
+Pixiv reports some works as AI-generated in its own artwork metadata. The native backend reads `aiType` and gallery-dl metadata carries `illust_ai_type`; only the explicit value `2` counts. Untagged titles, descriptions and names are never used to guess, while explicit source tags still import as usual. The imported post carries the `ai_generated` tag. Existing imports are backfilled from stored explicit Pixiv flags, and a post whose tag you removed is left without it.
+
+Telegram captions disclose it at the front, outside the channel template: **AI-generated** #ai_generated. The disclosure is not counted against the channel's `max_tags`, it still appears when tags are turned off or a custom template omits them, and it survives caption truncation. Posts without the tag render as before.
+
 ## Animated artwork (Ugoira)
 
 Pixiv serves Ugoira as a ZIP of frames and frame timings, not as a GIF or video. Both backends convert it into one playable H.264 MP4 for the archive. This also applies to posts imported by a creator watch. Original still artwork is unchanged.

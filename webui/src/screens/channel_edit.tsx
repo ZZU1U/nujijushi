@@ -116,7 +116,9 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
                   {tag_styles.map((t, index) => <Fragment key={listKey(t, index)}><option value={t}>{capitalize(t)}</option></Fragment>)}
                 </SelectField>
               </label>
-              <label>max tags<TextField name="max_tags" type="number" min="0" defaultValue={channel.max_tags} /></label>
+              <label>max tags
+                <TextField name="max_tags" type="number" min="0" defaultValue={channel.max_tags} aria-describedby="max-tags-hint" />
+              </label>
               <label>attribution
                 <SelectField defaultValue={channel.attribution} name="attribution">
                   {attributions.map((a, index) => <Fragment key={listKey(a, index)}><option value={a}>{attributionLabel(a)}</option></Fragment>)}
@@ -128,7 +130,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
                 </SelectField>
                 <span className="field-hint">Must match the template's markup — the built-in presets use HTML.</span>
               </label>
-              <label>blocked tags (csv)<TextField name="blocked_tags" defaultValue={channel.blocked_tags} /></label>
+              <label>blocked tags (csv)<TextField name="blocked_tags" defaultValue={channel.blocked_tags} aria-describedby="max-tags-hint" /></label>
               <label>required tags (csv)<TextField name="required_tags" defaultValue={channel.required_tags} /></label>
               <label>built-in template
                 <SelectField defaultValue={channel.template_name} name="template_name"
@@ -137,6 +139,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
                 </SelectField>
               </label>
             </div>
+            <p className="hint" id="max-tags-hint">The AI-generated label is always included for tagged posts and does not count toward the tag limit. Add <code>ai_generated</code> to blocked tags to keep these posts out of this channel.</p>
             <Timezones zones={timezones} />
 
             <label>caption template (leave empty to use the built-in one)
@@ -151,7 +154,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
               <code>post.date</code>, <code>post.media_count</code>, <code>post.source</code>,
               <code>channel.title</code>, <code>tags</code>, <code>hashtags</code>,
               <code>source_label</code>, <code>source_link</code>, <code>attribution_inline</code>,
-              <code>attribution_footer</code>, <code>nsfw</code>, <code>spoiler</code>.
+              <code>attribution_footer</code>, <code>nsfw</code>, <code>spoiler</code>, <code>ai_generated</code>.
               Filters: <code>truncate_words(n)</code>, <code>hashtags</code>, <code>one_line</code>.
             </p>
 

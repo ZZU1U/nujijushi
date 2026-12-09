@@ -57,6 +57,7 @@ pub struct Artwork {
     pub description: String,
     pub published_at: DateTime<Utc>,
     pub restriction: u8,
+    pub ai_type: u8,
     pub tags: Vec<String>,
     pub pages: Vec<Original>,
     pub animation: Option<Animation>,
@@ -200,6 +201,7 @@ impl Pixiv {
             description: detail.description,
             published_at: detail.create_date,
             restriction: detail.x_restrict,
+            ai_type: detail.ai_type.unwrap_or_default(),
             tags: detail.tags.tags.into_iter().map(|item| item.tag).collect(),
             pages: originals,
             animation,
@@ -478,6 +480,7 @@ struct Detail {
     description: String,
     create_date: DateTime<Utc>,
     x_restrict: u8,
+    ai_type: Option<u8>,
     #[serde(rename = "illustType")]
     kind: u8,
     page_count: usize,
@@ -773,5 +776,51 @@ mod tests {
             decode_animation(body, 7),
             Err(Error::InvalidResponse("ugoira metadata"))
         ));
+    }
+
+    #[test]
+    fn decodes_the_explicit_ai_generated_flag() {
+        let body = json!({
+            "id": 7,
+            "userId": 3,
+            "userName": "artist",
+            "title": "title",
+            "description": "description",
+            "createDate": "2024-05-01T12:00:00+00:00",
+            "xRestrict": 0,
+            "aiType": 2,
+            "illustType": 0,
+            "pageCount": 1,
+            "width": 10,
+            "height": 10,
+            "urls": {"original": "https://i.pximg.net/img-original/7_p0.png"},
+            "tags": {"tags": [{"tag": "original"}]}
+        });
+        let detail: Detail = decode(body.clone(), "artwork detail").unwrap();
+        assert_eq!(detail.ai_type, Some(2));
+
+        let mut missing = body;
+        missing.as_object_mut().unwrap().remove("aiType");
+        let detail: Detail = decode(missing, "artwork detail").unwrap();
+        assert_eq!(detail.ai_type, None, "an absent flag is not a signal");
+
+        let null = json!({
+            "id": 7,
+            "userId": 3,
+            "userName": "artist",
+            "title": "title",
+            "description": "description",
+            "createDate": "2024-05-01T12:00:00+00:00",
+            "xRestrict": 0,
+            "aiType": null,
+            "illustType": 0,
+            "pageCount": 1,
+            "width": 10,
+            "height": 10,
+            "urls": {"original": "https://i.pximg.net/img-original/7_p0.png"},
+            "tags": {"tags": [{"tag": "original"}]}
+        });
+        let detail: Detail = decode(null, "artwork detail").unwrap();
+        assert_eq!(detail.ai_type, None, "an explicit null is not a signal");
     }
 }

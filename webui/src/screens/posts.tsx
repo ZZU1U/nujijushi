@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, expired, friendly, type Card, type CardsPage, type PostsPage } from '../api'
 import { Actions, ActionForm, useActions, PageLink } from '../ui'
+import { AiGeneratedBadge } from '../components/AiGenerated'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { TagAutocomplete } from '../components/TagAutocomplete'
@@ -21,10 +22,13 @@ export interface GridSnapshot {
   channel: string
 }
 
-const filterNames = ['search', 'state', 'source', 'nsfw', 'sent', 'tag'] as const
+const filterNames = ['search', 'state', 'source', 'nsfw', 'ai', 'sent', 'tag'] as const
 type FilterName = typeof filterNames[number]
 const sensitivityOptions = [
   { value: '', label: 'All' }, { value: 'no', label: 'SFW' }, { value: 'yes', label: 'NSFW' },
+]
+const aiOptions = [
+  { value: '', label: 'All' }, { value: 'yes', label: 'Show only' }, { value: 'no', label: 'Hide' },
 ]
 
 function filtersAt(path: string) {
@@ -49,6 +53,7 @@ function PostCard({ card, setup, selected, select }: {
         : <span className="noimg">No media</span>}
       {card.media_count > 1 && <span className="count">{card.media_count}</span>}
       {card.nsfw && <Badge tone="red" className="corner">NSFW</Badge>}
+      {card.ai_generated && <AiGeneratedBadge className="ai-corner" />}
     </div>
     <div className="meta">
       <div className="row">
@@ -329,6 +334,18 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           onChange={(event) => edit('nsfw', event.target.value, true)}>
           {sensitivityOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
         </select>}
+      <div className="filter-ai">
+        <span className="hint">AI artwork</span>
+        {desktopMotion
+          ? <RubberSegment items={aiOptions} value={filter.ai} aria-label="AI artwork" size="sm"
+            draggable={false} trackColor="var(--field)" thumbColor="var(--accent)"
+            textColor="var(--text)" activeTextColor="var(--on-accent)"
+            onChange={(value) => edit('ai', value, true)} />
+          : <select name="ai" aria-label="AI artwork" value={filter.ai}
+            onChange={(event) => edit('ai', event.target.value, true)}>
+            {aiOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>}
+      </div>
       <select name="sent" aria-label="Delivery" value={filter.sent} onChange={(event) => edit('sent', event.target.value, true)}>
         <option value="">Hide sent</option><option value="not_queued">Not queued</option>
         <option value="all">With sent</option><option value="yes">Sent only</option>

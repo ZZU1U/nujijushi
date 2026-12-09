@@ -29,6 +29,7 @@ interface BrowsePost {
   artist: string | null
   artist_url: string | null
   tags: string[]
+  ai_generated: boolean
   posted_at: string
   url: string | null
   thumb: string | null
@@ -67,6 +68,7 @@ function makePost(
     artist,
     artist_url: null,
     tags,
+    ai_generated: false,
     posted_at: postedAt,
     url,
     thumb: 'thumb-' + id + '.jpg',
@@ -127,7 +129,9 @@ function tagCounts(posts: BrowsePost[]): BrowseTag[] {
 
 function pageFor(url: URL, scenario: Scenario) {
   const channelId = Number(url.searchParams.get('channel') ?? 1)
-  const source = scenario.posts ?? defaultPosts[channelId] ?? []
+  const hideAi = url.searchParams.get('hide_ai') === 'true'
+  const source = (scenario.posts ?? defaultPosts[channelId] ?? [])
+    .filter((entry) => !hideAi || !entry.ai_generated)
   const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
   const tags = (url.searchParams.get('tags') ?? '')
     .split(',')
@@ -437,6 +441,75 @@ test('posts show titles, artist, thumbnails and the latest ticket', async ({ pag
   await expect(page.locator('.app-browse-post-foot time').first()).toHaveText('Feb 3, 2026')
   await expect.poll(() => capture.thumbs.length).toBeGreaterThan(0)
   expect(capture.thumbs[0]?.searchParams.get('t')).toBe('ticket-list')
+})
+
+test('marks AI-generated posts and remembers the hide switch', async ({ page }) => {
+  const media = [{ hash: 'blob-ai', token: 'token-ai', is_video: false, poster: null }]
+  const posts = [
+    makePost(3, 'Fox at dusk', 'Mika', ['foxes'], '2026-02-03T00:15:00Z', undefined, {
+      ai_generated: true,
+      media,
+    }),
+    makePost(2, 'Study in ink', 'Mika', ['ink'], '2026-01-20T10:00:00Z'),
+  ]
+  const capture = await start(page, { scenario: { posts } })
+
+  const aiCard = page.locator('.app-browse-post').filter({ hasText: 'Fox at dusk' })
+  const plainCard = page.locator('.app-browse-post').filter({ hasText: 'Study in ink' })
+  await expect(aiCard.locator('.app-browse-ai-badge')).toHaveText('AI-generated')
+  await expect(plainCard.locator('.app-browse-ai-badge')).toHaveCount(0)
+
+  // The full-size viewer repeats the badge beside the title.
+  await page.getByRole('button', { name: 'View full-size artwork from Fox at dusk' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Fox at dusk' })
+  await expect(dialog.locator('.app-browse-ai-badge')).toHaveText('AI-generated')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+
+  const hide = page.getByRole('checkbox', { name: 'Hide AI-generated' })
+  await expect(hide).not.toBeChecked()
+  await hide.check()
+  await expect.poll(() => lastList(capture)?.searchParams.get('hide_ai') ?? '').toBe('true')
+  await expect(page.locator('.app-browse-title')).toHaveText(['Study in ink'])
+  await expect(page.locator('.app-browse-ai-badge')).toHaveCount(0)
+
+  // The switch is remembered in this browser, not on the archive.
+  expect(await page.evaluate(() => localStorage.getItem('nujijushi.guest-browse-hide-ai'))).toBe('true')
+  await page.reload()
+  await expect(page.getByRole('checkbox', { name: 'Hide AI-generated' })).toBeChecked()
+  await expect(page.locator('.app-browse-title')).toHaveText(['Study in ink'])
+  await expect.poll(() => lastList(capture)?.searchParams.get('hide_ai') ?? '').toBe('true')
+
+  await page.getByRole('checkbox', { name: 'Hide AI-generated' }).uncheck()
+  await expect(page.locator('.app-browse-title')).toHaveText(['Fox at dusk', 'Study in ink'])
+  await expect.poll(() => lastList(capture)?.searchParams.get('hide_ai')).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('nujijushi.guest-browse-hide-ai'))).toBe('false')
+})
+
+test('hides AI cards immediately while the filtered reload is in flight', async ({ page }) => {
+  const posts = [
+    makePost(3, 'Fox at dusk', 'Mika', ['foxes'], '2026-02-03T00:15:00Z', undefined, {
+      ai_generated: true,
+    }),
+    makePost(2, 'Study in ink', 'Mika', ['ink'], '2026-01-20T10:00:00Z'),
+  ]
+  await start(page, { scenario: { posts } })
+  await expect(page.locator('.app-browse-title')).toHaveText(['Fox at dusk', 'Study in ink'])
+
+  // The follow-up request is slow, so the old page is still on screen while
+  // the switch already says AI-generated posts are hidden.
+  await page.route(/\/api\/v1\/app\/browse(?:\?.*)?$/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Catalogue is unavailable.' }),
+    })
+  })
+  await page.getByRole('checkbox', { name: 'Hide AI-generated' }).check()
+  await expect(page.locator('.app-browse-ai-badge')).toHaveCount(0)
+  await expect(page.locator('.app-browse-title')).toHaveText(['Study in ink'])
+  await expect(page.getByRole('alert')).toContainText('Catalogue is unavailable.')
 })
 
 test('artist names link only to safe archive author pages', async ({ page }) => {

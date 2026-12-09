@@ -942,6 +942,168 @@ async fn post_tag_edits_are_targeted_and_remove_both_origins() {
 }
 
 #[tokio::test]
+async fn artist_tags_label_existing_and_future_posts_and_follow_the_archive_filter() {
+    use nujijushi::db::{posts, tags};
+
+    let h = harness();
+    let first = h.post_only("ai-artist-first").await;
+    let second = h.post_only("ai-artist-second").await;
+    let unrelated = h
+        .state
+        .db
+        .with(|conn| {
+            let mut post = NormalizedPost::new("twitter", "different-account");
+            post.author = Some(PostAuthor {
+                source_id: "artist".into(),
+                name: Some("Test Artist".into()),
+                handle: None,
+                url: None,
+            });
+            tags::add_manual(
+                conn,
+                second,
+                &["sky".into(), "night".into(), "landscape".into()],
+            )?;
+            Ok(posts::upsert(conn, &post, &[])?.0)
+        })
+        .unwrap();
+    let endpoint = format!("/posts/{first}/tags");
+    let csrf = &h.ws.csrf;
+    let set = "action=replace_artist_tags&tags=AI-generated%2Coriginal";
+    assert_eq!(
+        h.send(h.post(&endpoint, set)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        h.send(h.post(&endpoint, &format!("csrf={csrf}&{set}")))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let next = h.post_only("ai-artist-next").await;
+
+    let second_page = h.page(&format!("/posts/{second}")).await;
+    let detail = &second_page["post"];
+    assert_eq!(detail["ai_generated"], true);
+    assert_eq!(
+        detail["artist_tags"],
+        serde_json::json!(["ai_generated", "original"])
+    );
+    let inherited = detail["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tag| tag["name"] == "ai_generated")
+        .unwrap();
+    assert_eq!(inherited["artist"], true);
+    assert_eq!(inherited["source"], false);
+    assert_eq!(inherited["manual"], false);
+
+    let filtered = h.page("/posts?ai=yes").await;
+    assert_eq!(filtered["total"], 3);
+    assert_eq!(row(&filtered["cards"], second)["ai_generated"], true);
+    assert_eq!(row(&filtered["cards"], next)["ai_generated"], true);
+    assert_eq!(
+        row(&filtered["cards"], second)["tags"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(filtered["next_page"].is_null());
+    let hidden = h.page("/posts?ai=no").await;
+    assert_eq!(hidden["total"], 1);
+    assert_eq!(row(&hidden["cards"], unrelated)["ai_generated"], false);
+
+    let clear_post = format!("csrf={csrf}&action=remove_all");
+    assert_eq!(
+        h.send(h.post(&endpoint, &clear_post)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.page(&format!("/posts/{first}")).await["post"]["ai_generated"],
+        true
+    );
+
+    let add_direct = format!("csrf={csrf}&action=add&tags={}", tags::AI_GENERATED);
+    assert_eq!(
+        h.send(h.post(&format!("/posts/{second}/tags"), &add_direct))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let clear_artist = format!("csrf={csrf}&action=replace_artist_tags&tags=");
+    assert_eq!(
+        h.send(h.post(&endpoint, &clear_artist)).await.status(),
+        StatusCode::OK
+    );
+    let remaining = h.page("/posts?tag=AI-generated").await;
+    assert_eq!(remaining["total"], 1);
+    assert_eq!(row(&remaining["cards"], second)["ai_generated"], true);
+}
+
+#[tokio::test]
+async fn channel_policy_and_telegram_captions_use_inherited_ai_tags() {
+    use nujijushi::queue::{EnqueueOutcome, enqueue_checked};
+    use nujijushi::tg::publish::{PublishOutcome, publish_item};
+
+    let h = harness();
+    let mut channel = h.add_channel().await;
+    channel.blocked_tags = "AI-generated".into();
+    channel.max_tags = 1;
+    h.state
+        .db
+        .with(|conn| nujijushi::db::channels::update(conn, &channel))
+        .unwrap();
+    let (post, queue_id) = h.queue_a_post("later-tagged", &channel).await;
+    let action = format!(
+        "csrf={}&action=replace_artist_tags&tags=ai_generated,scenery",
+        h.ws.csrf
+    );
+    assert_eq!(
+        h.send(h.post(&format!("/posts/{post}/tags"), &action))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let another = h.post_only("inherits-on-import").await;
+    let reason = "channel blocks tag: ai_generated";
+    assert_eq!(
+        enqueue_checked(&h.state, &channel, another, 0)
+            .await
+            .unwrap(),
+        EnqueueOutcome::Skipped(reason.into())
+    );
+    assert!(
+        matches!(publish_item(&h.state, queue_id, false).await.unwrap(),
+        PublishOutcome::AllSkipped(reasons) if reasons.iter().any(|note| note.contains(reason)))
+    );
+    assert_eq!(h.mock.send_calls(), 0);
+
+    channel.blocked_tags.clear();
+    h.state
+        .db
+        .with(|conn| nujijushi::db::channels::update(conn, &channel))
+        .unwrap();
+    let EnqueueOutcome::Queued(next) = enqueue_checked(&h.state, &channel, another, 0)
+        .await
+        .unwrap()
+    else {
+        panic!("the AI post should queue once unblocked");
+    };
+    assert!(matches!(
+        publish_item(&h.state, next, false).await.unwrap(),
+        PublishOutcome::Published { .. }
+    ));
+    let sent = h.mock.sends();
+    let caption = sent[0].media[0].caption.as_deref().unwrap();
+    assert!(caption.starts_with("<b>AI-generated</b> #ai_generated\n\n"));
+    assert!(caption.contains("#original"));
+    assert!(!caption.contains("#scenery"));
+}
+
+#[tokio::test]
 async fn publish_returns_at_once_and_the_worker_sends_it() {
     let h = harness();
     let channel = h.add_channel().await;

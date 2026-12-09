@@ -33,14 +33,14 @@ export interface Card {
   id: number; source: string; rating: string; state: string; artist: string | null
   submitter: string | null; submitter_guest: boolean; media_count: number
   thumb: string | null; nsfw: boolean; snippet: string | null; pushed: number
-  delivered: number
+  delivered: number; ai_generated: boolean
   queue_badges: { class: string; label: string; channel: string; channel_id: number }[]
   tags: CardTag[]; imported: string; imported_at: string
 }
 export interface CardsPage { cards: Card[]; next_cursor: string | null }
 export interface PostFilters {
   state: string | null; source: string | null; tag: string | null; nsfw: string | null
-  sent: string | null; search: string | null
+  sent: string | null; search: string | null; ai: string | null
 }
 export interface PostsPage extends CardsPage {
   total: number; page_number: number; page_count: number; per_page: number; page_sizes: number[]
@@ -54,7 +54,9 @@ export interface Post {
   id: number; source: string; source_id: string; url: string | null; title: string | null
   description: string | null; artist: string | null; artist_url: string | null
   rating: string; state: string; nsfw_override: string; nsfw: boolean
-  tags: (Tag & { source: boolean; manual: boolean })[]; manual_tags: string; tag_removals: Tag[]
+  ai_generated: boolean; artist_tags: string[] | null
+  tags: (Tag & { source: boolean; manual: boolean; artist: boolean })[]
+  manual_tags: string; tag_removals: Tag[]
   notes: string | null; imported: string; imported_at: string
 }
 export interface Media {

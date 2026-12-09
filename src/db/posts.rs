@@ -62,6 +62,7 @@ pub struct PostFilter {
     pub source: Option<String>,
     pub tag: Option<String>,
     pub nsfw: Option<bool>,
+    pub ai_generated: Option<bool>,
     pub author_id: Option<i64>,
     pub search: Option<String>,
     pub sent: SentFilter,
@@ -448,7 +449,7 @@ pub(crate) fn get_many(
 
     let mut stmt = conn.prepare(&format!(
         "SELECT pt.post_id, t.name FROM active_post_tags pt JOIN tags t ON t.id = pt.tag_id
-         WHERE pt.post_id IN ({slots}) ORDER BY pt.post_id, pt.position"
+         WHERE pt.post_id IN ({slots}) ORDER BY pt.post_id, pt.position, pt.tag_id"
     ))?;
     let rows = stmt.query_map(params_from_iter(ids), |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -682,6 +683,14 @@ fn filter_sql(filter: &PostFilter) -> (String, Vec<Value>) {
                 .into(),
         );
         values.push(Value::Text(norm));
+    }
+    if let Some(ai_generated) = filter.ai_generated {
+        let op = if ai_generated { "IN" } else { "NOT IN" };
+        clauses.push(format!(
+            "p.id {op} (SELECT pt.post_id FROM visible_post_tag_links pt
+             JOIN tags t ON t.id = pt.tag_id WHERE t.name = ?)"
+        ));
+        values.push(Value::Text(tags::AI_GENERATED.into()));
     }
     if let Some(author_id) = filter.author_id {
         clauses.push("p.author_id = ?".into());

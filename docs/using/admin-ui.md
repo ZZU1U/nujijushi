@@ -28,6 +28,8 @@ Opening the channel editor does not contact Telegram. If there is no eligible qu
 
 On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first. Open **Tags** to browse popular tags and see the active filter. Use **Settings → Default queue channel** to preselect a channel for web queue actions.
 
+The **AI-generated** badge identifies posts with the `ai_generated` tag. Use the AI artwork filter to see only those posts or hide them. The filter doesn't change the archive or anyone else's view.
+
 Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 
 The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
@@ -76,7 +78,9 @@ Click a channel badge beside the post heading, or the channel name in **Delivery
 
 Sources that expose an artist and post URL show them under the post heading; a Telegram forward shows **forwarded from** the original channel or person, with a link to the original channel post when Telegram provides one. The **Post details** panel autosaves edits. Clear the title or description to remove its text. Edits survive re-imports, and future captions use the saved text wherever the channel template includes it. In the header next to **Delete post**, use **State** to approve, reject, or archive a post. **New** is reserved for incoming posts. Guest approvals and rejections use explicit actions in the same menu.
 
-Use **Add a tag** to pick a matching archive tag or enter a new one. Remove tags with the × on each chip or use **Remove all tags** to clear the list. Hover over a chip to see whether it came from the source, a manual edit, or both. Removing a source tag keeps it hidden after re-import. Restore it under **Removed source tags** if the most recent import still supplied it. **Discard all suggestions** clears the remaining suggestions from the current review.
+Use **Add a tag** to pick a matching archive tag or enter a new one. Remove source and manual tags with the × on a chip or clear them together. Hover over a chip to see whether it came from the source, a manual edit, an artist rule, or a combination. Removing a source tag keeps it hidden after re-import. Restore it under **Removed source tags** if the most recent import still supplied it. **Discard all suggestions** clears the remaining suggestions from the current review.
+
+Use **Mark as AI-generated** on a single post, or add `ai_generated` under **Artist tags** if the artist consistently publishes AI-generated work. Artist tags can include any archive tag. They apply immediately to existing and future posts from that source account, not to accounts with the same name elsewhere. To stop inheriting a tag, remove it from **Artist tags** and save; source and manual copies of the tag are unaffected. A post-level removal doesn't remove a tag it still inherits from the artist.
 
 **Caption previews** refresh after post details or tag changes are saved. Each preview uses the channel's template and tag settings.
 

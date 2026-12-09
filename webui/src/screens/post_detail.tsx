@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ActionForm, CaptionPreview, PageLink } from '../ui'
+import { AiGeneratedBadge } from '../components/AiGenerated'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { CopyCaption } from '../components/CopyCaption'
@@ -49,7 +50,10 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
       <div>
         <PageLink href="/posts" className="hint" data-return-to-posts="">← Posts</PageLink>
         <h1>{post.title || 'Post #' + post.id}</h1>
-        <div className="hint">#{post.id} · {post.source} / {post.source_id}</div>
+        <div className="post-heading-meta">
+          <span className="hint">#{post.id} · {post.source} / {post.source_id}</span>
+          {post.ai_generated && <AiGeneratedBadge />}
+        </div>
         <SourceLine post={post} />
         <DeliverySummary queues={data.queues} />
       </div>

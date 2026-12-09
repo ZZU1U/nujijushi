@@ -12,6 +12,8 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::V
 
 use crate::error::Result;
 
+use super::tags;
+
 /// Bounded so a public request cannot walk an unbounded send history.
 const ROW_LIMIT: i64 = 2000;
 /// Tags shown on one catalogue card.
@@ -59,6 +61,9 @@ pub(crate) struct CatalogueFilter {
     pub channel_id: i64,
     /// Mirrors `/ls`: guests without `allow_nsfw_browse` only see safe posts.
     pub allow_nsfw: bool,
+    /// Guest preference: leave out posts whose effective tags say AI-generated.
+    /// The same predicate drives the tag counts so paging stays consistent.
+    pub hide_ai: bool,
     pub search: Option<String>,
     /// Every selected tag must be attached to the post.
     pub tags: Vec<String>,
@@ -126,6 +131,14 @@ fn filter_sql(filter: &CatalogueFilter) -> (String, Vec<Value>) {
     let mut values = vec![Value::Integer(filter.channel_id)];
     if !filter.allow_nsfw {
         clauses.extend(SFW_CLAUSES.iter().map(|clause| (*clause).to_string()));
+    }
+    if filter.hide_ai {
+        clauses.push(
+            "p.id NOT IN (SELECT pt.post_id FROM visible_post_tag_links pt \
+              JOIN tags t ON t.id = pt.tag_id WHERE t.name = ?)"
+                .into(),
+        );
+        values.push(Value::Text(tags::AI_GENERATED.into()));
     }
     if let Some(search) = filter.search.as_deref().filter(|search| !search.is_empty()) {
         clauses.push(
@@ -415,6 +428,30 @@ pub(crate) fn card_tags(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, V
     Ok(out)
 }
 
+/// Posts whose effective tags mark them AI-generated. This reads the same
+/// visible tag view as the catalogue filter, so the card badge and the
+/// "Hide AI-generated" switch can never disagree; tags inherited from the
+/// artist count exactly like tags attached to the post.
+pub(crate) fn ai_generated(conn: &Connection, ids: &[i64]) -> Result<HashSet<i64>> {
+    let mut out = HashSet::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let slots = vec!["?"; ids.len()].join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT DISTINCT pt.post_id FROM visible_post_tag_links pt \
+         JOIN tags t ON t.id = pt.tag_id \
+         WHERE pt.post_id IN ({slots}) AND t.name = ?"
+    ))?;
+    let mut values: Vec<Value> = ids.iter().copied().map(Value::Integer).collect();
+    values.push(Value::Text(tags::AI_GENERATED.into()));
+    let rows = stmt.query_map(params_from_iter(values.iter()), |row| row.get::<_, i64>(0))?;
+    for row in rows {
+        out.insert(row?);
+    }
+    Ok(out)
+}
+
 /// The first media item that was actually part of the outgoing gallery:
 /// hidden sources are skipped, and a video contributes its poster.
 pub(crate) fn thumbs(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, Option<String>>> {
@@ -449,6 +486,7 @@ fn browse_channel_filter(filter: &CatalogueFilter) -> CatalogueFilter {
     CatalogueFilter {
         channel_id: filter.channel_id,
         allow_nsfw: filter.allow_nsfw,
+        hide_ai: false,
         search: None,
         tags: Vec::new(),
         since: None,

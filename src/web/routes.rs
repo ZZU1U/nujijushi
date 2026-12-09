@@ -949,6 +949,7 @@ async fn posts_page(
             source: query.source,
             tag: active_tag,
             nsfw: query.nsfw,
+            ai: query.ai,
             sent: query.sent,
             search: query.search,
         },
@@ -966,6 +967,11 @@ fn grid_filter(query: &PostFilter, limit: i64) -> post_db::PostFilter {
         source: query.source.clone().filter(|s| !s.is_empty()),
         tag: query.tag.clone().filter(|s| !s.is_empty()),
         nsfw: match query.nsfw.as_deref() {
+            Some("yes") => Some(true),
+            Some("no") => Some(false),
+            _ => None,
+        },
+        ai_generated: match query.ai.as_deref() {
             Some("yes") => Some(true),
             Some("no") => Some(false),
             _ => None,
@@ -1033,6 +1039,10 @@ fn grid_card_views(
         .into_iter()
         .map(|card| {
             let decoration = decorations.remove(&card.id).unwrap_or_default();
+            let ai_generated = decoration
+                .tags
+                .iter()
+                .any(|tag| tag == tag_db::AI_GENERATED);
             PostCardView {
                 id: card.id,
                 source: card.source,
@@ -1045,6 +1055,7 @@ fn grid_card_views(
                 media_count: card.media_count,
                 thumb: card.thumb_hash,
                 nsfw: card.nsfw,
+                ai_generated,
                 snippet: card.snippet,
                 pushed: card.pushed,
                 delivered: card.delivered,
@@ -1470,6 +1481,7 @@ async fn post_page(
     let (
         post,
         tags,
+        artist_tags,
         removals,
         tag_review,
         merge_undo,
@@ -1490,6 +1502,11 @@ async fn post_page(
             Ok((
                 post.clone(),
                 tag_db::provenance(conn, id)?,
+                post.author
+                    .as_ref()
+                    .filter(|author| tag_db::is_taggable_artist(&author.source, &author.source_id))
+                    .map(|author| tag_db::for_artist(conn, author.id))
+                    .transpose()?,
                 tag_db::removals(conn, id)?,
                 tag_review,
                 crate::db::media_merges::undo_ids(conn, id)?,
@@ -1743,6 +1760,8 @@ async fn post_page(
                 None => "auto",
             },
             nsfw,
+            ai_generated: post.tags.iter().any(|tag| tag == tag_db::AI_GENERATED),
+            artist_tags,
             tags,
             manual_tags,
             tag_removals: removals,
@@ -1957,6 +1976,16 @@ async fn post_tag_action(
                 .await?;
             "tags added"
         }
+        "replace_artist_tags" => {
+            let tags = form
+                .tags
+                .ok_or_else(|| Error::invalid("Missing artist tags field"))?;
+            ws.app
+                .db
+                .call(move |conn| tag_db::replace_artist_tags(conn, id, &tags))
+                .await?;
+            "artist tags saved"
+        }
         "remove_tag" => {
             let tag_id = tag_id()?;
             ws.app
@@ -1965,14 +1994,14 @@ async fn post_tag_action(
                     crate::db::transaction(conn, |conn| tag_db::remove_by_id(conn, id, tag_id))
                 })
                 .await?;
-            "tag removed"
+            "post tag removed"
         }
         "remove_all" => {
             ws.app
                 .db
                 .call(move |conn| tag_db::clear_post_tags(conn, id))
                 .await?;
-            "All tags removed"
+            "Source and manual tags removed"
         }
         "remove" => {
             let tag_id = tag_id()?;

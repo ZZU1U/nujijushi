@@ -90,7 +90,29 @@
 
 .app-browse-actions {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem .75rem;
+}
+
+.app-browse-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  margin: 0;
+  color: var(--text);
+  font-size: .85rem;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+
+.app-browse-toggle input {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .app-browse-field-error {
@@ -189,6 +211,23 @@
   font-size: 1rem;
   line-height: 1.3;
   overflow-wrap: anywhere;
+}
+
+.app-browse-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .5rem;
+  min-width: 0;
+}
+
+.app-browse-heading .app-browse-title,
+.app-browse-heading h2 {
+  margin: 0;
+}
+
+.app-browse-ai-badge {
+  flex: none;
 }
 
 .app-browse-artist {

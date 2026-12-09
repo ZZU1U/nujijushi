@@ -151,6 +151,11 @@ fn normalize_artwork(artwork: Artwork, url: String, files: Vec<PostFile>) -> Nor
         crate::db::tags::normalize_all(artwork.tags),
         post.title.as_deref(),
     );
+    // Pixiv's own aiType flag is the only evidence used here; `2` means the
+    // work is AI-generated. The tag is disclosed separately in captions.
+    if artwork.ai_type == 2 {
+        normalize::mark_ai_generated(&mut post.tags);
+    }
     let handle = artwork
         .artist
         .account
@@ -246,6 +251,43 @@ async fn with_timeout<T>(cfg: &Config, run: impl Future<Output = Result<T>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn artwork(ai_type: u8) -> Artwork {
+        Artwork {
+            id: 7,
+            artist: pixiv::Artist {
+                id: 3,
+                name: "Artist".into(),
+                account: Some("artist".into()),
+            },
+            title: "Title".into(),
+            description: "Description".into(),
+            published_at: Utc::now(),
+            restriction: 0,
+            ai_type,
+            tags: vec!["original".into()],
+            pages: Vec::new(),
+            animation: None,
+            metadata: serde_json::json!({"aiType": ai_type}),
+        }
+    }
+
+    #[test]
+    fn native_ai_type_marks_the_post() {
+        let url = "https://www.pixiv.net/artworks/7".to_string();
+        let post = normalize_artwork(artwork(2), url.clone(), Vec::new());
+        assert!(
+            post.tags
+                .contains(&crate::db::tags::AI_GENERATED.to_string())
+        );
+
+        let post = normalize_artwork(artwork(0), url, Vec::new());
+        assert!(
+            !post
+                .tags
+                .contains(&crate::db::tags::AI_GENERATED.to_string())
+        );
+    }
 
     #[test]
     fn loads_only_a_current_pixiv_session() {
