@@ -112,7 +112,7 @@ nujijushi storage sync --refresh [--sink NAME] [--limit N]
   applies local media reclamation (see below).
 * `nujijushi storage restore --post ID [--role NAME] [--sink NAME]` brings a
   post's archived files back from a sink.
-* The dashboard shows mirror counts per sink and has an **upload pending** button.
+* In the desktop admin, **Settings → Maintenance → Pending uploads** queues a manual pass with **Upload pending mirrors**. Follow that pass under **View storage jobs**. Use `nujijushi storage ls` for per-sink counts.
 
 Mirrors run independently of the publishing queue. New mirror uploads use the
 current outgoing gallery. Completed mirrors keep the media from the original upload.
@@ -155,9 +155,10 @@ posts is removed only when every eligible owner has the exact ledger coverage,
 and all owners' rows are marked in one transaction before the file is unlinked.
 If an unlink fails, those marks are cleared again and the file stays local.
 The database rows, thumbnails, tags, captions and send history always stay. A
-pruned post still lists and previews in the UI; opening the full-resolution
-file needs a restore first, and publishing it again fails with a restore hint
-instead of sending half an album.
+pruned post still lists and previews in the UI. Opening a full-resolution file
+reads it from a configured mirror without restoring it locally. Publishing the
+post again still requires a restore; it fails with a restore hint rather than
+sending half an album.
 
 Manual use, preview first. The preview freezes the cutoff, post limit and a
 revision of the exact plan; applying rechecks that revision under the exclusive

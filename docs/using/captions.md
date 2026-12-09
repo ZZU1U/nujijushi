@@ -37,7 +37,7 @@ Generated Telegram hashtags turn punctuation such as brackets into word boundari
 Text values are HTML-escaped. `{{ source_link }}` supplies the prebuilt attribution
 link, and `tag_links(base)` renders escaped HTML links for the supplied tags.
 
-Pixiv, FANBOX, and Pawchive deliver descriptions as HTML. nujijushi flattens block tags and
+Pixiv, FANBOX, Patreon, and Pawchive deliver descriptions as HTML. nujijushi flattens block tags and
 links to readable text before templating, so `post.description` contains no markup
 and reads the same in a caption, the posts grid and the post editor.
 

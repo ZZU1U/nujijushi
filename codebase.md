@@ -38,7 +38,7 @@ pub struct AppState {
 See [.env.example](.env.example) for environment overrides. `AppState::open` creates
 the home layout, opens and migrates the DB, and builds the blob store and renderer.
 
-## Data model (SQLite, schema v28 via `PRAGMA user_version`)
+## Data model (SQLite, schema v31 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -64,6 +64,9 @@ the home layout, opens and migrates the DB, and builds the blob store and render
 | `0026_mirror_files.sql` | `mirror_files` | exact per-sink file ledger and local reclamation state |
 | `0027_post_keep_local.sql` | `posts` | local retention window after restoring an archived post |
 | `0028_media_compression_poster.sql` | `media_compressions` | optional poster hash for reversible MP4 publishing derivatives |
+| `0029_job_timing.sql` | `jobs` | worker start and finish timestamps, separate from submission and the latest progress update |
+| `0030_watch_batch_cap.sql` | `watched_sources` | widen the first-check limit to 1–3000 while preserving checkpoints and children |
+| `0031_recurring_media.sql` | `recurring_media` | author-scoped exact blobs that are auto-hidden from outgoing copies and excluded from duplicate review |
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. SQLite
@@ -98,7 +101,9 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
    link, `[import] public_telegram_fallback` permits a single-image embed fallback.
    With `[import] pixiv_backend = "native"`, Pixiv artwork imports and creator watches
    use the Pixiv client in `crates/nujijushi-sources`. The app stages originals and
-   maps typed artwork data into `NormalizedPost`. Ugoira routes to gallery-dl.
+   maps typed artwork data into `NormalizedPost`. For Ugoira it downloads the frame
+   ZIP, stages only the ordered frames from Pixiv's animation metadata, and encodes
+   one MP4 with FFmpeg. The gallery-dl backend uses its Ugoira MP4 postprocessor.
    With `[import] twitter_backend = "native"` and an X session file, individual
    X status URLs use the same crate's signed-in post client. X profile watches
    use gallery-dl. With `[import] fanbox_backend = "native"`, individual FANBOX
@@ -122,6 +127,13 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
    `{service}_{creator_id}`; the canonical URL keeps the raw id. Creator-page
    imports still go through gallery-dl, while creator watches use native discovery
    unless `pawchive_backend = "gallery-dl"` selects the extractor fallback.
+   Patreon post URLs and creator feeds try the native Patreon client in
+   `crates/nujijushi-sources` first and fall back to gallery-dl for the same
+   target when the client hits a transport failure, an unexpected page shape, or
+   media it does not download. A restricted payload or rate limit is reported
+   instead of retried through gallery-dl. Both routes share `cookies/patreon.txt`
+   for entitled posts. The archive identity is the bare numeric post id and the
+   canonical post URL is `/posts/{id}`.
    Other targets go through the `Source` registry. `gallerydl` stages URLs with
    `--write-metadata` and passes site cookies and the configured proxy. `localdir`
    reads folders.
@@ -264,7 +276,10 @@ Media and thumbnails are served from the authenticated blob routes. The post gri
 uses `/thumb/{hash}`. Browsers can reuse thumbnails for a day in their private
 cache, keyed by URL and session cookie. On revalidation, the ETag identifies the
 actual WebP bytes. The post gallery loads full-resolution still images from
-`/media/{hash}` and uses thumbnails for video posters.
+`/media/{hash}` and uses thumbnails for video posters. Reclaimed files use
+local thumbnails in the gallery; opening a full-size file fetches the exact
+recorded object from an enabled restorable sink and verifies its hash without
+restoring the blob on disk.
 
 ```
 POST /api/v1/publish                     → publish a channel or queue item
@@ -316,6 +331,9 @@ ID cursor. The card badge identifies Telegram submissions from guests.
   A native Pawchive watch pages the public creator listing, keeps only posts with
   image/video media, and saves the newest publication time as its checkpoint;
   `pawchive_backend = "gallery-dl"` moves the scan to the extractor instead.
+  A Patreon watch discovers through the native client first and lets the same
+  `Feed` run the gallery-dl scan when the client returns `None`; the fallback
+  keeps only image/video items and skips a post the session explicitly cannot view.
   `duplicates.rs` indexes still images in batches for the duplicate inbox.
 * `jobs/tag_suggestions/` sends still images to FoidFinder on loopback. The optional
   Danbooru fallback resolves character names and franchise metadata. Reviews,
@@ -428,6 +446,34 @@ backs up the database and full blob store, including source images used for undo
 directory, schema, channels, discovered channels, bot users, external tools, cookies, tokens,
 access switches, storage sinks, proxy, then online checks (getMe, per-channel admin rights,
 webhook vs polling) and the `--strict` exit code.
+
+## Proposal — source posts and saved posts
+
+Not implemented. Today `posts` is both the source lookup keyed by `(source, source_id)`
+and the row that owns curation, gallery edits, and queue entries. A future split should
+give **source posts** the fetched metadata and original media, and **saved posts** an
+independent ID, editable caption and tags, approval state, and ordered media selection.
+A saved post can draw from several sources, and one source can feed several saved posts.
+Keep provenance per selected item, and reuse blob hashes rather than copying files.
+A delivery is separate: it records what actually went out to a particular channel.
+
+1. Keep the existing `posts` IDs as source/archive handles and add one default saved
+   post per source as a compatibility layer. Don't rewrite old URLs, queue entries,
+   delivery history, or mirror keys. Mark any legacy source fields that can't be
+   reconstructed rather than claiming manually edited text was fetched verbatim.
+2. Expose both IDs in the API and maintain the default saved post during import.
+   Re-import should refresh the source, not create another saved post. Avoid using
+   `media.id` for durable provenance: re-import can replace it. Use a stable source
+   item identity or a versioned item reference with its blob hash and occurrence.
+3. Move queue and send identity to saved posts before enabling merge and split. Keep
+   the revision check under the send lease; never recreate in-flight or unconfirmed
+   jobs as fresh deliveries. Refreshing a source should not silently change a curated
+   or queued gallery, and sent revisions should stay intact. Keep existing mirrors
+   source-keyed; any publication mirrors need separate keys. Check shared-blob GC,
+   restore ledgers, export/merge round trips, and contributor credit before release.
+
+Open questions: should a new import also create a saved post by default, and how should
+credit work when a saved post combines material submitted by different people?
 
 ## Error model
 

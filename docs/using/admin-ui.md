@@ -8,17 +8,17 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). On s
 
 ## Pages
 
-Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve, reject, mark NSFW/SFW, add to queue and delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters and a new-jobs probe · **watched sources** as a dense table with a colour-coded provider label, last and next check, latest result and check/pause/remove actions · **users** with today's guest quotas and search · **settings** grouped into defaults, browser preferences, storage usage, maintenance and system status.
+Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve, reject, mark NSFW/SFW, add to queue and delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters, a job-type reference and a new-jobs probe · **watched sources** as a dense table with a colour-coded provider label, last and next check, latest result and check/pause/remove actions · **users** with today's guest quotas and search · **settings** grouped into defaults, browser preferences, storage usage, maintenance and system status.
 
 ## Settings
 
-**Settings** has five anchored sections: **Defaults** (the default queue channel), **This browser** (the thumbnail preference), **Storage usage**, **Maintenance** (mirrored-media reclamation and undo-history cleanup), and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant section directly.
+**Settings** has five anchored sections: **Defaults** (the default queue channel), **This browser** (the thumbnail preference), **Storage usage**, **Maintenance** (pending mirror uploads, mirrored-media reclamation, and undo-history cleanup), and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant section directly.
 
-Archive defaults need **Save defaults**. Browser preferences apply immediately and are stored in this browser only. Maintenance actions run as background jobs; follow them on **Jobs**. System groups build, scheduler, Telegram, access, storage and instance details into cards and never prints tokens or proxy credentials.
+Archive defaults need **Save defaults**. Browser preferences apply immediately and are stored in this browser only. When a storage sink is configured, use **Maintenance → Pending uploads** rather than the dashboard to queue mirror uploads; follow the result via **View storage jobs**. Other maintenance actions also run as background jobs. System groups build, scheduler, Telegram, access, storage and instance details into cards and never prints tokens or proxy credentials.
 
 **Storage usage** separates total, used and available space on the server volume that holds the archive home from the archive's own local footprint. The latter counts media, thumbnails, the database and staging files, not exports or remote mirrors. Use **Refresh** to request a new reading after importing, reclaiming or cleaning up files. Readings are cached briefly to avoid repeatedly scanning the archive.
 
-Small circled **i** icons next to some headings open a short explanation after a 0.3-second hover. Click one to pin it open for touch or keyboard use; Escape or an outside click closes it.
+Small circled **i** icons next to Settings headings hold explanations for the controls, like the help on **Users**. Hover to open one, or click or press Enter to pin it open; Escape or an outside click closes it. Blocking conditions and confirmation prompts stay visible when they matter.
 
 When you add a channel or change its Telegram channel in the UI, it verifies that the channel is a broadcast channel and the bot has permission to post there. The dashboard's first-run setup can hold the first queued post for caption preview before you start scheduling.
 
@@ -28,11 +28,11 @@ Opening the channel editor does not contact Telegram. If there is no eligible qu
 
 On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first. Open **Tags** to browse popular tags and see the active filter. Use **Settings → Default queue channel** to preselect a channel for web queue actions.
 
-Click a post card to select it, or click its post number to open it. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
+Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 
 The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
-When local media retention ([`prune_sent_after_days`](../operating/storage.md)) has reclaimed a file, its tile shows a **Remote only** badge over the thumbnail, the caption names the command that brings it back (`nujijushi storage restore --post ID`), and the click-to-open link is omitted instead of failing. The thumbnail still comes from the local thumbnail store, so browsing old posts keeps working.
+When [local media retention](../operating/storage.md#local-media-retention) reclaims a file, its tile shows **Remote only** and still uses the local thumbnail. Click the thumbnail to open the full-size file from S3 or another configured restorable sink. This does not restore the post to local storage. If no enabled sink has a copy on record, the tile has no full-size link and shows a restore hint instead.
 
 ## Importing
 
@@ -41,6 +41,14 @@ The import box accepts one URL or server folder per line. Choose a channel under
 ## Watching sources and jobs
 
 **Watched sources** show their last run, the next automatic check, and **checking now** while a check is active. A paused watch has no next run. **Jobs** can be filtered by kind and state; a lightweight probe shows jobs started elsewhere, with a **Show new jobs** action. The dashboard polls its own resource every 30 seconds while visible.
+
+**Jobs** has a collapsed **Job types** reference. Expand it for each kind's label, a one-line description, and what its target identifies and scopes, such as an import URL or server folder, a channel, a post, a watched source, or a storage plan. It is reference only and does not filter the list.
+
+The **Target** column links to the relevant channel queue, archive post, or watched source when that record still exists. Job tables keep rows the same height and shorten long results instead of widening the column. Hover a shortened result to read it. On job lists and publish activity in a channel queue, hover, focus, or tap an error to read the full message; press Escape to dismiss it.
+
+**Jobs** shows tracked jobs, including automatic watch checks, not every background task. Scheduled publishes appear in channel activity and send history instead. Automatic mirror uploads, local-media retention passes, and duplicate indexing do not create job rows.
+
+Job rows on **Jobs**, **Import**, and the dashboard's recent jobs show **Elapsed**: the time from when the worker claimed the job to its finish. It excludes time spent waiting in the queue, updates with the live status poll, and freezes when the job succeeds or fails. A job that has not started, a record from before timing was kept, or a job interrupted by a restart before its finish could be recorded shows a dash instead. The **Age** column remains the time since the job's latest update. On **Import**, **Created** is when you submitted the target, not when the worker started it.
 
 ## Channel removal
 
@@ -64,6 +72,8 @@ The queue's **Order** column is the scheduler's projected pick order; **Est.** i
 
 ## Editing a post
 
+Click a channel badge beside the post heading, or the channel name in **Delivery**, to open its queue. Use **Open message** for the Telegram message itself when a delivery link is available. A channel queue also links back to **All channels**.
+
 Sources that expose an artist and post URL show them under the post heading; a Telegram forward shows **forwarded from** the original channel or person, with a link to the original channel post when Telegram provides one. The **Post details** panel autosaves edits. Clear the title or description to remove its text. Edits survive re-imports, and future captions use the saved text wherever the channel template includes it. In the header next to **Delete post**, use **State** to approve, reject, or archive a post. **New** is reserved for incoming posts. Guest approvals and rejections use explicit actions in the same menu.
 
 Use **Add a tag** to pick a matching archive tag or enter a new one. Remove tags with the × on each chip or use **Remove all tags** to clear the list. Hover over a chip to see whether it came from the source, a manual edit, or both. Removing a source tag keeps it hidden after re-import. Restore it under **Removed source tags** if the most recent import still supplied it. **Discard all suggestions** clears the remaining suggestions from the current review.
@@ -74,7 +84,9 @@ Compressing an image and fitting it to Telegram is covered under [Telegram limit
 
 ## Artwork order and merges
 
-Use the crossed-out eye below an artwork tile to exclude it from outgoing copies. Hidden artwork appears dimmed and grayscale. Use the eye in the same spot to restore it.
+On a wide desktop window, a long gallery starts beside the editor and expands into the available page width below it. Artist, source, rating, and import details still appear under the artwork when available. Smaller windows keep the stacked layout.
+
+Use the crossed-out eye below an artwork tile to exclude it from outgoing copies. Hidden artwork stays in the archive gallery, dimmed and marked **Hidden from outgoing copies**, even when it is stored remotely. Use the eye in the same spot to include it again.
 
 Drag artwork tiles to reorder them, or use the left and right arrows in a tile's corner menu to move it earlier or later. The saved order applies to future Telegram sends, mirrors, and share exports. **Posted on Telegram** links to the latest confirmed delivery in each channel.
 
@@ -140,3 +152,5 @@ The CLI equivalents are `nujijushi gc --sent --older-than-days 30` to preview an
 ## Duplicate review
 
 Open **Review duplicates** from **Posts** to see exact files shared by distinct posts, including posts from the same source. Exact matches appear as soon as the files are archived. The worker also checks still JPEG, PNG, and WebP images for likely resize or recompression matches across sources. It processes the oldest pending images first. The inbox shows pending and failed visual checks. Failed checks retry automatically, and **Retry failed checks** makes them eligible immediately. **Dismiss pair** hides a suggestion even after a re-import.
+
+When one artist ships the same image in every post — a QR code, a sign-off banner — use **Always ignore this exact image** on the matched file (or **Always hide this image for this author** in the post gallery). It records a recurring-media rule for that artist and that exact file. From then on the file is hidden from outgoing copies in every post by that artist, including posts imported later, and it no longer produces duplicate pairs. Existing hidden rows stay if the rule is removed. The **Recurring media** list on the duplicate review screen shows the rules so you can stop one.

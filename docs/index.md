@@ -13,7 +13,7 @@ nujijushi is a local artwork archive that publishes curated posts to Telegram ch
 |---|---|
 | install it, then import a first post | [Installation](getting-started/installation.md) · [Quick start](getting-started/quickstart.md) |
 | change a setting | [Configuration](getting-started/configuration.md) |
-| import from Pixiv, FANBOX, X, RedNote, or Pawchive | [Sources and cookies](importing/cookies.md) |
+| import from Pixiv, FANBOX, Patreon, X, RedNote, or Pawchive | [Sources and cookies](importing/cookies.md) |
 | run it on a server | [Docker](operating/docker.md) · [Webhooks](operating/webhook.md) |
 | script against a running instance | [Admin API](using/admin-api.md) |
 | work on the code | [Development](development/index.md) |

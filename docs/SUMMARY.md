@@ -13,6 +13,7 @@
 - [Sources and cookies](importing/cookies.md)
 - [Pixiv](importing/pixiv.md)
 - [FANBOX](importing/fanbox.md)
+- [Patreon](importing/patreon.md)
 - [X](importing/x.md)
 - [RedNote](importing/rednote.md)
 - [Pawchive](importing/pawchive.md)
