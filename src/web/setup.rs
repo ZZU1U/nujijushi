@@ -1,4 +1,5 @@
 //! First-run checklist and the explicit handoff from preview to scheduling.
+use crate::db::sql::TransactionBehavior;
 
 use std::sync::Arc;
 
@@ -201,7 +202,7 @@ pub(super) async fn start_scheduling(
     ws.app
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let channel = channels::get(&tx, id)?;
             let item = queue::get(&tx, form.queue_id)?;
             let expected = if form.held {

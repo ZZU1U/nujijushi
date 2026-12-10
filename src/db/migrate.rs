@@ -1,7 +1,10 @@
-//! Schema migrations, embedded in the binary. Applied via `PRAGMA user_version`.
+//! Embedded schema migrations for SQLite and server databases.
+
+mod artist_tags;
 
 use rusqlite::Connection;
 
+use crate::db::sql::{self, Dialect};
 use crate::error::Result;
 
 const MIGRATIONS: &[&str] = &[
@@ -45,8 +48,95 @@ const MIGRATIONS: &[&str] = &[
 /// it around these migrations instead of in the SQL itself.
 const FOREIGN_KEYS_OFF: &[i64] = &[30];
 
+/// Server backends start from a baseline, then apply numbered upgrades.
+const POSTGRES_MIGRATIONS: &[&str] = &[
+    include_str!("../../migrations/postgres/0001_baseline.sql"),
+    include_str!("../../migrations/postgres/0002_artist_tags.sql"),
+];
+const MYSQL_MIGRATIONS: &[&str] = &[
+    include_str!("../../migrations/mysql/0001_baseline.sql"),
+    include_str!("../../migrations/mysql/0002_artist_tags.sql"),
+];
+
 pub fn schema_version(conn: &Connection) -> Result<i64> {
     Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+/// Version of a PostgreSQL/MySQL database, tracked in `schema_migrations`.
+/// A database that has never been migrated reports 0.
+pub fn server_schema_version(conn: &mut sql::Connection<'_>) -> Result<i64> {
+    if !table_exists(conn, "schema_migrations")? {
+        return Ok(0);
+    }
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )
+}
+
+fn table_exists(conn: &sql::Connection<'_>, name: &str) -> Result<bool> {
+    match conn.dialect() {
+        Dialect::Postgres => conn.query_row("SELECT to_regclass(?1) IS NOT NULL", [name], |row| {
+            row.get(0)
+        }),
+        Dialect::MySql => conn.query_row(
+            "SELECT COUNT(*) FROM information_schema.tables
+             WHERE table_schema = DATABASE() AND table_name = ?1",
+            [name],
+            |row| row.get::<_, i64>(0).map(|count| count != 0),
+        ),
+        Dialect::Sqlite => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [name],
+            |row| row.get(0),
+        ),
+    }
+}
+
+/// Apply pending PostgreSQL/MySQL migrations, starting from the baseline.
+pub fn migrate_server(backend: &mut sql::Backend) -> Result<i64> {
+    let dialect = backend.dialect();
+    let migrations = match dialect {
+        Dialect::Postgres => POSTGRES_MIGRATIONS,
+        Dialect::MySql => MYSQL_MIGRATIONS,
+        Dialect::Sqlite => return Err(crate::error::Error::other("sqlite uses migrate()")),
+    };
+    backend.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT NOT NULL PRIMARY KEY)",
+    )?;
+    let current = {
+        let mut conn = backend.conn();
+        server_schema_version(&mut conn)?
+    };
+    let target = migrations.len() as i64;
+    for (index, script) in migrations.iter().enumerate() {
+        let version = index as i64 + 1;
+        if version <= current {
+            continue;
+        }
+        // MySQL DDL commits implicitly. Keep its scripts safe to retry, then
+        // write the backfill and version together. PostgreSQL can include DDL.
+        if dialect == Dialect::MySql {
+            backend.execute_batch(script)?;
+        }
+        let mut conn = backend.conn();
+        super::transaction(&mut conn, |tx| {
+            if dialect == Dialect::Postgres {
+                tx.execute_batch(script)?;
+            }
+            if version == 2 {
+                artist_tags::backfill(tx)?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
+                [version],
+            )?;
+            Ok(())
+        })?;
+        tracing::info!(version, dialect = dialect.name(), "applied migration");
+    }
+    Ok(target.max(current))
 }
 
 fn has_table(conn: &Connection, name: &str) -> Result<bool> {
@@ -96,8 +186,34 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::db::sql::params;
+    use crate::db::tags::{self, AI_GENERATED, TagRules};
+
+    /// Seed the old server schema on a fresh disposable database before the
+    /// smoke test runs. Never insert migration fixtures into an existing schema.
+    pub(in crate::db) fn check_server_artist_upgrade(backend: &mut sql::Backend) -> Result<()> {
+        if server_schema_version(&mut backend.conn())? != 0 {
+            return Ok(());
+        }
+        let baseline = match backend.dialect() {
+            Dialect::Postgres => POSTGRES_MIGRATIONS[0],
+            Dialect::MySql => MYSQL_MIGRATIONS[0],
+            Dialect::Sqlite => unreachable!("server fixture"),
+        };
+        backend.execute_batch(baseline)?;
+        let ids = {
+            let conn = backend.conn();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (version BIGINT NOT NULL PRIMARY KEY)",
+            )?;
+            conn.execute("INSERT INTO schema_migrations (version) VALUES (1)", [])?;
+            seed_ai_backfill(&conn)?
+        };
+        assert!(migrate_server(backend)? >= 2);
+        assert_ai_backfill(&backend.conn(), ids)
+    }
 
     #[test]
     fn migrates_to_head_and_is_idempotent() {
@@ -227,13 +343,18 @@ mod tests {
             conn.execute_batch(sql).unwrap();
         }
         conn.pragma_update(None, "user_version", 28).unwrap();
-        let id = super::super::jobs::create(&conn, "import", "example", 0).unwrap();
+        let id = crate::db::with_conn(&mut conn, |conn| {
+            super::super::jobs::create(conn, "import", "example", 0)
+        })
+        .unwrap();
         conn.execute("UPDATE jobs SET state = 'done' WHERE id = ?1", [id])
             .unwrap();
 
         migrate(&mut conn).unwrap();
 
-        let job = super::super::jobs::get(&conn, id).unwrap().unwrap();
+        let job = crate::db::with_conn(&mut conn, |conn| super::super::jobs::get(conn, id))
+            .unwrap()
+            .unwrap();
         assert_eq!(job.state, "done");
         assert_eq!(job.payload.as_deref(), Some("example"));
         assert_eq!(job.started_at, None);
@@ -262,8 +383,11 @@ mod tests {
         .unwrap();
 
         migrate(&mut conn).unwrap();
-        super::super::queue::requeue(&conn, 1).unwrap();
-        let links = super::super::queue::delivery_links(&conn, 1).unwrap();
+        crate::db::with_conn(&mut conn, |conn| super::super::queue::requeue(conn, 1)).unwrap();
+        let links = crate::db::with_conn(&mut conn, |conn| {
+            super::super::queue::delivery_links(conn, 1)
+        })
+        .unwrap();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].url, "https://t.me/old_channel/22");
         assert_eq!(
@@ -301,7 +425,9 @@ mod tests {
 
         migrate(&mut conn).unwrap();
 
-        let pending = crate::db::duplicates::pending(&conn, 10).unwrap();
+        let pending =
+            crate::db::with_conn(&mut conn, |conn| crate::db::duplicates::pending(conn, 10))
+                .unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].blob_hash, "unreadable");
         assert!(!pending[0].fingerprinted);
@@ -317,8 +443,18 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert!(crate::db::duplicates::evidence(&conn, 1, 2).unwrap()[0].exact);
-        assert!(crate::db::duplicates::pairs(&conn, 0).unwrap().is_empty());
+        assert!(
+            crate::db::with_conn(&mut conn, |conn| crate::db::duplicates::evidence(
+                conn, 1, 2
+            ))
+            .unwrap()[0]
+                .exact
+        );
+        assert!(
+            crate::db::with_conn(&mut conn, |conn| crate::db::duplicates::pairs(conn, 0))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -395,8 +531,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(franchise, "custom_franchise");
-        let character_id =
-            super::super::tag_suggestions::character_id(&conn, "previously_resolved_name").unwrap();
+        let character_id = crate::db::with_conn(&mut conn, |conn| {
+            super::super::tag_suggestions::character_id(conn, "previously_resolved_name")
+        })
+        .unwrap();
         assert_eq!(character_id, Some(Some(42)));
     }
 
@@ -418,56 +556,110 @@ mod tests {
 
         migrate(&mut conn).unwrap();
 
-        let tags = crate::db::tags::provenance(&conn, 1).unwrap();
+        let tags =
+            crate::db::with_conn(&mut conn, |conn| crate::db::tags::provenance(conn, 1)).unwrap();
         assert_eq!(tags.len(), 2);
         assert_eq!(tags[0].name, "curated");
         assert!(tags[0].manual && !tags[0].source);
         assert_eq!(tags[1].name, "imported");
         assert!(tags[1].source && !tags[1].manual);
-        assert!(crate::db::tags::removals(&conn, 1).unwrap().is_empty());
+        assert!(
+            crate::db::with_conn(&mut conn, |conn| crate::db::tags::removals(conn, 1))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    fn seed_ai_backfill(conn: &sql::Connection<'_>) -> Result<[i64; 7]> {
+        let mut ids = [0; 7];
+        for (index, (source, raw)) in [
+            ("pixiv", Some(r#"{"aiType":2}"#)),
+            ("pixiv", Some(r#"{"illust_ai_type":"2"}"#)),
+            ("pixiv", Some(r#"{"aiType":1}"#)),
+            ("pixiv", Some("<invalid JSON>")),
+            ("other", Some(r#"{"aiType":2}"#)),
+            ("pixiv", None),
+            ("pixiv", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ids[index] = conn.insert_returning_id(
+                "INSERT INTO posts (source, source_id, imported_at, updated_at, raw_json)
+                 VALUES (?1, ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?3)
+                 RETURNING id",
+                params![source, format!("ai-migration-{index}"), raw],
+            )?;
+        }
+        let [removed, _, manual, _, _, alias_removed, canonical_removed] = ids;
+        let old =
+            conn.insert_returning_id("INSERT INTO tags (name) VALUES ('ai生成') RETURNING id", [])?;
+        let new = conn.insert_returning_id(
+            "INSERT INTO tags (name) VALUES ('ai_generated') RETURNING id",
+            [],
+        )?;
+        for (id, tag, origin) in [
+            (removed, old, "source"),
+            (manual, old, "manual"),
+            (alias_removed, old, "source"),
+            (alias_removed, new, "source"),
+            (canonical_removed, old, "source"),
+            (canonical_removed, new, "source"),
+        ] {
+            conn.execute(
+                "INSERT INTO post_tags (post_id, tag_id, origin) VALUES (?1, ?2, ?3)",
+                params![id, tag, origin],
+            )?;
+        }
+        for (id, tag) in [
+            (removed, old),
+            (alias_removed, old),
+            (canonical_removed, new),
+        ] {
+            conn.execute(
+                "INSERT INTO post_tag_removals (post_id, tag_id) VALUES (?1, ?2)",
+                [id, tag],
+            )?;
+        }
+        conn.execute("INSERT INTO tag_rules (tag, action) VALUES ('ai生成', 'block'), ('ai_generated', 'nsfw')", [])?;
+        Ok(ids)
+    }
+
+    fn assert_ai_backfill(conn: &sql::Connection<'_>, ids: [i64; 7]) -> Result<()> {
+        let [
+            removed,
+            detected,
+            manual,
+            invalid,
+            other,
+            alias_removed,
+            canonical_removed,
+        ] = ids;
+        assert!(tags::for_post(conn, removed)?.is_empty());
+        assert_eq!(tags::removals(conn, removed)?[0].name, AI_GENERATED);
+        assert!(tags::provenance(conn, detected)?[0].source);
+        assert!(tags::provenance(conn, manual)?[0].manual);
+        for id in [invalid, other] {
+            assert!(tags::for_post(conn, id)?.is_empty());
+        }
+        for id in [alias_removed, canonical_removed] {
+            assert_eq!(tags::for_post(conn, id)?, [AI_GENERATED]);
+            assert!(tags::removals(conn, id)?.is_empty());
+        }
+        assert_eq!(TagRules::load(conn)?.block, [AI_GENERATED]);
+        Ok(())
     }
 
     #[test]
     fn ai_migration_backfills_explicit_evidence_and_preserves_source_removals() {
-        use crate::db::tags::{self, AI_GENERATED, TagRules};
-
         let mut conn = Connection::open_in_memory().unwrap();
         for sql in &MIGRATIONS[..31] {
             conn.execute_batch(sql).unwrap();
         }
         conn.pragma_update(None, "user_version", 31).unwrap();
-        conn.execute_batch(
-            r#"INSERT INTO posts (id, source, source_id, imported_at, updated_at, raw_json)
-               SELECT id, source, id, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', metadata
-               FROM (SELECT 1 AS id, 'pixiv' AS source, '{"aiType":2}' AS metadata
-                 UNION ALL SELECT 2, 'pixiv', '{"illust_ai_type":2}'
-                 UNION ALL SELECT 3, 'pixiv', '{"aiType":1}'
-                 UNION ALL SELECT 4, 'pixiv', '<invalid JSON>'
-                 UNION ALL SELECT 5, 'other', '{"aiType":2}'
-                 UNION ALL SELECT 6, 'pixiv', NULL
-                 UNION ALL SELECT 7, 'pixiv', NULL);
-               INSERT INTO tags (id, name) VALUES (9, 'ai生成'), (10, 'ai_generated');
-               INSERT INTO post_tags VALUES (1, 9, 'source'), (3, 9, 'manual'),
-                   (6, 9, 'source'), (6, 10, 'source'), (7, 9, 'source'), (7, 10, 'source');
-               INSERT INTO post_tag_removals VALUES (1, 9), (6, 9), (7, 10);
-               INSERT INTO tag_rules (tag, action) VALUES ('ai生成', 'block');"#,
-        )
-        .unwrap();
-
+        let ids = crate::db::with_conn(&mut conn, |conn| seed_ai_backfill(conn)).unwrap();
         migrate(&mut conn).unwrap();
-
-        assert!(tags::for_post(&conn, 1).unwrap().is_empty());
-        assert_eq!(tags::removals(&conn, 1).unwrap()[0].name, AI_GENERATED);
-        assert!(tags::provenance(&conn, 2).unwrap()[0].source);
-        assert!(tags::provenance(&conn, 3).unwrap()[0].manual);
-        for id in [4, 5] {
-            assert!(tags::for_post(&conn, id).unwrap().is_empty());
-        }
-        for id in [6, 7] {
-            assert_eq!(tags::for_post(&conn, id).unwrap(), [AI_GENERATED]);
-            assert!(tags::removals(&conn, id).unwrap().is_empty());
-        }
-        assert_eq!(TagRules::load(&conn).unwrap().block, [AI_GENERATED]);
+        crate::db::with_conn(&mut conn, |conn| assert_ai_backfill(conn, ids)).unwrap();
     }
 
     #[test]
@@ -491,14 +683,17 @@ mod tests {
 
         migrate(&mut conn).unwrap();
 
-        let watch = super::super::watches::get(&conn, 1).unwrap();
+        let watch =
+            crate::db::with_conn(&mut conn, |conn| super::super::watches::get(conn, 1)).unwrap();
         assert_eq!(watch.last_job_id, Some(3));
         assert_eq!(
             watch.last_run_at,
             super::super::parse_ts("2026-01-02T00:01:00Z")
         );
         assert_eq!(
-            super::super::watches::get(&conn, 2).unwrap().last_run_at,
+            crate::db::with_conn(&mut conn, |conn| super::super::watches::get(conn, 2))
+                .unwrap()
+                .last_run_at,
             None
         );
     }
@@ -520,18 +715,25 @@ mod tests {
         migrate(&mut conn).unwrap();
 
         use super::super::{parse_ts, watches};
-        let watch = watches::get(&conn, 1).unwrap();
+        let watch = crate::db::with_conn(&mut conn, |conn| watches::get(conn, 1)).unwrap();
         assert_eq!(watch.checkpoint, parse_ts("2026-01-01T00:00:00Z"));
         assert!(!watch.pixiv_baselined);
-        assert!(watches::pixiv_seen(&conn, 1).unwrap().is_empty());
+        assert!(
+            crate::db::with_conn(&mut conn, |conn| watches::pixiv_seen(conn, 1))
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            watches::pending(&conn, 1, 1, true).unwrap(),
+            crate::db::with_conn(&mut conn, |conn| watches::pending(conn, 1, 1, true)).unwrap(),
             [(
                 "42".to_owned(),
                 "https://www.pixiv.net/artworks/42".to_owned()
             )]
         );
-        assert_eq!(watches::pixiv_deferred_count(&conn, 1).unwrap(), 0);
+        assert_eq!(
+            crate::db::with_conn(&mut conn, |conn| watches::pixiv_deferred_count(conn, 1)).unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -550,7 +752,8 @@ mod tests {
 
         migrate(&mut conn).unwrap();
 
-        let watch = super::super::watches::get(&conn, 1).unwrap();
+        let watch =
+            crate::db::with_conn(&mut conn, |conn| super::super::watches::get(conn, 1)).unwrap();
         assert!(watch.enabled);
         assert_eq!(watch.initial_batch, 3);
         assert!(watch.checkpoint.is_some());
@@ -575,7 +778,8 @@ mod tests {
 
         assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() as i64);
 
-        let watch = super::super::watches::get(&conn, 1).unwrap();
+        let watch =
+            crate::db::with_conn(&mut conn, |conn| super::super::watches::get(conn, 1)).unwrap();
         assert_eq!(watch.initial_batch, 100);
         assert!(!watch.enabled);
         assert_eq!(
@@ -593,15 +797,22 @@ mod tests {
 
         // The rebuilt table accepts the raised cap, keeps the child foreign key
         // and continues its AUTOINCREMENT sequence past the copied rows.
-        super::super::watches::create(&conn, "Many", "https://x.com/many/media", 3000).unwrap();
+        crate::db::with_conn(&mut conn, |conn| {
+            super::super::watches::create(conn, "Many", "https://x.com/many/media", 3000)
+        })
+        .unwrap();
         conn.execute(
             "INSERT INTO watched_items (watch_id, source_id, url, published_at)
              VALUES (2, '8', 'https://x.com/i/web/status/8', '2026-01-02T00:00:00Z')",
             [],
         )
         .unwrap();
-        super::super::watches::create(&conn, "Later", "https://x.com/later/media", 10).unwrap();
-        let watches = super::super::watches::list(&conn).unwrap();
+        crate::db::with_conn(&mut conn, |conn| {
+            super::super::watches::create(conn, "Later", "https://x.com/later/media", 10)
+        })
+        .unwrap();
+        let watches =
+            crate::db::with_conn(&mut conn, |conn| super::super::watches::list(conn)).unwrap();
         assert_eq!(watches.len(), 3);
         let many = watches.iter().find(|watch| watch.name == "Many").unwrap();
         assert_eq!(many.id, 2);

@@ -1,4 +1,5 @@
 //! The publish pipeline: policy -> caption -> message plan -> lease -> send -> record.
+use crate::db::sql::TransactionBehavior;
 
 use std::collections::HashSet;
 
@@ -802,8 +803,7 @@ async fn execute_plan(
         state
             .db
             .call(move |conn| {
-                let tx =
-                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 queue_db::mark_sent_to(
                     &tx,
                     queue_id,

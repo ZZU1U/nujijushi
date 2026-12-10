@@ -18,9 +18,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use rusqlite::Connection;
+use crate::db::sql::Connection;
 #[cfg(test)]
-use rusqlite::params;
+use crate::db::sql::params;
 
 use crate::error::Result;
 use crate::model::MediaItem;
@@ -142,7 +142,7 @@ fn source_rows(conn: &Connection, post_id: i64) -> Result<Vec<(String, String, i
          JOIN blobs b ON b.hash = s.blob_hash WHERE s.post_id = ?1",
     )?;
     let rows = stmt.query_map([post_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    rows.collect::<Result<_>>()
 }
 
 /// `(hash, ext, bytes)` of a post's merge and compression outputs.

@@ -1,7 +1,7 @@
 //! Channel CRUD, aliases, discovery and scheduling bookkeeping.
 
+use crate::db::sql::{Connection, OptionalExtension, Row, params};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::error::{Error, Result};
 use crate::model::{Attribution, Channel, NsfwPolicy, ParseMode, TagStyle, slugify};
@@ -15,7 +15,7 @@ const COLUMNS: &str = "
     max_tags, silent, protect, include_source_tag, last_sent_at, next_due_at,
     consecutive_failures, created_at";
 
-fn from_row(row: &Row<'_>) -> rusqlite::Result<Channel> {
+fn from_row(row: &Row) -> Result<Channel> {
     Ok(Channel {
         id: row.get("id")?,
         alias: row.get("alias")?,
@@ -97,28 +97,31 @@ pub fn find(conn: &Connection, needle: &str) -> Result<Option<Channel>> {
 
 pub fn by_alias(conn: &Connection, alias: &str) -> Result<Option<Channel>> {
     let alias = alias.trim().trim_start_matches('@').to_ascii_lowercase();
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM channels WHERE lower(alias) = ?1"),
-            [alias],
-            from_row,
-        )
-        .optional()?)
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM channels WHERE lower(alias) = ?1"),
+        [alias],
+        from_row,
+    )
+    .optional()
 }
 
 pub fn by_tg_id(conn: &Connection, tg_id: &str) -> Result<Option<Channel>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM channels WHERE tg_id = ?1"),
-            [tg_id.trim()],
-            from_row,
-        )
-        .optional()?)
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM channels WHERE tg_id = ?1"),
+        [tg_id.trim()],
+        from_row,
+    )
+    .optional()
 }
 
 fn alias_taken(conn: &Connection, alias: &str, exclude_id: Option<i64>) -> Result<bool> {
+    // PostgreSQL cannot infer the type of a parameter that is only tested with
+    // `IS NULL`, so the optional id is cast explicitly.
+    let id = conn.dialect().as_int("?2");
     let taken: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM channels WHERE lower(alias) = ?1 AND id IS NOT ?2",
+        &format!(
+            "SELECT COUNT(*) FROM channels WHERE lower(alias) = ?1 AND ({id} IS NULL OR id <> {id})"
+        ),
         params![alias.to_ascii_lowercase(), exclude_id],
         |row| row.get(0),
     )?;
@@ -142,7 +145,7 @@ pub fn unique_alias(conn: &Connection, base: &str, exclude_id: Option<i64>) -> R
 
 pub fn insert(conn: &Connection, channel: &Channel) -> Result<i64> {
     let alias = unique_alias(conn, &channel.alias, None)?;
-    let id: i64 = conn.query_row(
+    let id: i64 = conn.insert_returning_id(
         "INSERT INTO channels (alias, title, tg_id, discovered, enabled, paused, interval_minutes,
             posts_per_slot, active_from, active_to, tz, daily_cap, jitter_secs, artist_cooldown,
             nsfw_policy, min_media, blocked_tags, required_tags, parse_mode, template_name,
@@ -184,7 +187,6 @@ pub fn insert(conn: &Connection, channel: &Channel) -> Result<i64> {
             channel.consecutive_failures,
             fmt_ts(channel.created_at),
         ],
-        |row| row.get(0),
     )?;
     Ok(id)
 }

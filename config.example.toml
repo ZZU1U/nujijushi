@@ -102,6 +102,16 @@ max_upload_bytes = 52428800
 # url = "socks5h://127.0.0.1:1080"
 # no_proxy = "localhost,127.0.0.1,.lan"
 
+[database]
+# Metadata store. Unset keeps the archive in $NUJIJUSHI_HOME/nujijushi.sqlite3.
+# `nujijushi doctor` shows the backend it opens. SQLite is the default and the
+# only backend that supports `nujijushi merge` and progress-bundle export.
+# url = "sqlite:archive.sqlite3"                      # relative to the home directory
+# url = "postgres://nujijushi:secret@127.0.0.1/nujijushi?sslmode=prefer"
+# url = "mysql://nujijushi:secret@127.0.0.1/nujijushi?sslmode=require"
+# PostgreSQL needs a database created beforehand; the schema is applied on open.
+# MySQL additionally needs `CREATE DATABASE nujijushi CHARACTER SET utf8mb4`.
+
 [storage]
 # Queue new imports for the enabled sinks. `nujijushi storage sync` backfills the archive.
 on_import = true

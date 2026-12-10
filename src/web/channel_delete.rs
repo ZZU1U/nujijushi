@@ -1,4 +1,5 @@
 //! Confirmation and removal for a channel and its delivery history.
+use crate::db::sql::TransactionBehavior;
 
 use std::sync::Arc;
 
@@ -57,7 +58,7 @@ pub(super) async fn delete(
         .app
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let channel = crate::db::channels::get(&tx, id)?;
             let counts = crate::db::queue::counts(&tx, id)?;
             if counts

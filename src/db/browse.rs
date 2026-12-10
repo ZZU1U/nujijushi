@@ -7,8 +7,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::db::sql::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 use chrono::{DateTime, NaiveDate, Utc};
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 
 use crate::error::Result;
 
@@ -96,17 +96,22 @@ const FROM_SQL: &str = "FROM sends s \
 
 /// What a guest may see unless the archive lets them browse sensitive posts.
 /// Shared by the catalogue page and the full-size media check so the two can
-/// never disagree about what is eligible.
-const SFW_CLAUSES: [&str; 5] = [
-    "p.rating = 'sfw'",
-    "p.nsfw_override IS NOT 1",
-    "(a.blocked IS NULL OR a.blocked = 0)",
-    "NOT EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.sensitive = 1)",
-    "NOT EXISTS (SELECT 1 FROM visible_post_tag_links pt \
+/// never disagree about what is eligible. `sensitive` is a reserved word in
+/// MySQL, so the column name comes from the dialect.
+fn sfw_clauses(dialect: crate::db::sql::Dialect) -> Vec<String> {
+    let sensitive = dialect.quote("sensitive");
+    vec![
+        "p.rating = 'sfw'".to_string(),
+        "(p.nsfw_override IS NULL OR p.nsfw_override <> 1)".to_string(),
+        "(a.blocked IS NULL OR a.blocked = 0)".to_string(),
+        format!("NOT EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.{sensitive} = 1)"),
+        "NOT EXISTS (SELECT 1 FROM visible_post_tag_links pt \
      JOIN tags t ON t.id = pt.tag_id \
      JOIN tag_rules r ON r.tag = t.name \
-     WHERE pt.post_id = p.id AND r.action IN ('block', 'nsfw'))",
-];
+     WHERE pt.post_id = p.id AND r.action IN ('block', 'nsfw'))"
+            .to_string(),
+    ]
+}
 
 /// True unless this exact occurrence was hidden from outgoing copies. The
 /// occurrence is the index among media rows with the same hash, matching
@@ -120,7 +125,7 @@ const HIDDEN_MEDIA_CLAUSE: &str = "NOT EXISTS (\
 
 /// `(WHERE …, bound values)` shared by the row, facet and coverage queries so
 /// the three can never disagree about what is browsable.
-fn filter_sql(filter: &CatalogueFilter) -> (String, Vec<Value>) {
+fn filter_sql(dialect: crate::db::sql::Dialect, filter: &CatalogueFilter) -> (String, Vec<Value>) {
     let mut clauses: Vec<String> = vec![
         "s.channel_id = ?".into(),
         "s.ok = 1".into(),
@@ -130,7 +135,7 @@ fn filter_sql(filter: &CatalogueFilter) -> (String, Vec<Value>) {
     ];
     let mut values = vec![Value::Integer(filter.channel_id)];
     if !filter.allow_nsfw {
-        clauses.extend(SFW_CLAUSES.iter().map(|clause| (*clause).to_string()));
+        clauses.extend(sfw_clauses(dialect));
     }
     if filter.hide_ai {
         clauses.push(
@@ -141,13 +146,14 @@ fn filter_sql(filter: &CatalogueFilter) -> (String, Vec<Value>) {
         values.push(Value::Text(tags::AI_GENERATED.into()));
     }
     if let Some(search) = filter.search.as_deref().filter(|search| !search.is_empty()) {
-        clauses.push(
-            "(p.title LIKE ? ESCAPE '\\' \
-              OR COALESCE(a.name, a.handle) LIKE ? ESCAPE '\\' \
+        clauses.push(format!(
+            "(p.title {like} ? {escape} \
+              OR COALESCE(a.name, a.handle) {like} ? {escape} \
               OR p.id IN (SELECT pt.post_id FROM visible_post_tag_links pt \
-                          JOIN tags t ON t.id = pt.tag_id WHERE t.name LIKE ? ESCAPE '\\'))"
-                .into(),
-        );
+                          JOIN tags t ON t.id = pt.tag_id WHERE t.name {like} ? {escape}))",
+            like = dialect.like(),
+            escape = dialect.like_escape()
+        ));
         let like = format!("%{}%", escape_like(search));
         values.push(Value::Text(like.clone()));
         values.push(Value::Text(like.clone()));
@@ -183,7 +189,7 @@ pub(crate) fn page(
     cursor: Option<(String, i64)>,
     limit: i64,
 ) -> Result<CataloguePage> {
-    let (mut where_sql, mut values) = filter_sql(filter);
+    let (mut where_sql, mut values) = filter_sql(conn.dialect(), filter);
     if let Some((sent_at, send_id)) = cursor {
         where_sql.push_str(" AND (s.sent_at, s.id) < (?, ?)");
         values.push(Value::Text(sent_at));
@@ -247,7 +253,7 @@ pub(crate) fn page(
 
     // Tag counts over the whole filter, not just the page, so suggestions stay
     // stable while paging.
-    let (where_sql, values) = filter_sql(filter);
+    let (where_sql, values) = filter_sql(conn.dialect(), filter);
     let mut stmt = conn.prepare(&format!(
         "SELECT t.name, COUNT(DISTINCT p.id) AS n \
          {FROM_SQL} \
@@ -264,7 +270,7 @@ pub(crate) fn page(
     }
 
     // Coverage describes the channel as a whole, not the active filters.
-    let (where_sql, values) = filter_sql(&browse_channel_filter(filter));
+    let (where_sql, values) = filter_sql(conn.dialect(), &browse_channel_filter(filter));
     let mut stmt = conn.prepare(&format!("SELECT MIN(s.sent_at) {FROM_SQL}{where_sql}",))?;
     let coverage: Option<String> = stmt
         .query_row(params_from_iter(values.iter()), |row| row.get(0))
@@ -386,7 +392,7 @@ pub(crate) fn media_is_browsable(
         HIDDEN_MEDIA_CLAUSE.into(),
     ];
     if !allow_nsfw {
-        clauses.extend(SFW_CLAUSES.iter().map(|clause| (*clause).to_string()));
+        clauses.extend(sfw_clauses(conn.dialect()));
     }
     let sql = format!(
         "SELECT 1 FROM sends s \

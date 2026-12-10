@@ -15,11 +15,22 @@ anyhow = "1"
 base64 = "0.22"
 axum = "0.8"
 blake3 = "1"
+bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 directories = "6"
 htmlescape = "0.3"
+# Server database backends. Both are synchronous clients so the existing
+# `Db::with`/`Db::call` model (one connection behind a mutex, SQL on the
+# blocking pool) carries over unchanged. TLS goes through rustls, like the
+# rest of the graph.
+mysql = { version = "28", default-features = false, features = [
+    "minimal-rust",
+    "buffer-pool",
+    "rustls-tls-ring",
+] }
+postgres = "0.19"
 image = { version = "0.25", default-features = false, features = [
     "jpeg",
     "png",
@@ -41,10 +52,14 @@ reqwest = { version = "0.12", default-features = false, features = [
     "json",
 ] }
 rusqlite = { version = "0.43", features = ["bundled", "chrono"] }
+# rustls already enters the graph through reqwest/teloxide; pin the provider so
+# the PostgreSQL and MySQL TLS paths use the same crypto backend.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 teloxide = { version = "0.17", default-features = false, features = ["rustls"] }
 thiserror = "2"
+tokio-postgres-rustls = "0.14"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 toml = "1"
@@ -52,6 +67,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]

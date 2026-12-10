@@ -350,9 +350,7 @@ async fn a_scheduled_pass_with_only_oversized_media_is_a_normal_skip() {
     let audits = harness
         .state
         .db
-        .call(|conn| {
-            Ok(conn.query_row("SELECT COUNT(*) FROM sends", [], |row| row.get::<_, i64>(0))?)
-        })
+        .call(|conn| conn.query_row("SELECT COUNT(*) FROM sends", [], |row| row.get::<_, i64>(0)))
         .await
         .unwrap();
     assert_eq!(audits, 0, "a skip is not a send and is not unknown");
@@ -450,11 +448,9 @@ async fn publishes_an_album_with_a_rendered_caption() {
         .state
         .db
         .call(|conn| {
-            Ok(
-                conn.query_row("SELECT COUNT(*) FROM sends WHERE ok = 1", [], |row| {
-                    row.get::<_, i64>(0)
-                })?,
-            )
+            conn.query_row("SELECT COUNT(*) FROM sends WHERE ok = 1", [], |row| {
+                row.get::<_, i64>(0)
+            })
         })
         .await
         .unwrap();
@@ -752,7 +748,7 @@ async fn interruped_send_is_reconciled_as_unknown_and_not_resent() {
             conn.execute(
                 "UPDATE queue SET state = 'sending', lease_token = 'dead', lease_at = ?1
                  WHERE channel_id = ?2",
-                rusqlite::params![
+                nujijushi::params![
                     nujijushi::db::fmt_ts(chrono::Utc::now() - chrono::Duration::hours(1)),
                     channel_id
                 ],
@@ -1106,10 +1102,9 @@ async fn queue_id_for(harness: &Harness, channel: &Channel, post_id: i64) -> i64
         .call(move |conn| {
             conn.query_row(
                 "SELECT id FROM queue WHERE channel_id = ?1 AND post_id = ?2",
-                rusqlite::params![channel_id, post_id],
+                nujijushi::params![channel_id, post_id],
                 |row| row.get::<_, i64>(0),
             )
-            .map_err(Into::into)
         })
         .await
         .unwrap()

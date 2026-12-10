@@ -1,4 +1,9 @@
-//! SQLite access: one connection behind a mutex, sync helpers plus an async wrapper.
+//! Database access: one connection behind a mutex, sync helpers plus an async wrapper.
+//!
+//! The backend is chosen from `[database] url` (SQLite by default). Every query
+//! goes through [`sql::Connection`], which compiles the SQLite-flavoured SQL of
+//! this crate for the live dialect. SQLite-only features (schema migrations,
+//! `merge`, tests that inspect the file) use [`Db::with_sqlite`].
 
 pub mod archive;
 pub(crate) mod browse;
@@ -6,6 +11,8 @@ pub mod channels;
 pub(crate) mod cleanup;
 pub mod duplicates;
 pub mod jobs;
+#[cfg(test)]
+mod live_tests;
 pub mod media_merges;
 pub mod merge;
 pub mod migrate;
@@ -16,77 +23,97 @@ pub mod queue;
 pub mod queue_alerts;
 pub mod recurring;
 pub mod reputation;
+pub mod sql;
 pub mod tag_suggestions;
 pub mod tags;
 pub mod usage;
 pub mod users;
 pub mod watches;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
-
+use crate::config::DatabaseUrl;
 use crate::error::{Error, Result};
+
+pub use sql::Dialect;
 
 #[derive(Clone)]
 pub struct Db {
-    inner: Arc<Mutex<Connection>>,
-    path: Arc<PathBuf>,
+    inner: Arc<Mutex<sql::Backend>>,
+    dialect: Dialect,
+    label: Arc<str>,
 }
 
 impl Db {
+    /// Open a SQLite file. Tests and SQLite-only tooling use this directly;
+    /// the application goes through [`Db::connect`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut conn = Connection::open(&path)?;
-        Self::configure(&conn)?;
-        migrate::migrate(&mut conn)?;
-        Ok(Self {
-            inner: Arc::new(Mutex::new(conn)),
-            path: Arc::new(path),
-        })
+        let backend = sql::Backend::sqlite(&path)?;
+        Self::from_backend(backend, path.display().to_string())
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let mut conn = Connection::open_in_memory()?;
-        conn.execute_batch("PRAGMA foreign_keys=ON;")?;
-        migrate::migrate(&mut conn)?;
+        Self::from_backend(sql::Backend::sqlite_in_memory()?, ":memory:".to_string())
+    }
+
+    /// Open the database named by the configuration.
+    pub fn connect(target: &DatabaseUrl) -> Result<Self> {
+        match target {
+            DatabaseUrl::Sqlite(path) => {
+                let backend = sql::Backend::sqlite(path)?;
+                Self::from_backend(backend, path.display().to_string())
+            }
+            DatabaseUrl::Postgres(url) => {
+                Self::from_backend(sql::Backend::postgres(url)?, target.label())
+            }
+            DatabaseUrl::MySql(url) => {
+                Self::from_backend(sql::Backend::mysql(url)?, target.label())
+            }
+        }
+    }
+
+    fn from_backend(mut backend: sql::Backend, label: String) -> Result<Self> {
+        let dialect = backend.dialect();
+        match &mut backend {
+            sql::Backend::Sqlite(conn) => {
+                migrate::migrate(conn)?;
+            }
+            _ => {
+                migrate::migrate_server(&mut backend)?;
+            }
+        }
         Ok(Self {
-            inner: Arc::new(Mutex::new(conn)),
-            path: Arc::new(PathBuf::from(":memory:")),
+            inner: Arc::new(Mutex::new(backend)),
+            dialect,
+            label: Arc::from(label),
         })
     }
 
-    fn configure(conn: &Connection) -> Result<()> {
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=NORMAL;
-             PRAGMA foreign_keys=ON;
-             PRAGMA busy_timeout=5000;",
-        )?;
-        Ok(())
+    /// Human-readable database name, with credentials removed.
+    pub fn label(&self) -> &str {
+        &self.label
     }
 
-    pub fn path(&self) -> &Path {
-        self.path.as_path()
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     /// Synchronous access. Never held across an await point.
-    pub fn with<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+    pub fn with<T>(&self, f: impl FnOnce(&mut sql::Connection<'_>) -> Result<T>) -> Result<T> {
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| Error::other("db mutex poisoned"))?;
-        f(&mut guard)
+        let mut conn = sql::Connection::new(&mut guard);
+        f(&mut conn)
     }
 
     /// Blocking access from async code (runs on the blocking pool).
     pub async fn call<T, F>(&self, f: F) -> Result<T>
     where
-        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+        F: FnOnce(&mut sql::Connection<'_>) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         let inner = Arc::clone(&self.inner);
@@ -94,13 +121,36 @@ impl Db {
             let mut guard = inner
                 .lock()
                 .map_err(|_| Error::other("db mutex poisoned"))?;
-            f(&mut guard)
+            let mut conn = sql::Connection::new(&mut guard);
+            f(&mut conn)
         })
         .await?
     }
 
+    /// Raw SQLite access for the SQLite-only features (`merge`, schema
+    /// migrations). Fails when the application is configured for a server
+    /// backend.
+    pub fn with_sqlite<T>(
+        &self,
+        f: impl FnOnce(&mut rusqlite::Connection) -> Result<T>,
+    ) -> Result<T> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::other("db mutex poisoned"))?;
+        match &mut *guard {
+            sql::Backend::Sqlite(conn) => f(conn),
+            _ => Err(Error::config(
+                "this command only supports the SQLite database backend",
+            )),
+        }
+    }
+
     pub fn schema_version(&self) -> Result<i64> {
-        self.with(|conn| migrate::schema_version(conn))
+        match self.dialect {
+            Dialect::Sqlite => self.with_sqlite(|conn| migrate::schema_version(conn)),
+            _ => self.with(migrate::server_schema_version),
+        }
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -109,47 +159,74 @@ impl Db {
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.with(|conn| {
+            let key_column = conn.dialect().quote("key");
             conn.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                rusqlite::params![key, value],
+                &format!(
+                    "INSERT INTO settings ({key_column}, value) VALUES (?1, ?2)
+                     ON CONFLICT ({key_column}) DO UPDATE SET value = excluded.value"
+                ),
+                crate::params![key, value],
             )?;
             Ok(())
         })
     }
 }
 
-pub fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
-    use rusqlite::OptionalExtension;
-    Ok(conn
-        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-            row.get(0)
-        })
-        .optional()?)
+/// Test-only bridge: run facade queries against a raw SQLite connection that a
+/// migration test assembled by hand.
+#[cfg(test)]
+pub fn with_conn<T>(
+    conn: &mut rusqlite::Connection,
+    f: impl FnOnce(&mut sql::Connection<'_>) -> Result<T>,
+) -> Result<T> {
+    let placeholder = rusqlite::Connection::open_in_memory()?;
+    let real = std::mem::replace(conn, placeholder);
+    let mut backend = sql::Backend::Sqlite(real);
+    let result = {
+        let mut facade = sql::Connection::new(&mut backend);
+        f(&mut facade)
+    };
+    if let sql::Backend::Sqlite(real) = backend {
+        *conn = real;
+    }
+    result
+}
+
+pub fn setting(conn: &sql::Connection<'_>, key: &str) -> Result<Option<String>> {
+    use crate::db::sql::OptionalExtension;
+    let key_column = conn.dialect().quote("key");
+    conn.query_row(
+        &format!("SELECT value FROM settings WHERE {key_column} = ?1"),
+        [key],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 // --- shared row helpers (timestamps are stored as RFC3339 TEXT) ---
 
 use chrono::{DateTime, Utc};
-use rusqlite::Row;
 
 pub fn set_web_queue_default(
-    conn: &Connection,
+    conn: &sql::Connection<'_>,
     channel: Option<&crate::model::Channel>,
 ) -> Result<()> {
     let value = channel
         .map(|c| format!("{}:{}", c.id, fmt_ts(c.created_at)))
         .unwrap_or_default();
+    let key_column = conn.dialect().quote("key");
     conn.execute(
-        "INSERT INTO settings (key, value) VALUES ('web.default_queue_channel', ?1)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        &format!(
+            "INSERT INTO settings ({key_column}, value) VALUES ('web.default_queue_channel', ?1)
+             ON CONFLICT ({key_column}) DO UPDATE SET value = excluded.value"
+        ),
         [value],
     )?;
     Ok(())
 }
 
 pub fn web_queue_default(
-    conn: &Connection,
+    conn: &sql::Connection<'_>,
     channels: &[crate::model::Channel],
 ) -> Result<Option<i64>> {
     let saved = setting(conn, "web.default_queue_channel")?;
@@ -173,25 +250,17 @@ pub fn parse_ts(raw: &str) -> Option<DateTime<Utc>> {
         .ok()
 }
 
-pub fn get_ts(row: &Row<'_>, col: &str) -> rusqlite::Result<Option<DateTime<Utc>>> {
+pub fn get_ts(row: &sql::Row, col: &str) -> Result<Option<DateTime<Utc>>> {
     let raw: Option<String> = row.get(col)?;
     Ok(raw.as_deref().and_then(parse_ts))
 }
 
-pub fn get_ts_required(row: &Row<'_>, col: &str) -> rusqlite::Result<DateTime<Utc>> {
+pub fn get_ts_required(row: &sql::Row, col: &str) -> Result<DateTime<Utc>> {
     let raw: String = row.get(col)?;
-    parse_ts(&raw).ok_or_else(|| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::other(format!(
-                "bad timestamp in {col}: {raw}"
-            ))),
-        )
-    })
+    parse_ts(&raw).ok_or_else(|| Error::DbType(format!("bad timestamp in {col}: {raw}")))
 }
 
-pub fn get_bool(row: &Row<'_>, col: &str) -> rusqlite::Result<bool> {
+pub fn get_bool(row: &sql::Row, col: &str) -> Result<bool> {
     let raw: Option<i64> = row.get(col)?;
     Ok(raw.unwrap_or(0) != 0)
 }
@@ -199,8 +268,8 @@ pub fn get_bool(row: &Row<'_>, col: &str) -> rusqlite::Result<bool> {
 /// Run a batch of writes atomically: any `?` inside `f` rolls the whole batch
 /// back, so a bulk action never leaves half of it applied.
 pub fn transaction<T>(
-    conn: &mut Connection,
-    f: impl FnOnce(&Connection) -> Result<T>,
+    conn: &mut sql::Connection<'_>,
+    f: impl FnOnce(&sql::Connection<'_>) -> Result<T>,
 ) -> Result<T> {
     let tx = conn.transaction()?;
     let out = f(&tx)?;
@@ -244,5 +313,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(db.with(|conn| channels::list(conn)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn settings_round_trip_through_the_dialect_layer() {
+        let db = Db::open_in_memory().unwrap();
+        db.set_setting("k", "v").unwrap();
+        assert_eq!(db.setting("k").unwrap().as_deref(), Some("v"));
     }
 }

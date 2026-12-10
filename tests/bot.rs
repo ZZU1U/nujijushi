@@ -859,7 +859,7 @@ async fn show_post_reports_its_channel_delivery_state() {
                 "UPDATE queue SET state = 'sent', sent_at = CURRENT_TIMESTAMP,
                     tg_message_ids = '321', delivery_target = '@test_channel'
                  WHERE channel_id = ?1 AND post_id = ?2",
-                rusqlite::params![channel_id, post],
+                nujijushi::params![channel_id, post],
             )?;
             Ok(())
         })

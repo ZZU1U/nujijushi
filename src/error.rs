@@ -10,6 +10,17 @@ pub enum Error {
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 
+    #[error("database error: {0}")]
+    MySql(#[from] mysql::Error),
+
+    /// A query that expected a row matched none. `OptionalExtension` turns this
+    /// back into `Ok(None)`.
+    #[error("query returned no rows")]
+    NoRows,
+
+    #[error("database type error: {0}")]
+    DbType(String),
+
     #[error("Not enough local storage for {0}")]
     LowStorage(&'static str),
 

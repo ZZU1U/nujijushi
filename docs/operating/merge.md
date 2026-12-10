@@ -1,5 +1,9 @@
 # Merging archives
 
+Bundles are SQLite files: `merge` and `export --progress` need a SQLite
+archive. A [PostgreSQL or MySQL backend](database.md) keeps the archive in a
+server instead and these commands report an error.
+
 Two machines can run nujijushi against the same Telegram channels: a VPS while the home server is down, then the home server again. A merge moves what one machine *did* — posts, send history, watches, user stats — into the other without replacing anything it already has.
 
 ```bash

@@ -193,7 +193,11 @@ fn app_usage(cfg: &Config) -> AppUsage {
     let blobs = dir_bytes(&cfg.blobs_dir());
     let thumbs = dir_bytes(&cfg.thumbs_dir());
     let staging = dir_bytes(&cfg.staging_dir());
-    let database = database_bytes(&cfg.home, &cfg.db_path());
+    // A server database has no local file: its size is not part of app usage.
+    let database = match cfg.sqlite_path() {
+        Some(path) => database_bytes(&cfg.home, path),
+        None => Ok(0),
+    };
     match (blobs, thumbs, staging, database) {
         (Ok(blobs), Ok(thumbs), Ok(staging), Ok(database)) => AppUsage {
             state: Availability::Available,

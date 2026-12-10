@@ -1,10 +1,10 @@
 //! Content-addressed blob store: dedupe by blake3, thumbnails beside it.
+use crate::db::sql::{Connection, TransactionBehavior, params};
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use image::ImageReader;
-use rusqlite::{Connection, params};
 
 use crate::error::{Error, Result};
 
@@ -319,8 +319,7 @@ impl BlobStore {
         conn: &Connection,
         planned: Option<&Garbage>,
     ) -> Result<GcReport> {
-        let tx =
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let garbage = self.garbage(&tx, &[])?;
         let mut report = GcReport::default();
         for (path, hash) in garbage.blobs {

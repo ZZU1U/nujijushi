@@ -1,8 +1,7 @@
 //! Tag normalization, aliases and content rules.
+use crate::db::sql::{Connection, OptionalExtension, params_from_iter};
 
 use std::collections::HashMap;
-
-use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::Result;
 use crate::model::TagRuleAction;
@@ -116,7 +115,7 @@ pub fn set_alias(conn: &Connection, from: &str, to: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO tag_aliases (from_tag, to_tag) VALUES (?1, ?2)
          ON CONFLICT (from_tag) DO UPDATE SET to_tag = excluded.to_tag",
-        rusqlite::params![from, to],
+        crate::params![from, to],
     )?;
     Ok(())
 }
@@ -126,7 +125,7 @@ pub fn set_rule(conn: &Connection, tag: &str, action: TagRuleAction) -> Result<(
     conn.execute(
         "INSERT INTO tag_rules (tag, action) VALUES (?1, ?2)
          ON CONFLICT (tag) DO UPDATE SET action = excluded.action",
-        rusqlite::params![tag, action.as_str()],
+        crate::params![tag, action.as_str()],
     )?;
     Ok(())
 }
@@ -187,7 +186,7 @@ fn link(conn: &Connection, post_id: i64, name: &str, origin: &str) -> Result<()>
     conn.execute(
         "INSERT INTO post_tags (post_id, tag_id, origin) VALUES (?1, ?2, ?3)
          ON CONFLICT (post_id, tag_id, origin) DO NOTHING",
-        rusqlite::params![post_id, tag_id, origin],
+        crate::params![post_id, tag_id, origin],
     )?;
     Ok(())
 }
@@ -251,7 +250,7 @@ pub(crate) fn for_artist(conn: &Connection, author_id: i64) -> Result<Vec<String
          WHERE at.author_id = ?1 ORDER BY t.name",
     )?;
     let rows = stmt.query_map([author_id], |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    rows.collect()
 }
 
 pub(crate) fn replace_artist_tags(conn: &mut Connection, post_id: i64, raw: &str) -> Result<()> {
@@ -283,7 +282,7 @@ pub(crate) fn replace_artist_tags(conn: &mut Connection, post_id: i64, raw: &str
         for name in names {
             conn.execute(
                 "INSERT INTO artist_tags (author_id, tag_id) VALUES (?1, ?2)",
-                rusqlite::params![author_id, upsert_tag(conn, &name)?],
+                [author_id, upsert_tag(conn, &name)?],
             )?;
         }
         Ok(())
@@ -306,7 +305,7 @@ pub(crate) fn replace_manual_in(conn: &Connection, post_id: i64, raw: &[String])
         if !names.contains(&tag.name) {
             conn.execute(
                 "DELETE FROM post_tags WHERE post_id = ?1 AND tag_id = ?2 AND origin = 'manual'",
-                rusqlite::params![post_id, tag.id],
+                crate::params![post_id, tag.id],
             )?;
         }
     }
@@ -322,14 +321,14 @@ pub fn suppress_source(conn: &Connection, post_id: i64, tag_id: i64) -> Result<b
          SELECT post_id, tag_id FROM post_tags
          WHERE post_id = ?1 AND tag_id = ?2 AND origin = 'source'
          ON CONFLICT (post_id, tag_id) DO NOTHING",
-        rusqlite::params![post_id, tag_id],
+        crate::params![post_id, tag_id],
     )? > 0)
 }
 
 pub fn restore_source(conn: &Connection, post_id: i64, tag_id: i64) -> Result<bool> {
     Ok(conn.execute(
         "DELETE FROM post_tag_removals WHERE post_id = ?1 AND tag_id = ?2",
-        rusqlite::params![post_id, tag_id],
+        crate::params![post_id, tag_id],
     )? > 0)
 }
 
@@ -355,7 +354,7 @@ pub(crate) fn remove_by_id(conn: &Connection, post_id: i64, tag_id: i64) -> Resu
     suppress_source(conn, post_id, tag_id)?;
     conn.execute(
         "DELETE FROM post_tags WHERE post_id = ?1 AND tag_id = ?2 AND origin = 'manual'",
-        rusqlite::params![post_id, tag_id],
+        crate::params![post_id, tag_id],
     )?;
     Ok(())
 }
@@ -401,7 +400,7 @@ pub fn provenance(conn: &Connection, post_id: i64) -> Result<Vec<TagProvenance>>
             artist: row.get(4)?,
         })
     })?;
-    Ok(rows.collect::<std::result::Result<_, _>>()?)
+    rows.collect::<std::result::Result<_, _>>()
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -421,7 +420,7 @@ pub fn removals(conn: &Connection, post_id: i64) -> Result<Vec<TagRemoval>> {
             name: row.get(1)?,
         })
     })?;
-    Ok(rows.collect::<std::result::Result<_, _>>()?)
+    rows.collect::<std::result::Result<_, _>>()
 }
 
 pub fn for_post(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
@@ -450,25 +449,23 @@ pub fn card_tags(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, String)>> {
             SELECT v.post_id, t.name, t.name = '{AI_GENERATED}' AS important,
                    ROW_NUMBER() OVER (
                        PARTITION BY v.post_id, t.name = '{AI_GENERATED}' ORDER BY v.position, v.tag_id
-                   ) AS rank
+                    ) AS tag_rank
             FROM visible v JOIN tags t ON t.id = v.tag_id
          )
-         SELECT post_id, name FROM ranked WHERE rank <= 3 ORDER BY post_id, important DESC, rank"
+          SELECT post_id, name FROM ranked
+          WHERE tag_rank <= 3 ORDER BY post_id, important DESC, tag_rank"
     ))?;
-    Ok(stmt
-        .query_map(rusqlite::params_from_iter(ids), |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map(params_from_iter(ids), |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_>>()
 }
 
 pub fn visible_count(conn: &Connection, name: &str) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(DISTINCT pt.post_id) FROM tags t JOIN visible_post_tag_links pt
          ON pt.tag_id = t.id WHERE t.name = ?1",
         [name],
         |row| row.get(0),
-    )?)
+    )
 }
 
 pub fn most_used(conn: &Connection, limit: i64) -> Result<Vec<(String, i64)>> {
@@ -506,12 +503,10 @@ pub(crate) fn autocomplete(
          ORDER BY uses DESC, t.name
          LIMIT 8",
     )?;
-    Ok(stmt
-        .query_map(
-            rusqlite::params![prefix, upper_bound, exclude_post],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map(crate::params![prefix, upper_bound, exclude_post], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?
+    .collect::<Result<_>>()
 }
 
 #[cfg(test)]

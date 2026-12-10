@@ -1,8 +1,10 @@
 //! Post/author/media persistence.
+use crate::db::sql::{
+    Connection, Dialect, OptionalExtension, Row, TransactionBehavior, params, params_from_iter,
+};
 
+use crate::db::sql::types::Value;
 use chrono::{DateTime, Utc};
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::error::{Error, Result};
 use crate::model::{Author, MediaItem, Post, PostCard, PostState, Rating};
@@ -81,7 +83,7 @@ const POST_COLUMNS: &str = "
     a.name AS author_name, a.handle AS author_handle, a.url AS author_url,
     a.blocked AS author_blocked";
 
-fn post_from_row(row: &Row<'_>) -> rusqlite::Result<Post> {
+fn post_from_row(row: &Row) -> Result<Post> {
     let author_id: Option<i64> = row.get("author_id")?;
     let author = match author_id {
         Some(id) => Some(Author {
@@ -116,7 +118,7 @@ fn post_from_row(row: &Row<'_>) -> rusqlite::Result<Post> {
     })
 }
 
-fn media_from_row(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
+fn media_from_row(row: &Row) -> Result<MediaItem> {
     Ok(MediaItem {
         id: row.get("id")?,
         post_id: row.get("post_id")?,
@@ -166,7 +168,7 @@ pub fn store_import(
 ) -> Result<StoredImport> {
     use super::reputation;
 
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if insert_only && let Some(id) = find_by_source_id(&tx, &post.source, &post.source_id)? {
         return Ok(StoredImport {
             post_id: Some(id),
@@ -308,7 +310,7 @@ fn upsert_post(
                     np.caption_url,
                 ],
             )?;
-            conn.last_insert_rowid()
+            conn.last_insert_rowid()?
         }
     };
 
@@ -341,8 +343,11 @@ pub(super) fn replace_media(conn: &Connection, post_id: i64, media: &[NewMedia])
     for (ordinal, item) in media.iter().enumerate() {
         ensure_media_blobs(conn, item)?;
         conn.execute(
-                "INSERT INTO media (post_id, ordinal, blob_hash, mime, width, height, is_video, poster_hash, sensitive, meta_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                &format!(
+                    "INSERT INTO media (post_id, ordinal, blob_hash, mime, width, height, is_video, poster_hash, {sensitive}, meta_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    sensitive = conn.dialect().quote("sensitive")
+                ),
                 params![
                     post_id,
                     ordinal as i64,
@@ -379,14 +384,15 @@ fn upsert_author(
     author: &crate::source::PostAuthor,
     now: DateTime<Utc>,
 ) -> Result<i64> {
-    let id: i64 = conn.query_row(
+    // No RETURNING: MySQL has none, and re-reading by the unique key keeps this
+    // correct for both the insert and the update branch of the upsert.
+    conn.execute(
         "INSERT INTO authors (source, source_id, name, handle, url, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (source, source_id) DO UPDATE SET
             name = COALESCE(excluded.name, authors.name),
             handle = COALESCE(excluded.handle, authors.handle),
-            url = COALESCE(excluded.url, authors.url)
-         RETURNING id",
+            url = COALESCE(excluded.url, authors.url)",
         params![
             source,
             author.source_id,
@@ -395,9 +401,12 @@ fn upsert_author(
             author.url,
             fmt_ts(now)
         ],
-        |row| row.get(0),
     )?;
-    Ok(id)
+    conn.query_row(
+        "SELECT id FROM authors WHERE source = ?1 AND source_id = ?2",
+        params![source, author.source_id],
+        |row| row.get(0),
+    )
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Post> {
@@ -463,9 +472,10 @@ pub(crate) fn get_many(
 
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.post_id, m.ordinal, m.blob_hash, m.mime, m.width, m.height, m.is_video,
-                m.poster_hash, m.sensitive, m.meta_json, b.ext, b.bytes
+                m.poster_hash, m.{sensitive}, m.meta_json, b.ext, b.bytes
          FROM media m JOIN blobs b ON b.hash = m.blob_hash
-         WHERE m.post_id IN ({slots}) ORDER BY m.post_id, m.ordinal"
+         WHERE m.post_id IN ({slots}) ORDER BY m.post_id, m.ordinal",
+        sensitive = conn.dialect().quote("sensitive")
     ))?;
     let rows = stmt.query_map(params_from_iter(ids), |row| {
         Ok((row.get::<_, i64>("post_id")?, media_from_row(row)?))
@@ -508,25 +518,24 @@ fn previous_rednote_caption_url(
 }
 
 pub(super) fn media(conn: &Connection, id: i64) -> Result<Vec<MediaItem>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.post_id, m.ordinal, m.blob_hash, m.mime, m.width, m.height, m.is_video,
-                m.poster_hash, m.sensitive, m.meta_json, b.ext, b.bytes
+                m.poster_hash, m.{sensitive}, m.meta_json, b.ext, b.bytes
          FROM media m JOIN blobs b ON b.hash = m.blob_hash
          WHERE m.post_id = ?1 ORDER BY m.ordinal",
-    )?;
-    Ok(stmt
-        .query_map([id], media_from_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+        sensitive = conn.dialect().quote("sensitive")
+    ))?;
+    stmt.query_map([id], media_from_row)?
+        .collect::<Result<Vec<_>>>()
 }
 
 pub fn find_by_source_id(conn: &Connection, source: &str, source_id: &str) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT id FROM posts WHERE source = ?1 AND source_id = ?2",
-            params![source, source_id],
-            |row| row.get(0),
-        )
-        .optional()?)
+    conn.query_row(
+        "SELECT id FROM posts WHERE source = ?1 AND source_id = ?2",
+        params![source, source_id],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// Post-card projection. A function rather than a const because the rules a card
@@ -568,7 +577,7 @@ fn card_select() -> String {
 fn submitter_sql(prefix: &str) -> String {
     format!(
         "CASE
-                 WHEN u.username IS NOT NULL THEN '@' || u.username
+                 WHEN u.username IS NOT NULL THEN concat('@', u.username)
                  WHEN u.first_name IS NOT NULL THEN u.first_name
                  ELSE CAST({prefix}.submitted_by AS TEXT) END"
     )
@@ -585,18 +594,17 @@ pub fn submitter(conn: &Connection, post_id: i64) -> Result<Option<(i64, String,
           WHERE p.id = ?1 AND p.submitted_by IS NOT NULL",
         submitter_sql("p")
     );
-    Ok(conn
-        .query_row(&sql, [post_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)? != 0,
-            ))
-        })
-        .optional()?)
+    conn.query_row(&sql, [post_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)? != 0,
+        ))
+    })
+    .optional()
 }
 
-fn card_from_row(row: &Row<'_>) -> rusqlite::Result<PostCard> {
+fn card_from_row(row: &Row) -> Result<PostCard> {
     let description: Option<String> = row.get("description")?;
     let submitted_by: Option<i64> = row.get("submitted_by")?;
     // a post with no submitter is not a guest submission: the `LEFT JOIN` leaves
@@ -640,7 +648,7 @@ fn escape_like(raw: &str) -> String {
 
 /// `(WHERE …, bound values)` for a card filter; every clause only touches `posts p`,
 /// so `count_cards` can reuse it without the joins.
-fn filter_sql(filter: &PostFilter) -> (String, Vec<Value>) {
+fn filter_sql(dialect: crate::db::sql::Dialect, filter: &PostFilter) -> (String, Vec<Value>) {
     let mut clauses: Vec<String> = Vec::new();
     let mut values: Vec<Value> = Vec::new();
 
@@ -706,10 +714,11 @@ fn filter_sql(filter: &PostFilter) -> (String, Vec<Value>) {
     if let Some(search) = &filter.search
         && !search.trim().is_empty()
     {
-        clauses.push(
-            "(p.title LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\' OR p.source_id = ?)"
-                .into(),
-        );
+        clauses.push(format!(
+            "(p.title {like} ? {escape} OR p.description {like} ? {escape} OR p.source_id = ?)",
+            like = dialect.like(),
+            escape = dialect.like_escape()
+        ));
         let like = format!("%{}%", escape_like(search.trim()));
         values.push(Value::Text(like.clone()));
         values.push(Value::Text(like));
@@ -733,7 +742,7 @@ pub fn cards_before(
     filter: &PostFilter,
     cursor: Option<(String, i64)>,
 ) -> Result<Vec<PostCard>> {
-    let (mut where_sql, mut values) = filter_sql(filter);
+    let (mut where_sql, mut values) = filter_sql(conn.dialect(), filter);
     if let Some((imported_at, id)) = cursor {
         where_sql.push_str(if where_sql.is_empty() {
             " WHERE "
@@ -768,14 +777,14 @@ pub fn card_cursor(conn: &Connection, id: i64) -> Result<String> {
 
 /// How many posts match the filter (the pager total); `limit`/`offset` are ignored.
 pub fn count_cards(conn: &Connection, filter: &PostFilter) -> Result<i64> {
-    let (where_sql, values) = filter_sql(filter);
+    let (where_sql, values) = filter_sql(conn.dialect(), filter);
     let sql = format!("SELECT COUNT(*) FROM posts p{where_sql}");
-    Ok(conn.query_row(&sql, params_from_iter(values), |row| row.get(0))?)
+    conn.query_row(&sql, params_from_iter(values), |row| row.get(0))
 }
 
 /// Count matching posts newer than `after` (the grid's cheap "new posts" probe).
 pub fn count_newer(conn: &Connection, filter: &PostFilter, after: i64) -> Result<i64> {
-    let (mut where_sql, mut values) = filter_sql(filter);
+    let (mut where_sql, mut values) = filter_sql(conn.dialect(), filter);
     where_sql.push_str(if where_sql.is_empty() {
         " WHERE "
     } else {
@@ -784,16 +793,16 @@ pub fn count_newer(conn: &Connection, filter: &PostFilter, after: i64) -> Result
     where_sql.push_str("p.id > ?");
     values.push(Value::Integer(after));
     let sql = format!("SELECT COUNT(*) FROM posts p{where_sql}");
-    Ok(conn.query_row(&sql, params_from_iter(values), |row| row.get(0))?)
+    conn.query_row(&sql, params_from_iter(values), |row| row.get(0))
 }
 
 /// Posts imported through this Telegram user (`posts.submitted_by`).
 pub fn count_submitted(conn: &Connection, tg_id: i64) -> Result<i64> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*) FROM posts WHERE submitted_by = ?1",
         [tg_id],
         |row| row.get(0),
-    )?)
+    )
 }
 /// One submission on the guest dashboard. This projection intentionally carries
 /// no blob hash: guests are not allowed to read archive media.
@@ -826,12 +835,13 @@ pub fn submitted(
     limit: i64,
     before: Option<i64>,
 ) -> Result<Vec<SubmittedPost>> {
+    let before_param = conn.dialect().as_int("?2");
     let sql = format!(
         "SELECT p.id, p.source, p.source_id, p.title, p.state, p.rating, p.imported_at, p.url,
                 {author} AS author_name,
                 (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) AS media_count
            FROM posts p LEFT JOIN authors a ON a.id = p.author_id
-          WHERE p.submitted_by = ?1 AND (?2 IS NULL OR p.id < ?2)
+          WHERE p.submitted_by = ?1 AND ({before_param} IS NULL OR p.id < {before_param})
           ORDER BY p.id DESC LIMIT ?3",
         author = crate::model::author_label_sql("a"),
     );
@@ -859,7 +869,7 @@ pub fn submitted(
 }
 
 pub fn submitted_summary(conn: &Connection, tg_id: i64) -> Result<SubmittedSummary> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT COUNT(*),
                 COALESCE(SUM(CASE WHEN state = 'approved' THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN state = 'new' THEN 1 ELSE 0 END), 0),
@@ -874,16 +884,16 @@ pub fn submitted_summary(conn: &Connection, tg_id: i64) -> Result<SubmittedSumma
                 rejected: row.get(3)?,
             })
         },
-    )?)
+    )
 }
 
 /// `(raw_json, submitted_by)` for one post — what `show --raw` reports.
 pub fn diagnostics(conn: &Connection, id: i64) -> Result<(Option<String>, Option<i64>)> {
-    Ok(conn.query_row(
+    conn.query_row(
         "SELECT raw_json, submitted_by FROM posts WHERE id = ?1",
         [id],
         |row| Ok((row.get(0)?, row.get(1)?)),
-    )?)
+    )
 }
 
 pub fn count(conn: &Connection, state: Option<PostState>) -> Result<i64> {
@@ -949,15 +959,37 @@ pub fn edit_text(
     let title = title.map(str::trim);
     let description = description.map(|text| text.replace("\r\n", "\n").replace('\r', "\n"));
     let description = description.as_deref().map(str::trim);
+    // `x IS NOT expr` (SQLite's null-safe inequality) is not portable, so the
+    // "did this edit change the text" test is spelled out with NULL checks.
+    let title_param = conn.dialect().as_text("?1");
+    let description_param = conn.dialect().as_text("?2");
+    let changed = |column: &str, param: &str| {
+        if conn.dialect() == Dialect::MySql {
+            // The MySQL archive collation ignores case and accents. An edit
+            // that changes only those still needs to survive later imports.
+            format!("CAST({column} AS BINARY) <> CAST({param} AS BINARY)")
+        } else {
+            format!("{column} <> {param}")
+        }
+    };
     let updated = conn.execute(
-        "UPDATE posts SET
-            title_edited = title_edited OR (?1 IS NOT NULL AND title IS NOT NULLIF(?1, '')),
-            description_edited = description_edited
-                OR (?2 IS NOT NULL AND description IS NOT NULLIF(?2, '')),
-            title = CASE WHEN ?1 IS NULL THEN title ELSE NULLIF(?1, '') END,
-            description = CASE WHEN ?2 IS NULL THEN description ELSE NULLIF(?2, '') END,
-            updated_at = ?3
-         WHERE id = ?4",
+        &format!(
+            "UPDATE posts SET
+                title_edited = CASE WHEN {title_param} IS NOT NULL
+                        AND (title IS NULL OR {title_changed})
+                    THEN 1 ELSE title_edited END,
+                description_edited = CASE WHEN {description_param} IS NOT NULL
+                        AND (description IS NULL OR {description_changed})
+                    THEN 1 ELSE description_edited END,
+                title = CASE WHEN {title_param} IS NULL THEN title
+                             ELSE NULLIF({title_param}, '') END,
+                description = CASE WHEN {description_param} IS NULL THEN description
+                                   ELSE NULLIF({description_param}, '') END,
+                updated_at = ?3
+             WHERE id = ?4",
+            title_changed = changed("title", &title_param),
+            description_changed = changed("description", &description_param),
+        ),
         params![title, description, fmt_ts(Utc::now()), id],
     )?;
     if updated == 0 {
@@ -968,9 +1000,9 @@ pub fn edit_text(
 
 pub fn ids(conn: &Connection) -> Result<Vec<i64>> {
     let mut query = conn.prepare("SELECT id FROM posts ORDER BY id")?;
-    Ok(query
+    query
         .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
+        .collect::<Result<_>>()
 }
 
 pub fn delete(conn: &Connection, id: i64) -> Result<bool> {
@@ -1015,19 +1047,18 @@ pub fn next_unenqueued(
     channel_id: i64,
     approved_only: bool,
 ) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT p.id FROM posts p
+    conn.query_row(
+        "SELECT p.id FROM posts p
              WHERE (p.state = 'approved' OR (NOT ?2 AND p.state = 'new'))
-               AND p.nsfw_override IS NOT 0
+               AND (p.nsfw_override IS NULL OR p.nsfw_override <> 0)
                AND NOT EXISTS (
                    SELECT 1 FROM queue q WHERE q.post_id = p.id AND q.channel_id = ?1
                )
              ORDER BY p.imported_at DESC, p.id DESC LIMIT 1",
-            params![channel_id, approved_only],
-            |row| row.get(0),
-        )
-        .optional()?)
+        params![channel_id, approved_only],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 #[cfg(test)]
@@ -1090,14 +1121,17 @@ mod tests {
 
     #[test]
     fn filter_sql_feeds_both_cards_and_count() {
-        assert_eq!(filter_sql(&PostFilter::default()).0, "");
+        assert_eq!(
+            filter_sql(crate::db::sql::Dialect::Sqlite, &PostFilter::default()).0,
+            ""
+        );
 
         let filter = PostFilter {
             state: Some(PostState::Approved),
             search: Some("cat".into()),
             ..Default::default()
         };
-        let (sql, values) = filter_sql(&filter);
+        let (sql, values) = filter_sql(crate::db::sql::Dialect::Sqlite, &filter);
         assert!(sql.starts_with(" WHERE p.state = ?"), "{sql}");
         assert!(sql.contains("p.title LIKE ?"), "{sql}");
         // state + two LIKE patterns + the exact source_id match
@@ -1108,7 +1142,7 @@ mod tests {
             tag: Some("Night Sky".into()),
             ..Default::default()
         };
-        let (sql, values) = filter_sql(&tagged);
+        let (sql, values) = filter_sql(crate::db::sql::Dialect::Sqlite, &tagged);
         assert!(sql.contains("FROM visible_post_tag_links"), "{sql}");
         assert_eq!(values.len(), 1);
     }
@@ -1150,7 +1184,7 @@ mod tests {
             without_rejected: true,
             ..Default::default()
         };
-        let (sql, values) = filter_sql(&hidden);
+        let (sql, values) = filter_sql(crate::db::sql::Dialect::Sqlite, &hidden);
         assert_eq!(sql, " WHERE p.state != 'rejected'", "{sql}");
         assert!(values.is_empty(), "it needs no parameter: {values:?}");
 
@@ -1160,13 +1194,13 @@ mod tests {
                 state: Some(state),
                 ..Default::default()
             };
-            let (sql, values) = filter_sql(&explicit);
+            let (sql, values) = filter_sql(crate::db::sql::Dialect::Sqlite, &explicit);
             assert_eq!(sql, " WHERE p.state = ?", "{sql}");
             assert_eq!(values.len(), 1, "{values:?}");
         }
 
         // `?state=all` and the CLI drop the flag entirely
-        let (sql, _) = filter_sql(&PostFilter::default());
+        let (sql, _) = filter_sql(crate::db::sql::Dialect::Sqlite, &PostFilter::default());
         assert_eq!(sql, "", "{sql}");
     }
 
@@ -1246,7 +1280,7 @@ mod tests {
             let expr = Rating::nsfw_sql(&format!("'{}'", rating.as_str()));
             let sql = format!("SELECT CASE WHEN {expr} THEN 1 ELSE 0 END");
             let flag: i64 = db
-                .with(|conn| Ok(conn.query_row(&sql, [], |row| row.get(0))?))
+                .with(|conn| conn.query_row(&sql, [], |row| row.get(0)))
                 .unwrap();
             assert_eq!(flag != 0, rating.is_nsfw(), "rating {rating}");
         }

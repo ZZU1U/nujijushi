@@ -2,7 +2,7 @@
 
 `nujijushi run` (or `nujijushi serve`) serves it on `127.0.0.1:8788`. Auth is a single token (`[web] token`) exchanged for an HttpOnly cookie; forms carry a CSRF token. Binding to a non-loopback address is possible but logs a warning. The UI follows the browser's light or dark preference; there is no separate theme setting.
 
-Before upgrading an existing archive, stop older nujijushi workers and take a full backup with `nujijushi export --with-media --out <backup-directory>`. The new binary applies pending SQLite migrations when it opens the archive.
+Before upgrading an existing archive, stop older nujijushi workers and take a full backup. For SQLite, use `nujijushi export --with-media --out <backup-directory>`. For a [server database](../operating/database.md#what-changes-with-a-server-backend), save the archive directory and dump the database separately. The new binary applies pending migrations when it opens the archive.
 
 The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). On screens narrower than 640px the desktop admin shows a banner with an **Open the mobile app** link. Any table too wide for its column scrolls sideways and says so. Scripted access is documented under [Admin API](admin-api.md).
 

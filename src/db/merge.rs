@@ -664,22 +664,25 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut source = conn();
         seed(&source);
-        tags::replace_artist_tags(&mut source, 1, "AI-generated").unwrap();
+        crate::db::with_conn(&mut source, |conn| {
+            tags::replace_artist_tags(conn, 1, "AI-generated")
+        })
+        .unwrap();
         let path = bundle(&mut source, tmp.path(), "artist-tags");
 
         let mut target = conn();
         seed_target(&target);
-        tags::replace_artist_tags(&mut target, 100, "favorite").unwrap();
+        crate::db::with_conn(&mut target, |conn| {
+            tags::replace_artist_tags(conn, 100, "favorite")
+        })
+        .unwrap();
         merge_progress(&mut target, &path, false).unwrap();
-        assert_eq!(
-            tags::for_artist(&target, 5).unwrap(),
-            ["ai_generated", "favorite"]
-        );
-        assert!(
-            tags::for_post(&target, 100)
-                .unwrap()
-                .contains(&tags::AI_GENERATED.into())
-        );
+        crate::db::with_conn(&mut target, |conn| {
+            assert_eq!(tags::for_artist(conn, 5)?, ["ai_generated", "favorite"]);
+            assert!(tags::for_post(conn, 100)?.contains(&tags::AI_GENERATED.into()));
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// Snapshot `source` into a bundle file with the markers the exporter

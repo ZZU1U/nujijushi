@@ -193,7 +193,7 @@ fn form_value(raw: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn post_with_items(
     harness: &Harness,
-    conn: &mut rusqlite::Connection,
+    conn: &mut nujijushi::db::sql::Connection<'_>,
     n: i32,
     rating: Rating,
     state: PostState,
@@ -238,7 +238,7 @@ fn post_with_items(
     tags::add_manual(conn, id, &[tag.into()]).unwrap();
     conn.execute(
         "UPDATE posts SET imported_at = ?1 WHERE id = ?2",
-        rusqlite::params![nujijushi::db::fmt_ts(Utc::now() - Duration::days(40)), id],
+        nujijushi::params![nujijushi::db::fmt_ts(Utc::now() - Duration::days(40)), id],
     )
     .unwrap();
     (id, hashes)
@@ -246,7 +246,7 @@ fn post_with_items(
 
 fn post_with_media(
     harness: &Harness,
-    conn: &mut rusqlite::Connection,
+    conn: &mut nujijushi::db::sql::Connection<'_>,
     n: i32,
     rating: Rating,
     state: PostState,
@@ -257,7 +257,7 @@ fn post_with_media(
 
 /// Log one delivery and pin its send time.
 fn deliver(
-    conn: &rusqlite::Connection,
+    conn: &nujijushi::db::sql::Connection<'_>,
     channel_id: i64,
     post_id: i64,
     message: i32,
@@ -285,7 +285,7 @@ fn deliver(
     .unwrap();
     conn.execute(
         "UPDATE sends SET sent_at = ?1 WHERE post_id = ?2 AND channel_id = ?3",
-        rusqlite::params![nujijushi::db::fmt_ts(sent_at), post_id, channel_id],
+        nujijushi::params![nujijushi::db::fmt_ts(sent_at), post_id, channel_id],
     )
     .unwrap();
 }
@@ -643,7 +643,7 @@ async fn catalogue_marks_and_hides_ai_generated_posts() {
                 "INSERT OR IGNORE INTO artist_tags (author_id, tag_id) \
                  SELECT p.author_id, t.id FROM posts p JOIN tags t ON t.name = ?2 \
                  WHERE p.id = ?1",
-                rusqlite::params![inherited, tags::AI_GENERATED],
+                nujijushi::params![inherited, tags::AI_GENERATED],
             )?;
             deliver(
                 conn,
@@ -1078,7 +1078,7 @@ async fn full_size_links_stop_serving_hidden_and_mirrored_media() {
         .with(|conn| {
             conn.execute(
                 "INSERT INTO media_hidden_sources (post_id, blob_hash, occurrence) VALUES (?1, ?2, 0)",
-                rusqlite::params![post, hashes[0]],
+                nujijushi::params![post, hashes[0]],
             )?;
             Ok(())
         })
@@ -1167,7 +1167,7 @@ async fn full_size_links_read_mirrors_without_leaking_them() {
             conn.execute(
                 "INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes) \
                  VALUES (?1, 'local', 'published', ?2, ?3, ?4)",
-                rusqlite::params![post, hash, key, bytes.len() as i64],
+                nujijushi::params![post, hash, key, bytes.len() as i64],
             )?;
             Ok(())
         })

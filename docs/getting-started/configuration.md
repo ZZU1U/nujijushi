@@ -2,7 +2,7 @@
 
 `nujijushi init` creates `config.toml` in `~/.nujijushi`. Set `NUJIJUSHI_HOME` to use a different directory. `init` writes the file with mode `0600`. The [example config](https://github.com/ZZU1U/nujijushi/blob/main/config.example.toml) lists the core settings with their defaults.
 
-You can override the data directory, Telegram and web settings, gallery-dl path, and proxy settings with environment variables. See [`.env.example`](https://github.com/ZZU1U/nujijushi/blob/main/.env.example) for the full list of overrides.
+You can override the data directory, database URL, Telegram and web settings, gallery-dl path, and proxy settings with environment variables. See [`.env.example`](https://github.com/ZZU1U/nujijushi/blob/main/.env.example) for the full list of overrides.
 
 ## Data layout
 
@@ -17,7 +17,7 @@ $NUJIJUSHI_HOME/
 └── export/              # backups
 ```
 
-Everything an instance needs lives in this directory, so a full backup is a copy of it while the service is stopped. `nujijushi export` takes a consistent snapshot without stopping it.
+By default the archive database lives here. `nujijushi export` takes a consistent SQLite snapshot without stopping the service. If you configure a custom SQLite path or a [PostgreSQL or MySQL backend](../operating/database.md), back up the database separately when copying this directory.
 
 ## Serve under a URL prefix
 

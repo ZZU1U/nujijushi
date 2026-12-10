@@ -1,7 +1,7 @@
 //! Select sent posts eligible for compaction and remove their disposable records.
 
+use crate::db::sql::{Connection, params};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use crate::error::Result;
@@ -24,7 +24,7 @@ pub(crate) fn candidates(conn: &Connection, cutoff: DateTime<Utc>) -> Result<Vec
                   SELECT post_id, sent_at FROM queue WHERE state = 'sent'
                   UNION ALL
                   SELECT post_id, sent_at FROM sends WHERE ok = 1
-             ) GROUP BY post_id
+              ) AS deliveries GROUP BY post_id
          ), candidates AS (
              SELECT p.id, p.updated_at, d.latest, b.job_id,
                     EXISTS(SELECT 1 FROM media_merge_sources WHERE post_id = p.id) AS has_edits,
@@ -53,7 +53,7 @@ pub(crate) fn candidates(conn: &Connection, cutoff: DateTime<Utc>) -> Result<Vec
             gallery: String::new(),
         })
     })?;
-    let mut candidates = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut candidates = rows.collect::<Result<Vec<_>>>()?;
     for post in &mut candidates {
         post.gallery = super::media_merges::current_revision(conn, post.id)?;
     }

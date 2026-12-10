@@ -3,7 +3,7 @@
 nujijushi is a local artwork archive that publishes curated posts to Telegram channels on a schedule. It runs as a single Rust binary with a CLI, a web admin UI, and a Telegram bot.
 
 - **Import** artwork from sites like Pixiv, X, and Danbooru via `gallery-dl`, from local folders, or from Telegram posts.
-- **Curate** a searchable SQLite archive with tags, ratings, thumbnails, and deduplicated media files.
+- **Curate** a searchable archive with tags, ratings, thumbnails, and deduplicated media files.
 - **Publish** albums with captions built from artist and source metadata, per-channel schedules, and NSFW rules.
 - **Mirror** the archive to a local folder, WebDAV server, S3-compatible bucket, or private Telegram channel.
 
@@ -20,7 +20,7 @@ nujijushi is a local artwork archive that publishes curated posts to Telegram ch
 
 ## How it works
 
-An import copies the post and its media into `$NUJIJUSHI_HOME` and records it in SQLite. You review the post, queue it for a channel, and the scheduler publishes it when that channel's next slot comes up. The CLI, the admin UI, and the bot are three front ends over the same services: a post queued from Telegram shows up in the web UI and is sent by the same worker, under the same rules.
+An import copies media into `$NUJIJUSHI_HOME` and records the post in the [metadata database](operating/database.md) (SQLite by default). You review the post, queue it for a channel, and the scheduler publishes it when that channel's next slot comes up. The CLI, the admin UI, and the bot are three front ends over the same services: a post queued from Telegram shows up in the web UI and is sent by the same worker, under the same rules.
 
 The [architecture guide](https://github.com/ZZU1U/nujijushi/blob/main/codebase.md) follows each request flow in detail.
 

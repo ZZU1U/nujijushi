@@ -1,9 +1,9 @@
 //! Review batches and the archive's character-to-franchise catalog.
+use crate::db::sql::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{jobs, posts, tags};
@@ -69,13 +69,12 @@ pub fn enqueue(conn: &mut Connection, post_id: i64, kind: &str) -> Result<(i64, 
 }
 
 fn batch(conn: &Connection, post_id: i64) -> Result<Option<(i64, Option<String>)>> {
-    Ok(conn
-        .query_row(
-            "SELECT job_id, fingerprint FROM post_tag_suggestion_batches WHERE post_id = ?1",
-            [post_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?)
+    conn.query_row(
+        "SELECT job_id, fingerprint FROM post_tag_suggestion_batches WHERE post_id = ?1",
+        [post_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
 }
 
 pub fn latest_job(conn: &Connection, post_id: i64) -> Result<Option<jobs::Job>> {
@@ -165,7 +164,7 @@ fn suggestions(conn: &Connection, post_id: i64, job_id: i64) -> Result<Vec<Sugge
         {
             item.images = images
                 .query_map([item.id], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+                .collect::<Result<_>>()?;
             items.push(item);
         }
     }
@@ -248,7 +247,7 @@ pub fn finish(
             params![job_id, candidate.kind.as_str(), candidate.tag, candidate.character_tag_id,
                     candidate.evidence, candidate.wiki_title],
         )?;
-        let suggestion_id = tx.last_insert_rowid();
+        let suggestion_id = tx.last_insert_rowid()?;
         for position in &candidate.images {
             tx.execute(
                 "INSERT INTO post_tag_suggestion_images (suggestion_id, position) VALUES (?1, ?2)",
@@ -340,7 +339,7 @@ pub struct Association {
     pub wiki_title: Option<String>,
 }
 
-fn association(row: &rusqlite::Row<'_>) -> rusqlite::Result<Association> {
+fn association(row: &Row) -> Result<Association> {
     Ok(Association {
         character_tag_id: row.get(0)?,
         franchise: row.get(1)?,
@@ -351,15 +350,14 @@ fn association(row: &rusqlite::Row<'_>) -> rusqlite::Result<Association> {
 
 pub fn franchise(conn: &Connection, id: i64) -> Result<Option<Association>> {
     let cutoff = (Utc::now() - chrono::Duration::days(7)).timestamp();
-    Ok(conn
-        .query_row(
-            "SELECT character_tag_id, franchise, origin, wiki_title FROM tag_franchise_associations
+    conn.query_row(
+        "SELECT character_tag_id, franchise, origin, wiki_title FROM tag_franchise_associations
          WHERE character_tag_id = ?1 AND (franchise IS NOT NULL OR checked_at > ?2)
          ORDER BY CASE origin WHEN 'manual' THEN 0 WHEN 'starter' THEN 1 ELSE 2 END LIMIT 1",
-            params![id, cutoff],
-            association,
-        )
-        .optional()?)
+        params![id, cutoff],
+        association,
+    )
+    .optional()
 }
 
 pub fn cache_lookup(conn: &Connection, id: i64, matched: Option<(&str, &str)>) -> Result<()> {
@@ -377,17 +375,60 @@ pub fn cache_lookup(conn: &Connection, id: i64, matched: Option<(&str, &str)>) -
 /// A result of `Some(None)` is a recent definitive miss.
 pub fn character_id(conn: &Connection, name: &str) -> Result<Option<Option<i64>>> {
     let cutoff = (Utc::now() - chrono::Duration::days(7)).timestamp();
-    Ok(conn
-        .query_row(
-            "SELECT character_tag_id FROM tag_character_names
+    conn.query_row(
+        "SELECT character_tag_id FROM tag_character_names
              WHERE name = ?1 AND (character_tag_id IS NOT NULL OR checked_at > ?2)",
-            params![name, cutoff],
-            |row| row.get(0),
-        )
-        .optional()?)
+        params![name, cutoff],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 pub fn cache_character_id(conn: &Connection, name: &str, id: Option<i64>) -> Result<()> {
+    let now = Utc::now().timestamp();
+    if conn.dialect() == crate::db::sql::Dialect::MySql {
+        // MySQL has no conditional ON DUPLICATE KEY UPDATE. Read the cached row
+        // and decide here: a known id with a manual franchise association wins
+        // over the lookup, exactly like the SQLite/PostgreSQL WHERE clause.
+        let existing: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT character_tag_id FROM tag_character_names WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing {
+            None => {
+                conn.execute(
+                    "INSERT INTO tag_character_names (name, character_tag_id, checked_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT (name) DO NOTHING",
+                    params![name, id, now],
+                )?;
+            }
+            Some(old) => {
+                let locked = match old {
+                    Some(old_id) if old_id > 0 => {
+                        conn.query_row(
+                            "SELECT COUNT(*) FROM tag_franchise_associations
+                         WHERE character_tag_id = ?1 AND origin = 'manual'",
+                            [old_id],
+                            |row| row.get::<_, i64>(0),
+                        )? > 0
+                    }
+                    _ => false,
+                };
+                if old.is_none() || (id.is_some() && !locked) {
+                    conn.execute(
+                        "UPDATE tag_character_names SET character_tag_id = ?2, checked_at = ?3
+                         WHERE name = ?1",
+                        params![name, id, now],
+                    )?;
+                }
+            }
+        }
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO tag_character_names (name, character_tag_id, checked_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (name) DO UPDATE SET
@@ -397,7 +438,7 @@ pub fn cache_character_id(conn: &Connection, name: &str, id: Option<i64>) -> Res
                 SELECT 1 FROM tag_franchise_associations
                 WHERE character_tag_id = tag_character_names.character_tag_id AND origin = 'manual'
             ))",
-        params![name, id, Utc::now().timestamp()],
+        params![name, id, now],
     )?;
     Ok(())
 }
@@ -443,7 +484,7 @@ pub fn mappings(conn: &Connection) -> Result<Vec<Association>> {
     )?;
     let mut rows = statement
         .query_map([], association)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()?;
     rows.dedup_by_key(|row| row.character_tag_id);
     Ok(rows)
 }

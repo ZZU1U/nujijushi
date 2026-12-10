@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use crate::db::sql::{Connection, Dialect, OptionalExtension, TransactionBehavior, params};
 
 use super::{
     jobs,
@@ -40,7 +40,7 @@ fn merges(conn: &Connection, post_id: i64) -> Result<Vec<Merge>> {
                 ext: row.get(5)?,
                 bytes: row.get(6)?,
                 mime: Some(
-                    if row.get_ref(5)?.as_str()? == "jpg" {
+                    if row.get::<_, Option<String>>(5)?.as_deref() == Some("jpg") {
                         "image/jpeg"
                     } else {
                         "image/png"
@@ -62,20 +62,21 @@ fn merges(conn: &Connection, post_id: i64) -> Result<Vec<Merge>> {
         let mut merge = row?;
         merge.members = membership
             .query_map([merge.id], |row| Ok(row.get::<_, u32>(0)? as usize))?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<Result<_>>()?;
         out.push(merge);
     }
     Ok(out)
 }
 
 fn sources(conn: &Connection, post_id: i64) -> Result<Vec<NewMedia>> {
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(&format!(
         "SELECT s.blob_hash, b.ext, b.bytes, s.mime, s.width, s.height,
-                s.is_video, s.poster_hash, s.sensitive, s.meta_json
+                s.is_video, s.poster_hash, s.{sensitive}, s.meta_json
          FROM media_merge_sources s JOIN blobs b ON b.hash = s.blob_hash
          WHERE s.post_id = ?1 ORDER BY s.ordinal",
-    )?;
-    Ok(statement
+        sensitive = conn.dialect().quote("sensitive")
+    ))?;
+    statement
         .query_map([post_id], |row| {
             Ok(NewMedia {
                 blob_hash: row.get(0)?,
@@ -90,7 +91,7 @@ fn sources(conn: &Connection, post_id: i64) -> Result<Vec<NewMedia>> {
                 meta_json: row.get(9)?,
             })
         })?
-        .collect::<rusqlite::Result<_>>()?)
+        .collect::<Result<_>>()
 }
 
 fn save_sources(conn: &Connection, post_id: i64, sources: &[NewMedia]) -> Result<()> {
@@ -98,11 +99,12 @@ fn save_sources(conn: &Connection, post_id: i64, sources: &[NewMedia]) -> Result
         "DELETE FROM media_merge_sources WHERE post_id = ?1",
         [post_id],
     )?;
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(&format!(
         "INSERT INTO media_merge_sources (post_id, ordinal, blob_hash, mime, width, height,
-                                        is_video, poster_hash, sensitive, meta_json)
+                                        is_video, poster_hash, {sensitive}, meta_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-    )?;
+        sensitive = conn.dialect().quote("sensitive")
+    ))?;
     for (ordinal, item) in sources.iter().enumerate() {
         posts::ensure_media_blobs(conn, item)?;
         statement.execute(params![
@@ -155,7 +157,7 @@ fn compressions(conn: &Connection, post_id: i64) -> Result<HashMap<usize, NewMed
         "SELECT c.first_ordinal, c.blob_hash, c.width, c.height, b.bytes, b.ext, c.poster_hash
          FROM media_compressions c JOIN blobs b ON b.hash = c.blob_hash WHERE c.post_id = ?1",
     )?;
-    Ok(statement
+    statement
         .query_map([post_id], |row| {
             let ext: String = row.get(5)?;
             Ok((
@@ -174,7 +176,7 @@ fn compressions(conn: &Connection, post_id: i64) -> Result<HashMap<usize, NewMed
                 },
             ))
         })?
-        .collect::<rusqlite::Result<_>>()?)
+        .collect::<Result<_>>()
 }
 
 fn rebuild(conn: &Connection, post_id: i64, sources: &[NewMedia]) -> Result<()> {
@@ -392,9 +394,8 @@ fn preferred_order(conn: &Connection, post_id: i64) -> Result<Vec<(String, i64)>
     let mut stmt = conn.prepare(
         "SELECT blob_hash, occurrence FROM media_gallery_order WHERE post_id = ?1 ORDER BY position",
     )?;
-    Ok(stmt
-        .query_map([post_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map([post_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_>>()
 }
 
 fn ordered_sources(sources: &[NewMedia], order: &[(String, i64)]) -> Vec<usize> {
@@ -463,7 +464,7 @@ pub fn hidden_positions(
         conn.prepare("SELECT blob_hash, occurrence FROM media_hidden_sources WHERE post_id = ?1")?;
     let hidden: HashSet<(String, i64)> = statement
         .query_map([post_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<Result<_>>()?;
     if hidden.is_empty() {
         return Ok(Vec::new());
     }
@@ -674,14 +675,31 @@ fn ensure_not_sending(conn: &Connection, post_id: i64, action: &str) -> Result<(
 pub fn undo(conn: &mut Connection, post_id: i64, merge_id: i64, version: &str) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     verify_gallery(&tx, post_id, &posts::media(&tx, post_id)?, version)?;
-    let first: i64 = tx
-        .query_row(
-            "DELETE FROM media_merges WHERE post_id = ?1 AND id = ?2 RETURNING first_ordinal",
-            params![post_id, merge_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| Error::NotFound("This merge is no longer in the gallery".into()))?;
+    let first: i64 = {
+        // MySQL has no DELETE … RETURNING: read the ordinal first, then delete.
+        let first = if tx.dialect() == Dialect::MySql {
+            tx.query_row(
+                "SELECT first_ordinal FROM media_merges WHERE post_id = ?1 AND id = ?2",
+                params![post_id, merge_id],
+                |row| row.get(0),
+            )
+            .optional()?
+        } else {
+            tx.query_row(
+                "DELETE FROM media_merges WHERE post_id = ?1 AND id = ?2 RETURNING first_ordinal",
+                params![post_id, merge_id],
+                |row| row.get(0),
+            )
+            .optional()?
+        };
+        if tx.dialect() == Dialect::MySql {
+            tx.execute(
+                "DELETE FROM media_merges WHERE post_id = ?1 AND id = ?2",
+                params![post_id, merge_id],
+            )?;
+        }
+        first.ok_or_else(|| Error::NotFound("This merge is no longer in the gallery".into()))?
+    };
     delete_compressions(&tx, post_id, first, first)?;
     restore(&tx, post_id)?;
     requeue_mirrors(&tx, post_id);
@@ -702,10 +720,10 @@ fn restore(conn: &Connection, post_id: i64) -> Result<()> {
 }
 
 fn delete_compressions(conn: &Connection, post_id: i64, first: i64, last: i64) -> Result<usize> {
-    Ok(conn.execute(
+    conn.execute(
         "DELETE FROM media_compressions WHERE post_id = ?1 AND first_ordinal BETWEEN ?2 AND ?3",
         params![post_id, first, last],
-    )?)
+    )
 }
 
 pub fn compressed_positions(conn: &Connection, post_id: i64) -> Result<Vec<usize>> {
@@ -1235,9 +1253,7 @@ fn merge_positions(
 
 pub fn latest_job(conn: &Connection, post_id: i64) -> Result<Option<jobs::Job>> {
     let last_of_kind = |kind| -> Result<Option<i64>> {
-        Ok(conn
-            .query_row(kind, [post_id], |row| row.get(0))
-            .optional()?)
+        conn.query_row(kind, [post_id], |row| row.get(0)).optional()
     };
     let merge = last_of_kind(
         "SELECT id FROM jobs WHERE post_id = ?1 AND kind = 'merge_media' ORDER BY id DESC LIMIT 1",
@@ -1389,12 +1405,22 @@ fn save_merge(
     width: Option<u32>,
     height: Option<u32>,
 ) -> Result<()> {
-    let merge_id: i64 = conn.query_row(
-        "INSERT INTO media_merges (id, post_id, first_ordinal, last_ordinal, blob_hash, width, height)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
-        params![id, post_id, members[0] as i64, members[members.len() - 1] as i64, hash, width, height],
-        |row| row.get(0),
-    )?;
+    let merge_id: i64 = match id {
+        // An explicit id is an import path; the id is already known.
+        Some(id) => {
+            conn.execute(
+                "INSERT INTO media_merges (id, post_id, first_ordinal, last_ordinal, blob_hash, width, height)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, post_id, members[0] as i64, members[members.len() - 1] as i64, hash, width, height],
+            )?;
+            id
+        }
+        None => conn.insert_returning_id(
+            "INSERT INTO media_merges (post_id, first_ordinal, last_ordinal, blob_hash, width, height)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![post_id, members[0] as i64, members[members.len() - 1] as i64, hash, width, height],
+        )?,
+    };
     let mut insert =
         conn.prepare("INSERT INTO media_merge_members (merge_id, source_ordinal) VALUES (?1, ?2)")?;
     for &member in members {
@@ -1424,46 +1450,73 @@ fn save_compression(
     Ok(())
 }
 
-const ORPHAN_BLOBS: &str = "FROM blobs b
+/// `FROM blobs …` for the orphan scan. `excluded` carries the posts whose media
+/// is about to be merged away, as `AND <col> NOT IN (…)` fragments (empty when
+/// nothing is excluded).
+fn orphan_blobs(excluded: &[&str]) -> String {
+    let [
+        merge_source_hash,
+        merge_source_poster,
+        merge_hash,
+        compression_hash,
+        compression_poster,
+    ] = excluded
+    else {
+        unreachable!("orphan scan takes five exclusion fragments");
+    };
+    format!(
+        "FROM blobs b
          WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.blob_hash = b.hash)
            AND NOT EXISTS (SELECT 1 FROM media m WHERE m.poster_hash = b.hash)
-           AND NOT EXISTS (SELECT 1 FROM media_merge_sources s WHERE s.blob_hash = b.hash
-               AND s.post_id NOT IN (SELECT value FROM json_each(?1)))
-           AND NOT EXISTS (SELECT 1 FROM media_merge_sources s WHERE s.poster_hash = b.hash
-               AND s.post_id NOT IN (SELECT value FROM json_each(?1)))
-           AND NOT EXISTS (SELECT 1 FROM media_merges m WHERE m.blob_hash = b.hash
-               AND m.post_id NOT IN (SELECT value FROM json_each(?1)))
-           AND NOT EXISTS (SELECT 1 FROM media_compressions c WHERE c.blob_hash = b.hash
-               AND c.post_id NOT IN (SELECT value FROM json_each(?1)))
-           AND NOT EXISTS (SELECT 1 FROM media_compressions c WHERE c.poster_hash = b.hash
-               AND c.post_id NOT IN (SELECT value FROM json_each(?1)))";
+           AND NOT EXISTS (SELECT 1 FROM media_merge_sources s
+                            WHERE s.blob_hash = b.hash{merge_source_hash})
+           AND NOT EXISTS (SELECT 1 FROM media_merge_sources s
+                            WHERE s.poster_hash = b.hash{merge_source_poster})
+           AND NOT EXISTS (SELECT 1 FROM media_merges m
+                            WHERE m.blob_hash = b.hash{merge_hash})
+           AND NOT EXISTS (SELECT 1 FROM media_compressions c
+                            WHERE c.blob_hash = b.hash{compression_hash})
+           AND NOT EXISTS (SELECT 1 FROM media_compressions c
+                            WHERE c.poster_hash = b.hash{compression_poster})"
+    )
+}
 
 pub(crate) fn projected_orphan_blobs(
     conn: &Connection,
     compacted: &[i64],
 ) -> Result<Vec<(String, String)>> {
-    let mut statement = conn.prepare(&format!(
-        "SELECT b.hash, b.ext {ORPHAN_BLOBS} ORDER BY b.hash"
-    ))?;
-    let ids = serde_json::to_string(compacted)?;
-    Ok(statement
-        .query_map([ids], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?)
+    let exclusions = [
+        crate::db::sql::and_not_in("s.post_id", 1, compacted.len()),
+        crate::db::sql::and_not_in("s.post_id", 1, compacted.len()),
+        crate::db::sql::and_not_in("m.post_id", 1, compacted.len()),
+        crate::db::sql::and_not_in("c.post_id", 1, compacted.len()),
+        crate::db::sql::and_not_in("c.post_id", 1, compacted.len()),
+    ];
+    let sql = format!(
+        "SELECT b.hash, b.ext {} ORDER BY b.hash",
+        orphan_blobs(&exclusions.iter().map(String::as_str).collect::<Vec<_>>())
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let values: Vec<crate::db::sql::Value> = compacted
+        .iter()
+        .map(|id| crate::db::sql::Value::Integer(*id))
+        .collect();
+    statement
+        .query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_>>()
 }
 
 pub fn orphan_blob_totals(conn: &Connection) -> Result<(i64, i64)> {
-    Ok(conn.query_row(
-        &format!("SELECT COUNT(*), COALESCE(SUM(b.bytes), 0) {ORPHAN_BLOBS}"),
-        ["[]"],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?)
+    let sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM(b.bytes), 0) {}",
+        orphan_blobs(&["", "", "", "", ""])
+    );
+    conn.query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
 }
 
 pub(crate) fn known_blob_hashes(conn: &Connection) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare("SELECT hash FROM blobs")?;
-    Ok(stmt
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
+    stmt.query_map([], |row| row.get(0))?.collect::<Result<_>>()
 }
 
 pub(crate) fn forget_blob(conn: &Connection, hash: &str) -> Result<()> {

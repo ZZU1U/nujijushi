@@ -17,7 +17,7 @@ For "how to change it safely" see [AGENTS.md](AGENTS.md).
                                         ├─ tg/       (transport + publish pipeline)
                                         └─ storage/  (mirror to local/webdav/s3/telegram)
                                                 │
-                          db/ (SQLite) ─────────┴──────── blob.rs (content-addressed files)
+             db/ (SQLite/Postgres/MySQL) ──┴──────── blob.rs (content-addressed files)
 ```
 
 Everything hangs off one shared `AppState` (`src/state.rs`):
@@ -34,9 +34,35 @@ pub struct AppState {
 ```
 
 `Config` (`src/config.rs`) provides defaults for `[telegram]`, `[web]`, `[bot]`,
-`[access]`, `[import]`, `[tag_suggestions]`, `[limits]`, `[proxy]`, and `[storage]`.
-See [.env.example](.env.example) for environment overrides. `AppState::open` creates
-the home layout, opens and migrates the DB, and builds the blob store and renderer.
+`[access]`, `[import]`, `[tag_suggestions]`, `[limits]`, `[proxy]`, `[storage]`, and
+`[database]`. See [.env.example](.env.example) for environment overrides. `AppState::open`
+creates the home layout, opens and migrates the DB, and builds the blob store and renderer.
+
+### Database backends
+
+The metadata store is selectable with `[database] url` / `NUJIJUSHI_DATABASE_URL`:
+SQLite (default), PostgreSQL, or MySQL. Two pieces make that work:
+
+* `src/db/sql/` is the portable data layer. `Connection` is the same type the data
+  modules have always used (`execute`, `prepare`, `query_row`, `row.get("column")`,
+  `params!`, `optional`, transactions), but it dispatches to `rusqlite`, the `postgres`
+  crate (on a dedicated thread, see below) or the `mysql` crate. Rows are materialised
+  into `sql::Row`, whose column readers run on every backend.
+* `src/db/sql/dialect.rs` compiles the SQLite-flavoured SQL written in `src/db/*` for the
+  live dialect: numbered `?N` → `$N` (PostgreSQL) or positional `?` (MySQL),
+  `INSERT OR IGNORE`, `ON CONFLICT … DO UPDATE SET excluded.x`, `julianday()`,
+  `unixepoch()`, two-argument `MIN`/`MAX`, and `CAST(… AS TEXT|INTEGER)`. Every rewrite is
+  unit-tested. Queries that cannot be translated (partial indexes, `json_each` lists,
+  `RETURNING`, `IS ?` comparisons) are written portably at the call site instead.
+
+`Db::with`/`Db::call` hold the single connection mutex exactly as before, so the
+concurrency model below is unchanged. `Db::with_sqlite` is the escape hatch for the two
+SQLite-only features: the `000N` migration files and `merge` (which `ATTACH`es another
+database file). PostgreSQL's client drives its own tokio runtime, so it lives on a
+thread of its own and receives query closures over a channel; that keeps blocking calls
+safe from inside async tasks. Server schemas live in `migrations/postgres` and
+`migrations/mysql` as a single baseline each, versioned in a `schema_migrations` table.
+See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
 ## Data model (SQLite, schema v32 via `PRAGMA user_version`)
 
@@ -78,7 +104,9 @@ blob has a catalogue row.
 
 * **One connection, one mutex.** `Db::call(|conn| …)` runs the closure on `spawn_blocking`
   (async callers), `Db::with` runs it inline (CLI/tests). Closures are `'static`: clone what
-  they capture. SQLite uses WAL and waits up to `busy_timeout` on lock contention.
+  they capture. SQLite uses WAL and waits up to `busy_timeout` on lock contention; a
+  server backend serialises on the same mutex (one query at a time), which is the
+  trade-off for keeping every existing sync call site unchanged.
 * **Long-running loops.** `run` (`src/cli.rs`) starts the web server and bot by default.
   The web server owns the job worker. With `--no-web`, `run` starts the worker directly.
   `scheduler_pass` runs every 15 s by default. `serve` runs the web server and worker.

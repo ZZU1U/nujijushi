@@ -1,6 +1,6 @@
 //! Match and snapshot Telegram delivery records and message links.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::db::sql::{Connection, OptionalExtension, params};
 
 use crate::db::posts;
 use crate::error::Result;
@@ -34,7 +34,7 @@ pub(super) fn legacy_publication(
     // Prefer an actual message ID over old manual confirmations without IDs.
     // Success audit rows can outlive their queue row; use the import timestamp
     // to guard against SQLite reusing a deleted post's numeric ID.
-    Ok(conn
+    conn
         .query_row(
             "SELECT target, ids FROM (
             SELECT COALESCE(q.delivery_target, c.tg_id) AS target, q.tg_message_ids AS ids, q.sent_at AS sent_at
@@ -44,7 +44,7 @@ pub(super) fn legacy_publication(
             SELECT c.tg_id, s.tg_message_ids, s.sent_at FROM sends s
             JOIN channels c ON c.id = s.channel_id JOIN posts p ON p.id = s.post_id
             WHERE s.post_id = ?1 AND s.ok AND s.sent_at >= p.imported_at
-         ) ORDER BY COALESCE(ids, '') = '', sent_at DESC LIMIT 1",
+          ) AS deliveries ORDER BY COALESCE(ids, '') = '', sent_at DESC LIMIT 1",
             [post_id],
             |row| {
                 Ok(LegacyDelivery {
@@ -53,7 +53,7 @@ pub(super) fn legacy_publication(
                 })
             },
         )
-        .optional()?)
+        .optional()
 }
 
 pub fn known_message(
@@ -116,7 +116,7 @@ fn unconfirmed_message(conn: &Connection, target: &str, message: i32) -> Result<
         "SELECT q.post_id, q.tg_message_ids FROM queue q JOIN channels c ON c.id = q.channel_id
          WHERE q.state = 'unknown' AND q.tg_message_ids IS NOT NULL
            AND (lower(COALESCE(q.delivery_target, c.tg_id)) = lower(?1)
-                OR CAST(q.delivery_chat_id AS TEXT) = ?1 OR lower('@' || q.delivery_username) = lower(?1))",
+                OR CAST(q.delivery_chat_id AS TEXT) = ?1 OR lower(concat('@', q.delivery_username)) = lower(?1))",
     )?;
     let rows = stmt.query_map([target], |row| {
         Ok((
@@ -165,9 +165,11 @@ pub(super) fn save_delivery(
     {
         let inserted = conn.execute(
             "INSERT INTO reputation_publications (subject_id, target, chat_id, username, message_id)
-             SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (
+             SELECT ?1, ?2, ?3, ?4, ?5 FROM (SELECT 1) AS one WHERE NOT EXISTS (
                 SELECT 1 FROM reputation_publications WHERE subject_id = ?1 AND target = ?2
-                    AND chat_id IS ?3 AND username IS ?4 AND message_id IS ?5
+                    AND chat_id IS NOT DISTINCT FROM ?3
+                    AND username IS NOT DISTINCT FROM ?4
+                    AND message_id IS NOT DISTINCT FROM ?5
              )",
             params![subject, target, chat, username, id],
         )?;

@@ -3,8 +3,8 @@
 //! Published media stays referenced here. Offloading verified remote-backed
 //! files while preserving archive metadata is handled by [`super::prune`].
 
+use crate::db::sql::{Connection, TransactionBehavior};
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::blob::{BlobStore, Garbage, GcReport};

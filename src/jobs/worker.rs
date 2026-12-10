@@ -385,7 +385,7 @@ mod tests {
                 assert!(queue::acquire(conn, ids[1], "live")?);
                 conn.execute(
                     "UPDATE queue SET lease_at = ?1 WHERE id = ?2",
-                    rusqlite::params![
+                    crate::params![
                         crate::db::fmt_ts(chrono::Utc::now() - chrono::Duration::hours(1)),
                         ids[0]
                     ],

@@ -47,7 +47,7 @@ impl AppState {
     }
     pub fn open(cfg: Config, transport: Option<Arc<dyn Transport>>) -> Result<Self> {
         cfg.ensure_layout()?;
-        let db = Db::open(cfg.db_path())?;
+        let db = Db::connect(&cfg.database)?;
         let blobs = Arc::new(BlobStore::new(cfg.blobs_dir(), cfg.thumbs_dir())?);
         let renderer = Arc::new(Renderer::new()?);
         Ok(Self {

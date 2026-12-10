@@ -24,6 +24,7 @@
 //! rows marked with files still present, and the next pass simply retries the
 //! unlink; a failed unlink clears the mark for every post that shares the blob
 //! so the state stays honest and the reported numbers match the disk.
+use crate::db::sql::TransactionBehavior;
 
 use std::collections::{HashMap, HashSet};
 
@@ -643,7 +644,7 @@ async fn run_plan(state: &AppState, mut planned: Plan) -> Result<Report> {
     state
         .db
         .call(move |conn| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for (post_id, files) in &mark {
                 prune_db::mark_archived(&tx, *post_id, files)?;
             }
@@ -707,8 +708,7 @@ async fn run_plan(state: &AppState, mut planned: Plan) -> Result<Report> {
         state
             .db
             .call(move |conn| {
-                let tx =
-                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 for (post_id, files) in &clear {
                     prune_db::clear_archived(&tx, *post_id, files)?;
                 }

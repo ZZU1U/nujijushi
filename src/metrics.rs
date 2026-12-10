@@ -9,7 +9,7 @@
 //! satisfies "no nsfw rule of its own" by borrowing the rule from
 //! [`crate::model::Rating::nsfw_sql`], exactly like [`crate::db::posts`] does.
 
-use rusqlite::Connection;
+use crate::db::sql::Connection;
 
 use crate::error::Result;
 use crate::model::{PostState, Rating};

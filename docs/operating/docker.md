@@ -39,7 +39,7 @@ Use the same setup steps for a local build, starting with `init` after creating 
 
 ## Back up and move the archive
 
-The host's `data/` directory holds the SQLite database, artwork, configuration, and cookies. Keep a copy on another machine or disk so you can recover from a server failure. Stop the service before taking a full filesystem backup.
+The host's `data/` directory holds the artwork, configuration, cookies, and (by default) the SQLite database. Keep a copy on another machine or disk so you can recover from a server failure. Stop the service before taking a full filesystem backup. If you use a [database outside this directory](database.md), back it up separately while the service is stopped.
 
 ```sh
 docker compose stop
