@@ -7088,6 +7088,411 @@ async fn archive_only_imports_preserve_sources_without_making_queueable_posts() 
     assert_eq!(h.send(unauth).await.status(), StatusCode::UNAUTHORIZED);
 }
 
+fn artist_archive_fixture(source: &str, post_id: &str, artist_id: &str) -> NormalizedPost {
+    let mut post = NormalizedPost::new(source, post_id);
+    post.title = Some(format!("Artwork {post_id}"));
+    post.tags = vec!["original".into()];
+    post.author = Some(PostAuthor {
+        source_id: artist_id.into(),
+        name: Some("Same Artist Name".into()),
+        handle: None,
+        url: Some("https://example.com/artist".into()),
+    });
+    post
+}
+
+#[tokio::test]
+async fn artist_archive_paginates_all_saved_posts_for_the_exact_author() {
+    use nujijushi::db::{posts, queue};
+
+    let h = harness();
+    let channel = h.add_channel().await;
+    let (sent, rejected, other_artist, other_source) = h
+        .state
+        .db
+        .with(|conn| {
+            let sent = posts::upsert(conn, &artist_archive_fixture("pixiv", "a", "same"), &[])?.0;
+            let rejected =
+                posts::upsert(conn, &artist_archive_fixture("pixiv", "b", "same"), &[])?.0;
+            let other_artist =
+                posts::upsert(conn, &artist_archive_fixture("pixiv", "c", "other"), &[])?.0;
+            let other_source =
+                posts::upsert(conn, &artist_archive_fixture("twitter", "d", "same"), &[])?.0;
+            // Force a timestamp tie: the cursor must also compare the saved post ID.
+            conn.execute(
+                "UPDATE posts SET imported_at = '2026-03-01T00:00:00Z' WHERE id IN (?1, ?2)",
+                [sent, rejected],
+            )?;
+            posts::set_state(conn, sent, PostState::Approved)?;
+            posts::set_state(conn, rejected, PostState::Rejected)?;
+            let queue_id = queue::enqueue_new(conn, sent, channel.id, 0)?.unwrap();
+            queue::mark_sent(conn, queue_id, "1", chrono::Utc::now())?;
+            Ok((sent, rejected, other_artist, other_source))
+        })
+        .unwrap();
+
+    let detail = h.page(&format!("/posts/{sent}")).await;
+    let artist_id = detail["post"]["artist_id"].as_i64().unwrap();
+    for unrelated in [other_artist, other_source] {
+        let detail = h.page(&format!("/posts/{unrelated}")).await;
+        assert_ne!(detail["post"]["artist_id"], artist_id);
+    }
+    let path = format!("/artists/{artist_id}");
+    let first = h.page(&format!("{path}?limit=1")).await;
+    assert_eq!(first["view"], "saved");
+    assert_eq!(
+        first["artist"],
+        serde_json::json!({
+            "id": artist_id, "name": "Same Artist Name", "source": "pixiv",
+            "source_id": "same", "url": "https://example.com/artist",
+        })
+    );
+    assert_eq!(first["sources"], serde_json::json!([]));
+    assert_eq!(first["saved"].as_array().unwrap().len(), 1);
+    assert_eq!(first["saved"][0]["id"], rejected);
+    assert_eq!(first["saved"][0]["state"], "rejected");
+    assert_eq!(first["saved"][0]["tags"][0]["name"], "original");
+
+    let next = first["next_cursor"].as_str().unwrap();
+    let query = url_form(&[("limit", "1"), ("cursor", next)]);
+    let second = h.page(&format!("{path}?{query}")).await;
+    assert_eq!(second["saved"].as_array().unwrap().len(), 1);
+    assert_eq!(second["saved"][0]["id"], sent);
+    assert_eq!(second["saved"][0]["delivered"], 1);
+    assert!(second["next_cursor"].is_null());
+    let invalid = h.send(h.get(&format!("{path}?cursor=invalid"))).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn artist_archive_paginates_independent_and_linked_sources_without_name_matching() {
+    use nujijushi::db::posts;
+
+    let h = harness_with("", |cfg| cfg.create_saved_post = false);
+    let linked = artist_archive_fixture("pixiv", "linked", "primary");
+    let (saved_id, standalone_id) = h
+        .state
+        .db
+        .with(|conn| {
+            let saved_id = posts::upsert(conn, &linked, &[])?.0;
+            let mut standalone = artist_archive_fixture("pixiv", "standalone", "primary");
+            standalone.title = Some("<p>Artwork <em>standalone</em></p>".into());
+            standalone.url = Some("javascript:alert(1)".into());
+            let standalone_id =
+                posts::store_import(conn, &standalone, &[], None, false, &h.state.cfg)?
+                    .source_post_id
+                    .unwrap();
+            for (source, post_id, author) in [
+                ("pixiv", "same-name", "other"),
+                ("pixiv", "same-letters", "Primary"),
+                ("twitter", "same-id", "primary"),
+            ] {
+                let post = artist_archive_fixture(source, post_id, author);
+                posts::store_import(conn, &post, &[], None, false, &h.state.cfg)?;
+            }
+            Ok((saved_id, standalone_id))
+        })
+        .unwrap();
+    let detail = h.page(&format!("/posts/{saved_id}")).await;
+    let artist_id = detail["post"]["artist_id"].as_i64().unwrap();
+    let linked_id = detail["source_post_ids"][0].as_i64().unwrap();
+    let path = format!("/artists/{artist_id}?view=sources&limit=1");
+    let first = h.page(&path).await;
+    assert_eq!(first["view"], "sources");
+    assert_eq!(first["saved"], serde_json::json!([]));
+    assert_eq!(first["sources"].as_array().unwrap().len(), 1);
+    let row = &first["sources"][0];
+    assert_eq!(row["id"], standalone_id);
+    assert_eq!(row["source_id"], "standalone");
+    assert_eq!(row["title"], "Artwork standalone");
+    assert_eq!(row["archive_only"], true);
+    assert!(row["saved_post_id"].is_null());
+    assert!(row["url"].is_null());
+
+    let next = url_form(&[("cursor", first["next_cursor"].as_str().unwrap())]);
+    let second = h.page(&format!("{path}&{next}")).await;
+    assert_eq!(second["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(second["sources"][0]["id"], linked_id);
+    assert_eq!(second["sources"][0]["archive_only"], false);
+    assert_eq!(second["sources"][0]["saved_post_id"], saved_id);
+    assert!(second["next_cursor"].is_null());
+}
+
+#[tokio::test]
+async fn artist_archive_requires_admin_and_rejects_missing_or_anonymous_artists() {
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let identified = h.post_only("identified").await;
+    let detail = h.page(&format!("/posts/{identified}")).await;
+    let id = detail["post"]["artist_id"].as_i64().unwrap();
+    let path = format!("/api/v1/artists/{id}");
+    let unsigned = Request::get(&path).body(Body::empty()).unwrap();
+    assert_eq!(h.send(unsigned).await.status(), StatusCode::UNAUTHORIZED);
+    let guest = test_init_data(9, chrono::Utc::now().timestamp());
+    let login = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &guest)])))
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let token = Harness::json(&login)["token"].as_str().unwrap();
+    let denied = h.send(h.bearer(&path, token, None)).await;
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+    let hidden = h
+        .state
+        .db
+        .with(|conn| {
+            let post = artist_archive_fixture("telegram_forward", "anonymous", "hidden:sender");
+            let (post_id, _) = posts::upsert(conn, &post, &[])?;
+            let artist_id = posts::get(conn, post_id)?.author.unwrap().id;
+            Ok((post_id, artist_id))
+        })
+        .unwrap();
+    let detail = h.page(&format!("/posts/{}", hidden.0)).await;
+    assert_eq!(detail["post"]["artist_id"], serde_json::Value::Null);
+    for missing in [hidden.1, i64::MAX] {
+        let response = h.send(h.get(&format!("/artists/{missing}"))).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+fn artist_account_ids(page: &serde_json::Value) -> Vec<i64> {
+    page["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|account| account["id"].as_i64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn artist_archive_groups_accounts_across_platforms_and_unlinks_them() {
+    use nujijushi::db::posts;
+
+    let h = harness_with("", |cfg| cfg.create_saved_post = false);
+    let (pixiv_saved, fanbox_saved, unrelated_saved, pixiv_source, fanbox_source) = h
+        .state
+        .db
+        .with(|conn| {
+            let pixiv = posts::upsert(
+                conn,
+                &artist_archive_fixture("pixiv", "pixiv-saved", "pixiv-story"),
+                &[],
+            )?
+            .0;
+            let fanbox = posts::upsert(
+                conn,
+                &artist_archive_fixture("fanbox", "fanbox-saved", "fanbox-story"),
+                &[],
+            )?
+            .0;
+            let unrelated = posts::upsert(
+                conn,
+                &artist_archive_fixture("fanbox", "other-saved", "unrelated"),
+                &[],
+            )?
+            .0;
+            // Same imported_at on both saved posts makes the cursor's ID tiebreaker necessary.
+            conn.execute(
+                "UPDATE posts SET imported_at = '2026-03-01T00:00:00Z' WHERE id IN (?1, ?2)",
+                [pixiv, fanbox],
+            )?;
+            let mut storage = |source, author| {
+                posts::store_import(
+                    conn,
+                    &artist_archive_fixture(source, "source-only", author),
+                    &[],
+                    None,
+                    false,
+                    &h.state.cfg,
+                )
+                .map(|stored| stored.source_post_id.unwrap())
+            };
+            let pixiv_source = storage("pixiv", "pixiv-story")?;
+            let fanbox_source = storage("fanbox", "fanbox-story")?;
+            Ok((pixiv, fanbox, unrelated, pixiv_source, fanbox_source))
+        })
+        .unwrap();
+
+    let pixiv = h.page(&format!("/posts/{pixiv_saved}")).await["post"]["artist_id"]
+        .as_i64()
+        .unwrap();
+    let fanbox = h.page(&format!("/posts/{fanbox_saved}")).await["post"]["artist_id"]
+        .as_i64()
+        .unwrap();
+    let pixiv_path = format!("/artists/{pixiv}");
+    let fanbox_path = format!("/artists/{fanbox}");
+    let accounts = format!("{pixiv_path}/accounts");
+    assert_eq!(artist_account_ids(&h.page(&pixiv_path).await), [pixiv]);
+    let candidates = h.page(&format!("{accounts}?q=fanbox-story")).await;
+    assert_eq!(artist_account_ids(&candidates), [fanbox]);
+    assert_eq!(candidates["accounts"][0]["source"], "fanbox");
+
+    let form = |action: &str, target: i64| {
+        url_form(&[
+            ("csrf", &h.ws.csrf),
+            ("action", action),
+            ("account_id", &target.to_string()),
+            ("view", "sources"),
+        ])
+    };
+    let linked = h.send(h.post(&accounts, &form("link", fanbox))).await;
+    assert_eq!(linked.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::json(&linked)["location"],
+        format!("{pixiv_path}?view=sources")
+    );
+    assert!(artist_account_ids(&h.page(&format!("{accounts}?q=fanbox-story")).await).is_empty());
+
+    for (path, visited) in [(&pixiv_path, pixiv), (&fanbox_path, fanbox)] {
+        let page = h.page(&format!("{path}?limit=1")).await;
+        assert_eq!(page["artist"]["id"], visited);
+        assert_eq!(artist_account_ids(&page), [pixiv, fanbox]);
+        assert_eq!(page["saved"][0]["id"], fanbox_saved);
+        let cursor = url_form(&[("cursor", page["next_cursor"].as_str().unwrap())]);
+        let next = h.page(&format!("{path}?limit=1&{cursor}")).await;
+        assert_eq!(next["saved"].as_array().unwrap().len(), 1);
+        assert_eq!(next["saved"][0]["id"], pixiv_saved);
+        assert!(next["next_cursor"].is_null());
+    }
+
+    let source_page = h.page(&format!("{pixiv_path}?view=sources&limit=1")).await;
+    let source = &source_page["sources"][0];
+    assert_eq!(source["id"], fanbox_source);
+    assert_eq!(source["source"], "fanbox");
+    assert_eq!(source["archive_only"], true);
+    let cursor = url_form(&[("cursor", source_page["next_cursor"].as_str().unwrap())]);
+    let next = h.page(&format!("{pixiv_path}?view=sources&{cursor}")).await;
+    assert_eq!(next["sources"][0]["id"], pixiv_source);
+    assert_eq!(next["sources"][0]["source"], "pixiv");
+    assert_eq!(next["sources"].as_array().unwrap().len(), 3);
+    assert!(
+        !next["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|source| source["saved_post_id"] == unrelated_saved)
+    );
+    assert!(next["next_cursor"].is_null());
+
+    // Detach the currently visited account; its page and original attribution survive.
+    let unlinked = h.send(h.post(&accounts, &form("unlink", pixiv))).await;
+    assert_eq!(unlinked.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::json(&unlinked)["location"],
+        format!("{pixiv_path}?view=sources")
+    );
+    for (path, account, own_post, own_source) in [
+        (&pixiv_path, pixiv, pixiv_saved, pixiv_source),
+        (&fanbox_path, fanbox, fanbox_saved, fanbox_source),
+    ] {
+        let saved = h.page(path).await;
+        assert_eq!(artist_account_ids(&saved), [account]);
+        assert_eq!(saved["saved"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["saved"][0]["id"], own_post);
+        let sources = h.page(&format!("{path}?view=sources")).await;
+        assert_eq!(sources["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(sources["sources"][0]["id"], own_source);
+    }
+    let fanbox_detail = h.page(&format!("/posts/{fanbox_saved}")).await;
+    assert_eq!(fanbox_detail["post"]["artist_id"], fanbox);
+    assert_eq!(fanbox_detail["post"]["source"], "fanbox");
+}
+
+#[tokio::test]
+async fn artist_archive_account_management_rejects_unauthorized_and_invalid_changes() {
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let [first, candidate, second, already_grouped, hidden] = h
+        .state
+        .db
+        .with(|conn| {
+            let mut author_id = |source, post_id, author| {
+                let post = artist_archive_fixture(source, post_id, author);
+                let (id, _) = posts::upsert(conn, &post, &[])?;
+                posts::get(conn, id).map(|post| post.author.unwrap().id)
+            };
+            Ok([
+                author_id("pixiv", "one", "first")?,
+                author_id("fanbox", "two", "candidate")?,
+                author_id("twitter", "three", "second")?,
+                author_id("fanbox", "four", "already-grouped")?,
+                author_id("telegram", "anon", "hidden:sender")?,
+            ])
+        })
+        .unwrap();
+    let artist = format!("/artists/{first}");
+    let accounts = format!("{artist}/accounts");
+    let api = format!("/api/v1{accounts}");
+    let form = |csrf: &str, action: &str, target: i64| {
+        url_form(&[
+            ("csrf", csrf),
+            ("action", action),
+            ("account_id", &target.to_string()),
+        ])
+    };
+    let valid = form(&h.ws.csrf, "link", candidate);
+    let guest = test_init_data(9, chrono::Utc::now().timestamp());
+    let login = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &guest)])))
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let token = Harness::json(&login)["token"].as_str().unwrap();
+    for request in [
+        Request::get(format!("{api}?q=candidate"))
+            .body(Body::empty())
+            .unwrap(),
+        Request::post(&api)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(valid.clone()))
+            .unwrap(),
+        h.bearer(&format!("{api}?q=candidate"), token, None),
+        h.bearer(&api, token, Some(&valid)),
+    ] {
+        assert_eq!(h.send(request).await.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    for (action, target, csrf, status) in [
+        ("link", candidate, "stale-csrf", StatusCode::BAD_REQUEST),
+        ("link", first, &h.ws.csrf, StatusCode::BAD_REQUEST),
+        ("unlink", candidate, &h.ws.csrf, StatusCode::BAD_REQUEST),
+        ("link", i64::MAX, &h.ws.csrf, StatusCode::NOT_FOUND),
+        ("link", hidden, &h.ws.csrf, StatusCode::NOT_FOUND),
+    ] {
+        let response = h.send(h.post(&accounts, &form(csrf, action, target))).await;
+        assert_eq!(response.status(), status, "{action} {target}");
+        assert_eq!(artist_account_ids(&h.page(&artist).await), [first]);
+    }
+
+    let response = h.send(h.post(&accounts, &valid)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(Harness::json(&response)["location"], artist);
+    let other = format!("/artists/{second}");
+    let response = h
+        .send(h.post(
+            &format!("{other}/accounts"),
+            &form(&h.ws.csrf, "link", already_grouped),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rejected = h
+        .send(h.post(&accounts, &form(&h.ws.csrf, "link", already_grouped)))
+        .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let rejected = h
+        .send(h.post(&accounts, &form(&h.ws.csrf, "unlink", already_grouped)))
+        .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    for (path, expected) in [
+        (artist, [first, candidate]),
+        (other, [second, already_grouped]),
+    ] {
+        assert_eq!(artist_account_ids(&h.page(&path).await), expected);
+    }
+}
+
 #[tokio::test]
 async fn an_import_and_queue_job_queues_the_new_post() {
     let h = harness();

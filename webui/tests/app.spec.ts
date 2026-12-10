@@ -505,6 +505,51 @@ test('the mobile layout has no horizontal overflow', async ({ page }) => {
   expect(overflow).toBeLessThanOrEqual(1)
 })
 
+test('the Telegram admin can open an artist archive from a post', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const home = join(directory, 'artist-archive-app')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const artwork = join(directory, 'artist-archive-app-artwork')
+  await mkdir(artwork)
+  await writeFile(join(artwork, 'piece.png'), png(71))
+  await writeFile(join(artwork, 'post.json'), JSON.stringify({
+    id: 'app-artist-work', title: 'App artist artwork', artist: 'App Artist', artist_id: 'app-artist', source: 'pixiv',
+  }))
+  run('import', artwork)
+  await writeFile(join(artwork, 'post.json'), JSON.stringify({
+    id: 'fanbox-app-work', title: 'App FANBOX artwork', artist: 'App Artist', creatorId: 'other-app-profile', source: 'fanbox',
+  }))
+  run('import', artwork)
+
+  const { child, url } = await startServer('/archive', env)
+  try {
+    await stubTelegram(page, telegramInitData(1))
+    await page.goto(url + '/app/posts/1')
+    await page.getByRole('link', { name: 'Artist archive', exact: true }).click()
+    await expect(page).toHaveURL(url + '/app/artists/1')
+    await expect(page.getByRole('heading', { name: 'App Artist', exact: true })).toBeVisible()
+    const saved = page.getByRole('link', { name: 'Open post #1', exact: true })
+    await expect(saved).toBeVisible()
+    await expect.poll(() => page.locator('main img').evaluateAll((imgs) =>
+      imgs.some((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0))).toBe(true)
+    await page.getByRole('button', { name: 'Link artist account', exact: true }).click()
+    await page.getByRole('searchbox', { name: 'Search artist accounts' }).fill('other-app-profile')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.locator('[data-artist-match]').filter({ hasText: 'other-app-profile' })
+      .getByRole('button', { name: 'Link', exact: true }).click()
+    await expect(page.getByRole('link', { name: 'Open post #2', exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'Source archive', exact: true }).click()
+    await expect(page.getByRole('link', { name: 'Open saved post #2', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open saved post #1', exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'Open saved post #1', exact: true }).click()
+    await expect(page).toHaveURL(url + '/app/posts/1')
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('saving post details and tags refreshes the open caption in place', async ({ page }) => {
   const template = join(directory, 'post-caption.j2')
   await writeFile(template, '{{ post.title }}\n{{ post.description }}\n{{ hashtags }}')

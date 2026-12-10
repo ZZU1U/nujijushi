@@ -20,12 +20,12 @@ use super::forms::{
     PostDelete, PostDetailQuery, PostEdit, PostFilter, PostTagAction, QueueAction, post_page_size,
 };
 use crate::db::{
-    channels as channel_db, jobs as job_db, mirrors as mirror_db, posts as post_db,
-    prune as prune_db, queue as queue_db, tags as tag_db,
+    artists as artist_db, channels as channel_db, jobs as job_db, mirrors as mirror_db,
+    posts as post_db, prune as prune_db, queue as queue_db, tags as tag_db,
 };
 use crate::error::Error;
 use crate::model::{
-    Attribution, Channel, NsfwPolicy, ParseMode, PostState, QueueState, Rating, TagStyle,
+    Attribution, Author, Channel, NsfwPolicy, ParseMode, PostState, QueueState, Rating, TagStyle,
 };
 use crate::state::AppState;
 
@@ -62,6 +62,11 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/posts", get(posts_page).post(posts_bulk))
         .route("/posts/new", get(posts_new))
         .route("/posts/{id}", get(post_page).post(post_update))
+        .route("/artists/{id}", get(artist_page))
+        .route(
+            "/artists/{id}/accounts",
+            get(artist_account_search).post(artist_account_action),
+        )
         .route(
             "/posts/{id}/delete",
             get(post_delete_page).post(post_delete),
@@ -1090,11 +1095,7 @@ async fn posts_more(
     let cursor = query
         .cursor
         .as_deref()
-        .and_then(|cursor| cursor.split_once('|'))
-        .and_then(|(time, id)| {
-            chrono::DateTime::parse_from_rfc3339(time).ok()?;
-            Some((time.to_owned(), id.parse().ok()?))
-        })
+        .and_then(parse_card_cursor)
         .ok_or_else(|| Error::invalid("Invalid posts cursor. Reload Posts and try again."))?;
     let filter = grid_filter(&query, (BATCH + 1) as i64);
     let (cards, mut decorations, next_cursor) = ws
@@ -1119,6 +1120,205 @@ async fn posts_more(
         cards: grid_card_views(cards, &mut decorations, &query),
         next_cursor,
     }))
+}
+
+fn parse_card_cursor(cursor: &str) -> Option<(String, i64)> {
+    let (time, id) = cursor.split_once('|')?;
+    chrono::DateTime::parse_from_rfc3339(time).ok()?;
+    Some((time.to_owned(), id.parse().ok()?))
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ArtistArchiveView {
+    #[default]
+    Saved,
+    Sources,
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistPageQuery {
+    #[serde(default)]
+    view: ArtistArchiveView,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+struct ArtistArchivePage {
+    artist: ArtistView,
+    accounts: Vec<ArtistView>,
+    view: ArtistArchiveView,
+    saved: Vec<PostCardView>,
+    sources: Vec<ArtistSourceView>,
+    next_cursor: Option<String>,
+}
+
+fn artist_archive_url(raw: Option<&str>) -> Option<String> {
+    super::browse::safe_author_url(raw)
+        .map(|url| crate::source::display_import_target(&url).into_owned())
+}
+
+fn artist_view(artist: &Author) -> ArtistView {
+    ArtistView {
+        id: artist.id,
+        name: artist.display(),
+        source: artist.source.clone(),
+        source_id: artist.source_id.clone(),
+        url: artist_archive_url(artist.url.as_deref()),
+    }
+}
+
+async fn artist_page(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Query(query): Query<ArtistPageQuery>,
+) -> WebResult<Json<ArtistArchivePage>> {
+    let limit = query.limit.unwrap_or(24).clamp(1, 60);
+    let page = ws
+        .app
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let artist = artist_db::get(&tx, id)?;
+            let accounts = artist_db::accounts(&tx, &artist)?;
+            let invalid_cursor =
+                || Error::invalid("Invalid artist archive cursor. Reload and try again.");
+            let (saved, sources, next_cursor) = match query.view {
+                ArtistArchiveView::Saved => {
+                    let cursor = query
+                        .cursor
+                        .as_deref()
+                        .map(|cursor| parse_card_cursor(cursor).ok_or_else(invalid_cursor))
+                        .transpose()?;
+                    // Unlike the curation grid, the artist archive includes all saved states.
+                    let mut cards = artist_db::saved(&tx, &accounts, cursor, limit + 1)?;
+                    let more = cards.len() > limit as usize;
+                    cards.truncate(limit as usize);
+                    let next = if more {
+                        next_card_cursor(&tx, &cards)?
+                    } else {
+                        None
+                    };
+                    let mut decorations = grid_decorations(&tx, &cards)?;
+                    let cards = grid_card_views(cards, &mut decorations, &PostFilter::default());
+                    (cards, Vec::new(), next)
+                }
+                ArtistArchiveView::Sources => {
+                    let before = query
+                        .cursor
+                        .as_deref()
+                        .map(|cursor| cursor.parse::<i64>().map_err(|_| invalid_cursor()))
+                        .transpose()?;
+                    let mut sources = artist_db::sources_in(&tx, &accounts, before, limit + 1)?;
+                    let more = sources.len() > limit as usize;
+                    sources.truncate(limit as usize);
+                    let next = if more {
+                        sources.last().map(|source| source.id.to_string())
+                    } else {
+                        None
+                    };
+                    let sources = sources
+                        .into_iter()
+                        .map(|source| ArtistSourceView {
+                            id: source.id,
+                            source: source.source,
+                            source_id: source.source_id,
+                            title: source.title.as_deref().map(crate::text::plain_if_markup),
+                            url: artist_archive_url(source.url.as_deref()),
+                            rating: source.rating,
+                            imported_at: source.imported_at,
+                            archive_only: source.saved_post_id.is_none(),
+                            saved_post_id: source.saved_post_id,
+                        })
+                        .collect();
+                    (Vec::new(), sources, next)
+                }
+            };
+            tx.commit()?;
+            Ok(ArtistArchivePage {
+                artist: artist_view(&artist),
+                accounts: accounts.iter().map(artist_view).collect(),
+                view: query.view,
+                saved,
+                sources,
+                next_cursor,
+            })
+        })
+        .await?;
+    Ok(Json(page))
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistAccountQuery {
+    #[serde(default)]
+    q: String,
+}
+
+#[derive(serde::Serialize)]
+struct ArtistAccountMatches {
+    accounts: Vec<ArtistView>,
+}
+
+async fn artist_account_search(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Query(query): Query<ArtistAccountQuery>,
+) -> WebResult<Json<ArtistAccountMatches>> {
+    let accounts = ws
+        .app
+        .db
+        .call(move |conn| {
+            let artist = artist_db::get(conn, id)?;
+            let matches = artist_db::search_accounts(conn, &artist, query.q.trim())?;
+            Ok(matches.iter().map(artist_view).collect())
+        })
+        .await?;
+    Ok(Json(ArtistAccountMatches { accounts }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ArtistAccountAction {
+    Link,
+    Unlink,
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistAccountForm {
+    #[serde(default)]
+    csrf: String,
+    action: ArtistAccountAction,
+    account_id: i64,
+    #[serde(default)]
+    view: ArtistArchiveView,
+}
+
+async fn artist_account_action(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Form(form): Form<ArtistAccountForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let message = ws
+        .app
+        .db
+        .call(move |conn| match form.action {
+            ArtistAccountAction::Link => {
+                artist_db::link_account(conn, id, form.account_id)?;
+                Ok("Artist account linked")
+            }
+            ArtistAccountAction::Unlink => {
+                artist_db::unlink_account(conn, id, form.account_id)?;
+                Ok("Artist account unlinked")
+            }
+        })
+        .await?;
+    let query = match form.view {
+        ArtistArchiveView::Saved => "",
+        ArtistArchiveView::Sources => "?view=sources",
+    };
+    Ok(action_result(&format!("/artists/{id}{query}"), message))
 }
 
 async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<SettingsPage>> {
@@ -1755,7 +1955,12 @@ async fn post_page(
                 .as_deref()
                 .map(crate::text::plain_if_markup),
             artist: post.author.as_ref().map(|a| a.display()),
-            artist_url: post.author.as_ref().and_then(|a| a.url.clone()),
+            artist_id: post
+                .author
+                .as_ref()
+                .filter(|a| artist_db::is_identified(&a.source, &a.source_id))
+                .map(|a| a.id),
+            artist_url: artist_archive_url(post.author.as_ref().and_then(|a| a.url.as_deref())),
             rating: post.rating.as_str(),
             state: post.state.as_str(),
             nsfw_override: match post.nsfw_override {

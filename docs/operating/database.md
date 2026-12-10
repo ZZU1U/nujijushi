@@ -59,11 +59,16 @@ The schema is applied automatically on first open. `sslmode` accepts the same
 spellings as PostgreSQL (`disable`, `prefer`, `require`) and defaults to
 `prefer`; `require` uses rustls and the system roots.
 
-Two MySQL-specific limits are worth knowing:
+Three MySQL-specific limits are worth knowing:
 
 * **Case-insensitive comparison.** Tables use `utf8mb4_0900_ai_ci`, so search
   and `LIKE` behave like SQLite's case-insensitive default, and unique keys
   (a channel alias, a watched URL) are case insensitive too.
+* **Archive-only artist variants.** An author account is unique per
+  `(source, account id)`. A source-only import whose account id differs from an
+  existing author only by case or accents is merged into that author by the
+  same unique key and cannot appear as a separate linkable account. Its source
+  records still show up in the [Admin API](../using/admin-api.md).
 * **700-character source URLs.** `watched_sources.url` is a `VARCHAR(700)` so
   its unique key fits MySQL's 3072-byte index limit. Longer feed URLs are
   rejected by the database.
@@ -104,7 +109,9 @@ migrations/mysql/0001_baseline.sql
 
 Server schema version 2 adds artist tags and backfills the canonical AI-generated
 tag, like SQLite migration 0032. Version 3 adds source records and links them to
-existing saved posts, like SQLite migration 0033. A schema change that
+existing saved posts, like SQLite migration 0033. Version 4 adds manually linked
+artist accounts and makes identified archive-only accounts available for linking,
+like SQLite migration 0034. A schema change that
 must also apply to server databases adds a new numbered
 file to each directory. Renaming or editing an applied migration is not an
 option for any backend.

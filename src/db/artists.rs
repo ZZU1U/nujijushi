@@ -1,0 +1,323 @@
+//! Artist archive lookups and manually linked source accounts.
+
+use crate::error::{Error, Result};
+use crate::model::{Author, PostCard};
+use crate::source::PostAuthor;
+
+use super::sql::{Connection, Dialect, OptionalExtension, Row, TransactionBehavior, Value, params};
+
+pub(crate) const MAX_ACCOUNTS: usize = 16;
+const AUTHOR: &str = "a.id, a.source, a.source_id, a.name, a.handle, a.url, a.blocked";
+
+pub(crate) fn is_identified(source: &str, source_id: &str) -> bool {
+    !source_id.is_empty()
+        && source_id != "unknown"
+        && !(matches!(source, "telegram" | "telegram_forward") && source_id.starts_with("hidden:"))
+}
+
+/// Keep this predicate in sync with `is_identified`. The default MySQL archive
+/// collation also equates a few values that are not anonymous sentinels.
+pub(super) fn identified_sql(dialect: Dialect, source: &str, source_id: &str) -> String {
+    let platform = exact_text(dialect, source);
+    let account = exact_text(dialect, source_id);
+    let prefix = exact_text(dialect, &format!("SUBSTR({source_id}, 1, 7)"));
+    format!(
+        "{account} NOT IN ('', 'unknown') AND NOT (
+             {platform} IN ('telegram', 'telegram_forward') AND {prefix} = 'hidden:'
+         )"
+    )
+}
+
+fn exact_text(dialect: Dialect, expr: &str) -> String {
+    match dialect {
+        Dialect::MySql => format!("CAST({expr} AS BINARY)"),
+        _ => expr.to_owned(),
+    }
+}
+
+fn author_from_row(row: &Row) -> Result<Author> {
+    Ok(Author {
+        id: row.get("id")?,
+        source: row.get("source")?,
+        source_id: row.get("source_id")?,
+        name: row.get("name")?,
+        handle: row.get("handle")?,
+        url: row.get("url")?,
+        blocked: super::get_bool(row, "blocked")?,
+    })
+}
+
+pub(crate) fn get(conn: &Connection, id: i64) -> Result<Author> {
+    conn.query_row(
+        &format!("SELECT {AUTHOR} FROM authors a WHERE a.id = ?1"),
+        [id],
+        author_from_row,
+    )
+    .optional()?
+    .filter(|artist| is_identified(&artist.source, &artist.source_id))
+    .ok_or_else(|| Error::NotFound(format!("artist {id}")))
+}
+
+/// Register an archive-only author's account without overwriting metadata from
+/// an earlier import. In particular, do not apply saved-post curation rules.
+pub(super) fn ensure_source_author(
+    conn: &Connection,
+    source: &str,
+    author: &PostAuthor,
+    now: &str,
+) -> Result<()> {
+    if !is_identified(source, &author.source_id) {
+        return Ok(());
+    }
+    let conflict = match conn.dialect() {
+        Dialect::MySql => "ON DUPLICATE KEY UPDATE id = authors.id",
+        _ => "ON CONFLICT (source, source_id) DO NOTHING",
+    };
+    conn.execute(
+        &format!(
+            "INSERT INTO authors (source, source_id, name, handle, url, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) {conflict}"
+        ),
+        params![
+            source,
+            author.source_id,
+            author.name,
+            author.handle,
+            author.url,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn accounts(conn: &Connection, artist: &Author) -> Result<Vec<Author>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {AUTHOR} FROM authors a WHERE a.id = ?1 OR a.id IN (
+             SELECT member.author_id FROM artist_group_members anchor
+             JOIN artist_group_members member ON member.group_id = anchor.group_id
+             WHERE anchor.author_id = ?1
+         ) ORDER BY a.id"
+    ))?;
+    stmt.query_map([artist.id], author_from_row)?.collect()
+}
+
+pub(crate) fn search_accounts(
+    conn: &Connection,
+    artist: &Author,
+    query: &str,
+) -> Result<Vec<Author>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dialect = conn.dialect();
+    let like = dialect.like();
+    let escape = dialect.like_escape();
+    let identified = identified_sql(dialect, "a.source", "a.source_id");
+    let pattern = format!("%{}%", super::posts::escape_like(query));
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {AUTHOR} FROM authors a
+         WHERE a.id <> ?1 AND {identified} AND NOT EXISTS (
+             SELECT 1 FROM artist_group_members member WHERE member.author_id = a.id
+         ) AND (a.name {like} ?2 {escape} OR a.handle {like} ?2 {escape}
+             OR a.source {like} ?2 {escape} OR a.source_id {like} ?2 {escape}
+             OR a.url {like} ?2 {escape})
+         ORDER BY LOWER(COALESCE(a.name, a.handle, a.source_id)), a.id LIMIT 24"
+    ))?;
+    stmt.query_map(params![artist.id, pattern], author_from_row)?
+        .collect()
+}
+
+fn group_id(conn: &Connection, account_id: i64) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT group_id FROM artist_group_members WHERE author_id = ?1",
+        [account_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn member_count(conn: &Connection, group_id: i64) -> Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM artist_group_members WHERE group_id = ?1",
+        [group_id],
+        |row| row.get(0),
+    )
+}
+
+fn locked_mutation<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // BEGIN IMMEDIATE is SQLite's cross-process writer lock. Server mutations
+    // serialize on one row before inspecting any membership. Writing a new
+    // value also detects a stale snapshot on PostgreSQL at repeatable read.
+    if !tx.dialect().is_sqlite()
+        && tx.execute(
+            "UPDATE artist_group_lock SET revision = 1 - revision WHERE id = 1",
+            [],
+        )? != 1
+    {
+        return Err(Error::other("artist group mutation lock is missing"));
+    }
+    let result = f(&tx)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn link_account(conn: &mut Connection, artist_id: i64, account_id: i64) -> Result<()> {
+    if artist_id == account_id {
+        return Err(Error::invalid("Cannot link an artist account to itself"));
+    }
+    locked_mutation(conn, |conn| {
+        get(conn, artist_id)?;
+        get(conn, account_id)?;
+        let anchor = group_id(conn, artist_id)?;
+        if let Some(other) = group_id(conn, account_id)? {
+            return if anchor == Some(other) {
+                Ok(())
+            } else {
+                Err(Error::invalid(
+                    "This artist account already belongs to another group",
+                ))
+            };
+        }
+        let group_id = match anchor {
+            Some(group) => {
+                if member_count(conn, group)? >= MAX_ACCOUNTS as i64 {
+                    return Err(Error::invalid(format!(
+                        "An artist group can contain at most {MAX_ACCOUNTS} accounts"
+                    )));
+                }
+                group
+            }
+            None => {
+                // An explicit NULL field (which is also the default for the
+                // SQLite row id) isn't accepted by a PostgreSQL identity.
+                let create = match conn.dialect() {
+                    Dialect::MySql => "INSERT INTO artist_groups () VALUES () RETURNING id",
+                    _ => "INSERT INTO artist_groups DEFAULT VALUES RETURNING id",
+                };
+                let group = conn.insert_returning_id(create, [])?;
+                insert_member(conn, artist_id, group)?;
+                group
+            }
+        };
+        insert_member(conn, account_id, group_id)
+    })
+}
+
+fn insert_member(conn: &Connection, account_id: i64, group_id: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO artist_group_members (author_id, group_id) VALUES (?1, ?2)",
+        [account_id, group_id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn unlink_account(conn: &mut Connection, artist_id: i64, account_id: i64) -> Result<()> {
+    locked_mutation(conn, |conn| {
+        get(conn, artist_id)?;
+        get(conn, account_id)?;
+        let Some(group) = group_id(conn, artist_id)? else {
+            return Err(Error::invalid("This artist account is not linked"));
+        };
+        let removed = conn.execute(
+            "DELETE FROM artist_group_members WHERE author_id = ?1 AND group_id = ?2",
+            [account_id, group],
+        )?;
+        if removed == 0 {
+            return Err(Error::invalid(
+                "This artist account is not linked to the group",
+            ));
+        }
+        if member_count(conn, group)? < 2 {
+            conn.execute("DELETE FROM artist_groups WHERE id = ?1", [group])?;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn saved(
+    conn: &Connection,
+    accounts: &[Author],
+    cursor: Option<(String, i64)>,
+    limit: i64,
+) -> Result<Vec<PostCard>> {
+    let ids = accounts
+        .iter()
+        .map(|account| account.id)
+        .collect::<Vec<_>>();
+    super::posts::cards_before_for_authors(conn, &ids, cursor, limit)
+}
+
+pub(crate) struct SourceEntry {
+    pub id: i64,
+    pub source: String,
+    pub source_id: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub rating: String,
+    pub imported_at: String,
+    pub saved_post_id: Option<i64>,
+}
+
+pub(crate) fn sources_in(
+    conn: &Connection,
+    accounts: &[Author],
+    before: Option<i64>,
+    limit: i64,
+) -> Result<Vec<SourceEntry>> {
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dialect = conn.dialect();
+    // Source identities are exact, even when MySQL compares its default
+    // text columns case- and accent-insensitively.
+    let mut identities = Vec::with_capacity(accounts.len());
+    let mut values = Vec::with_capacity(2 * accounts.len() + 2);
+    for account in accounts {
+        let source = format!("?{}", values.len() + 1);
+        let account_id = format!("?{}", values.len() + 2);
+        let distinct = if dialect == Dialect::MySql {
+            format!(
+                " AND CAST(s.source AS BINARY) = CAST({source} AS BINARY)
+                  AND CAST(s.author_source_id AS BINARY) = CAST({account_id} AS BINARY)"
+            )
+        } else {
+            String::new()
+        };
+        identities.push(format!(
+            "(s.source = {source} AND s.author_source_id = {account_id}{distinct})"
+        ));
+        values.extend([
+            Value::Text(account.source.clone()),
+            Value::Text(account.source_id.clone()),
+        ]);
+    }
+    let identity = identities.join(" OR ");
+    let cursor = dialect.as_int(&format!("?{}", values.len() + 1));
+    let page_size = values.len() + 2;
+    values.extend([
+        before.map_or(Value::Null, Value::Integer),
+        Value::Integer(limit),
+    ]);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT s.id, s.source, s.source_id, s.title, s.url, s.rating, s.imported_at,
+                (SELECT MIN(link.post_id) FROM saved_post_sources link WHERE link.source_post_id = s.id)
+         FROM source_posts s
+         WHERE ({identity}) AND ({cursor} IS NULL OR s.id < {cursor})
+         ORDER BY s.id DESC LIMIT ?{page_size}"
+    ))?;
+    stmt.query_map(values, |row| {
+        Ok(SourceEntry {
+            id: row.get(0)?,
+            source: row.get(1)?,
+            source_id: row.get(2)?,
+            title: row.get(3)?,
+            url: row.get(4)?,
+            rating: row.get(5)?,
+            imported_at: row.get(6)?,
+            saved_post_id: row.get(7)?,
+        })
+    })?
+    .collect()
+}

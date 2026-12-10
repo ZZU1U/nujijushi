@@ -566,7 +566,7 @@ pub(super) struct BrowseMediaQuery {
 /// Only the stored author page may leave the app, and only as a plain http(s)
 /// link. A relative, script or credential-bearing source value is dropped
 /// instead of being rendered as an anchor.
-fn safe_author_url(raw: Option<&str>) -> Option<String> {
+pub(super) fn safe_author_url(raw: Option<&str>) -> Option<String> {
     let url = url::Url::parse(raw?.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;

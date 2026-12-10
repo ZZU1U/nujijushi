@@ -5,6 +5,7 @@ import { ArtistTags } from '../../components/ArtistTags'
 import { Badge } from '../../components/Badge'
 import { CaptionPreview } from '../../components/CaptionPreview'
 import { ChannelSelect } from '../../components/ChannelSelect'
+import { PostSource } from '../../components/PostSource'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
 import { ACTION, postStateLabel, ratingLabel } from '../../labels'
@@ -30,7 +31,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
         <Badge>{ratingLabel(post.rating)}</Badge>
         <span className="hint">#{post.id} · {post.source}</span>
       </div>
-      {post.artist && <p className="hint">{post.artist}{post.url && <> · <a href={post.url} target="_blank" rel="noopener noreferrer">source</a></>}</p>}
+      <PostSource post={post} mobile />
       {data.guest_review && <p className="hint">Submitted through Telegram by a guest; review before queuing.</p>}
     </header>
 

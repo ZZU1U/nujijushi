@@ -39,6 +39,19 @@ export interface Card {
   tags: CardTag[]; imported: string; imported_at: string
 }
 export interface CardsPage { cards: Card[]; next_cursor: string | null }
+export type ArtistArchiveView = 'saved' | 'sources'
+export interface ArtistAccount {
+  id: number; name: string; source: string; source_id: string; url: string | null
+}
+export interface ArtistAccountMatches { accounts: ArtistAccount[] }
+export interface ArtistSourceRecord {
+  id: number; source: string; source_id: string; title: string | null; url: string | null; rating: string
+  imported_at: string; archive_only: boolean; saved_post_id: number | null
+}
+export interface ArtistArchivePage {
+  artist: ArtistAccount; accounts: ArtistAccount[]
+  view: ArtistArchiveView; saved: Card[]; sources: ArtistSourceRecord[]; next_cursor: string | null
+}
 export interface PostFilters {
   state: string | null; source: string | null; tag: string | null; nsfw: string | null
   sent: string | null; search: string | null; ai: string | null
@@ -53,7 +66,7 @@ export interface Tag { id: number; name: string }
 export interface TagMatch { name: string; count: number }
 export interface Post {
   id: number; source: string; source_id: string; url: string | null; title: string | null
-  description: string | null; artist: string | null; artist_url: string | null
+  description: string | null; artist: string | null; artist_url: string | null; artist_id?: number | null
   rating: string; state: string; nsfw_override: string; nsfw: boolean
   ai_generated: boolean; artist_tags: string[] | null
   tags: (Tag & { source: boolean; manual: boolean; artist: boolean })[]

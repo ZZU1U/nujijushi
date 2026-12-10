@@ -6,6 +6,7 @@
 //! `merge`, tests that inspect the file) use [`Db::with_sqlite`].
 
 pub mod archive;
+pub(crate) mod artists;
 pub(crate) mod browse;
 pub mod channels;
 pub(crate) mod cleanup;

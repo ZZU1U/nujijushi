@@ -1,5 +1,6 @@
 //! Embedded schema migrations for SQLite and server databases.
 
+mod artist_groups;
 mod artist_tags;
 mod server_lock;
 mod source_posts;
@@ -43,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0031_recurring_media.sql"),
     include_str!("../../migrations/0032_artist_tags.sql"),
     include_str!("../../migrations/0033_source_posts.sql"),
+    include_str!("../../migrations/0034_artist_groups.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -56,11 +58,13 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0001_baseline.sql"),
     include_str!("../../migrations/postgres/0002_artist_tags.sql"),
     include_str!("../../migrations/postgres/0003_source_posts.sql"),
+    include_str!("../../migrations/postgres/0004_artist_groups.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
     include_str!("../../migrations/mysql/0002_artist_tags.sql"),
     include_str!("../../migrations/mysql/0003_source_posts.sql"),
+    include_str!("../../migrations/mysql/0004_artist_groups.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -160,6 +164,9 @@ fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
                 // column is added here instead of in the retried script.
                 source_posts::ensure_jobs_column(&backend.conn())?;
             }
+            if version == 4 {
+                artist_groups::ensure_mysql_source_index(&backend.conn())?;
+            }
         }
         let mut conn = backend.conn();
         super::transaction(&mut conn, |tx| {
@@ -171,6 +178,9 @@ fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
             }
             if version == 3 {
                 source_posts::backfill(tx)?;
+            }
+            if version == 4 {
+                tx.execute(&artist_groups::backfill_sql(dialect), [])?;
             }
             tx.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
@@ -215,6 +225,9 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             let tx = conn.transaction()?;
             if !installed {
                 tx.execute_batch(sql)?;
+                if version == 34 {
+                    tx.execute(&artist_groups::backfill_sql(Dialect::Sqlite), [])?;
+                }
             }
             tx.pragma_update(None, "user_version", version.max(current))?;
             tx.commit()?;
@@ -232,7 +245,7 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::db::sql::params;
+    use crate::db::sql::{OptionalExtension, params};
     use crate::db::tags::{self, AI_GENERATED, TagRules};
 
     /// Seed the old server schema on a fresh disposable database and apply the
@@ -260,9 +273,46 @@ pub(super) mod tests {
             (seed_ai_backfill(&conn)?, seed_source_backfill(&conn)?)
         };
         let head = migrate_server(backend)?;
-        assert!(head >= 3, "server schema reached {head}");
+        assert!(head >= 4, "server schema reached {head}");
         assert_ai_backfill(&backend.conn(), ai_ids)?;
-        assert_source_backfill(&backend.conn(), Some(source_ids))
+        assert_source_backfill(&backend.conn(), Some(source_ids))?;
+        assert_artist_group_backfill(&backend.conn())
+    }
+
+    /// The seeded posts only produce `owns_media = 0` compatibility sources.
+    /// Add one independent snapshot whose author never had a saved post, then
+    /// rerun the version-4 backfill: it must register exactly that author.
+    /// Running it a second time also proves the upsert is idempotent.
+    fn assert_artist_group_backfill(conn: &sql::Connection<'_>) -> Result<()> {
+        conn.execute(
+            "INSERT INTO source_posts (source, source_id, rating, tags_json, author_source_id,
+                 author_name, imported_at, updated_at, owns_media)
+             VALUES ('pixiv', 'independent-snapshot', 'sfw', '[]', 'snapshot-author',
+                 'Snapshot Artist', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z', 1)",
+            [],
+        )?;
+        let dialect = conn.dialect();
+        conn.execute(&artist_groups::backfill_sql(dialect), [])?;
+        let author = conn
+            .query_row(
+                "SELECT name FROM authors
+                  WHERE source = 'pixiv' AND source_id = 'snapshot-author'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let name = author
+            .ok_or_else(|| crate::error::Error::other("snapshot author was not backfilled"))?;
+        assert_eq!(name, "Snapshot Artist");
+        conn.execute(&artist_groups::backfill_sql(dialect), [])?;
+        let after: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM authors
+              WHERE source = 'pixiv' AND source_id = 'snapshot-author'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(after, 1, "the backfill must not duplicate an author");
+        Ok(())
     }
 
     fn seed_source_backfill(conn: &sql::Connection<'_>) -> Result<[i64; 2]> {
@@ -381,6 +431,9 @@ pub(super) mod tests {
             .collect::<std::result::Result<_, _>>()
             .unwrap();
         for expected in [
+            "artist_group_lock",
+            "artist_group_members",
+            "artist_groups",
             "artist_tags",
             "authors",
             "blobs",

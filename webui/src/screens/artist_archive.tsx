@@ -1,0 +1,126 @@
+import { useState, type ComponentProps } from 'react'
+import type { ArtistArchivePage, ArtistArchiveView, ArtistSourceRecord, Card } from '../api'
+import { AppLink, AppThumb } from '../app/components'
+import { AiGeneratedBadge } from '../components/AiGenerated'
+import { ArtistAccounts, ArtistPlatform } from '../components/ArtistAccounts'
+import { Badge } from '../components/Badge'
+import { PageLink } from '../components/PageLink'
+import { Thumbnail } from '../components/Thumbnail'
+import { postStateLabel, ratingLabel, sourceLabel } from '../labels'
+import { Resource } from '../resource'
+import { postPath } from '../routes'
+import { formatShortDateTime } from '../time'
+import { externalUrl } from '../utils'
+import './artist_archive.css'
+
+function ArchiveLink({ href, mobile, ...props }: ComponentProps<'a'> & { href: string; mobile: boolean }) {
+  return mobile ? <AppLink {...props} to={href} /> : <PageLink {...props} href={href} />
+}
+
+export function ArtistArchive({ path, search, mobile = false, canViewThumbnails = true }: {
+  path: string; search: string; mobile?: boolean; canViewThumbnails?: boolean
+}) {
+  const params = new URLSearchParams(search)
+  const view: ArtistArchiveView = params.get('view') === 'sources' ? 'sources' : 'saved'
+  const cursor = params.get('cursor')
+  const limit = params.get('limit')
+  function archiveHref(nextView: ArtistArchiveView, nextCursor?: string | null) {
+    const query = new URLSearchParams()
+    if (nextView === 'sources') query.set('view', nextView)
+    if (limit) query.set('limit', limit)
+    if (nextCursor) query.set('cursor', nextCursor)
+    return query.size ? path + '?' + query : path
+  }
+
+  return <div className="artist-archive" data-mobile={mobile || undefined}>
+    <ArchiveLink href="/posts" mobile={mobile} className="hint">← Posts</ArchiveLink>
+    <Resource<ArtistArchivePage> path={archiveHref(view, cursor)}>{(data, _, current) => {
+      const artist = data.artist
+      const profile = externalUrl(artist.url)
+      return <>
+        <header className="artist-archive-heading">
+          <span className="hint">Artist archive</span>
+          <h1>{artist.name}</h1>
+          <div className="artist-archive-row hint">
+            <span>{sourceLabel(artist.source)} / {artist.source_id}</span>
+            {profile && <a href={profile} target="_blank" rel="noopener noreferrer">Open artist profile ↗</a>}
+          </div>
+        </header>
+        <ArtistAccounts key={artist.id} artistId={artist.id} accounts={data.accounts}
+          path={path} view={view} loading={!current} />
+        <nav className="artist-archive-tabs" aria-label="Artist archive views">
+          <ArchiveLink mobile={mobile} href={archiveHref('saved')}
+            aria-current={view === 'saved' ? 'page' : undefined}>Saved posts</ArchiveLink>
+          <ArchiveLink mobile={mobile} href={archiveHref('sources')}
+            aria-current={view === 'sources' ? 'page' : undefined}>Source archive</ArchiveLink>
+        </nav>
+        {current && <>
+          {data.view === 'saved'
+            ? data.saved.length > 0
+              ? <div className="artist-archive-gallery">
+                {data.saved.map((card) => <SavedCard key={card.id} card={card} mobile={mobile}
+                  canViewThumbnails={canViewThumbnails} />)}
+              </div>
+              : <p className="hint artist-archive-empty">{cursor ? 'No more saved posts.' : 'No saved posts for this artist.'}</p>
+            : data.sources.length > 0
+              ? <ul className="artist-archive-sources">
+                {data.sources.map((record) => <SourceCard key={record.id} record={record} mobile={mobile} />)}
+              </ul>
+              : <p className="hint artist-archive-empty">{cursor ? 'No more source records.' : 'No source records for this artist.'}</p>}
+          {(cursor || data.next_cursor) && <nav className="artist-archive-pages" aria-label="Artist archive pagination">
+            {cursor && <ArchiveLink mobile={mobile} className="button ghost" href={archiveHref(view)}>First page</ArchiveLink>}
+            {data.next_cursor && data.next_cursor !== cursor && <ArchiveLink mobile={mobile} className="button ghost"
+              href={archiveHref(view, data.next_cursor)} rel="next">Next page</ArchiveLink>}
+          </nav>}
+        </>}
+      </>
+    }}</Resource>
+  </div>
+}
+
+function SavedCard({ card, mobile, canViewThumbnails }: { card: Card; mobile: boolean; canViewThumbnails: boolean }) {
+  const [revealed, setRevealed] = useState(false)
+  const label = 'Open post #' + card.id
+  const thumbnail = canViewThumbnails ? card.thumb : null
+  return <article className="artist-archive-card" data-artist-saved-post={card.id}>
+    <div className="artist-archive-preview">
+      {thumbnail && (!card.nsfw || revealed)
+        ? mobile ? <AppThumb hash={thumbnail} /> : <Thumbnail hash={thumbnail} alt="" />
+        : <span className="hint">{card.thumb ? canViewThumbnails ? 'Sensitive thumbnail' : 'Thumbnail unavailable' : 'No media'}</span>}
+      {thumbnail && card.nsfw && <button type="button" className="small artist-preview-toggle"
+        aria-label={`${revealed ? 'Hide' : 'Show'} NSFW thumbnail for post #${card.id}`}
+        onClick={() => setRevealed(!revealed)}>{revealed ? 'Hide' : 'Show'}</button>}
+    </div>
+    <div className="artist-archive-card-detail">
+      <div className="artist-archive-row">
+        <ArchiveLink href={postPath(card.id)} mobile={mobile} aria-label={label}>#{card.id}</ArchiveLink>
+        <ArtistPlatform source={card.source} />
+        <Badge className={'state-' + card.state}>{postStateLabel(card.state)}</Badge>
+        {card.nsfw && <Badge tone="red">NSFW</Badge>}
+        {card.ai_generated && <AiGeneratedBadge />}
+      </div>
+      {card.snippet && <p className="artist-archive-snippet">{card.snippet}</p>}
+      <time className="hint" dateTime={card.imported_at}>{formatShortDateTime(card.imported_at)}</time>
+    </div>
+  </article>
+}
+
+function SourceCard({ record, mobile }: { record: ArtistSourceRecord; mobile: boolean }) {
+  const url = externalUrl(record.url)
+  return <li className="artist-archive-source" data-artist-source-record={record.id}>
+    <h2>{record.title || 'Source ' + record.source_id}</h2>
+    <div className="artist-archive-row hint">
+      <ArtistPlatform source={record.source} />
+      <span>Source ID: {record.source_id}</span>
+      <time dateTime={record.imported_at}>{formatShortDateTime(record.imported_at)}</time>
+      <Badge tone={record.archive_only ? undefined : 'green'}>{record.archive_only ? 'Archive only' : 'Saved'}</Badge>
+      <Badge>{ratingLabel(record.rating)}</Badge>
+    </div>
+    {(url || record.saved_post_id != null) && <div className="artist-archive-row">
+      {url && <a href={url} target="_blank" rel="noopener noreferrer">Open source ↗</a>}
+      {record.saved_post_id != null && <ArchiveLink mobile={mobile} href={postPath(record.saved_post_id)}>
+        Open saved post #{record.saved_post_id}
+      </ArchiveLink>}
+    </div>}
+  </li>
+}

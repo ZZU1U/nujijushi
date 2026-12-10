@@ -43,6 +43,8 @@ Sensitive posts are hidden from guests unless `[access] allow_nsfw_browse = true
 
 Use **Save changes** in **Details** to update the post and its manual tags. **Captions** refreshes on the same page using the saved details and tags.
 
+Tap **Artist archive** on a post with an identified artist to see their **Saved posts** or switch to **Source archive**. In **Artist accounts**, use **Link artist account** to browse several accounts for the same artist together (for example Pixiv and FANBOX). Linking is manual and reversible; see [Link artist accounts](admin-ui.md#link-artist-accounts). This is admin-only and does not change the guest catalogue.
+
 In **Queue**, tap the channel name to open its queue. **Open message** is a separate link to the Telegram delivery when available.
 
 The artwork strip shows all archived items, including those marked **Hidden from outgoing copies**. Tap an image or video thumbnail to open it at full size. **Remote only** items use local thumbnails; their full-size files open from a configured mirror when a copy is on record, without restoring it to local storage. To change visibility, fit a video to Telegram, or undo compression, use the desktop post gallery.

@@ -10,6 +10,7 @@ import { NavUnderline, useNavUnderline } from './components/NavUnderline'
 import { Resource } from './resource'
 import { apiUrl, appPath, appUrl } from './paths'
 import { ACTION } from './labels'
+import { ArtistArchive } from './screens/artist_archive'
 import { Channels } from './screens/channels'
 import { ChannelDelete } from './screens/channel_delete'
 import { ChannelEdit } from './screens/channel_edit'
@@ -32,7 +33,7 @@ const nav = [
   ['/', 'dashboard'], ['/posts', 'posts'], ['/channels', 'channels'], ['/import', 'import'],
   ['/watches', 'watched sources'], ['/users', 'users'], ['/settings', 'settings'], ['/jobs', 'jobs'],
 ]
-const localRoute = /^(?:\/|\/(?:login|posts(?:\/\d+(?:\/delete)?)?|channels(?:\/\d+\/(?:edit|queue|preview|delete))?|jobs|import|users|watches|duplicates|settings))$/
+const localRoute = /^(?:\/|\/(?:login|posts(?:\/\d+(?:\/delete)?)?|artists\/\d+|channels(?:\/\d+\/(?:edit|queue|preview|delete))?|jobs|import|users|watches|duplicates|settings))$/
 const current = () => (appPath(location.pathname) ?? '/') + location.search + location.hash
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const loginUrl = (path: string) => '/login?next=' + encodeURIComponent(path)
@@ -128,6 +129,7 @@ function Screen({ path, grids }: { path: string; grids: Map<string, GridSnapshot
   if (route === '/posts') return <Posts path={route + url.search} snapshots={grids} />
   if (/^\/posts\/\d+\/delete$/.test(route)) return <Resource<PostDeletePage> path={endpoint}>{(data) => <PostDelete data={data} />}</Resource>
   if (/^\/posts\/\d+$/.test(route)) return <Resource<PostDetailPage> path={endpoint} initialJobs={(data) => [data.merge_job, data.tag_review?.job ?? null]}>{(data, reload) => <PostDetail data={data} reload={reload} />}</Resource>
+  if (/^\/artists\/\d+$/.test(route)) return <ArtistArchive path={route} search={url.search} />
   if (route === '/channels') return <Resource<ChannelsPage> path={endpoint}>{(data) => <Channels data={data} />}</Resource>
   if (/^\/channels\/\d+\/delete$/.test(route)) return <Resource<ChannelDeletePage> path={endpoint}>{(data) => <ChannelDelete data={data} />}</Resource>
   if (/^\/channels\/\d+\/edit$/.test(route)) return <Resource<ChannelEditPage> path={endpoint}>{(data) => <ChannelEdit data={data} />}</Resource>
@@ -272,13 +274,15 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
   }
 
   const pathname = path.split(/[?#]/)[0]
-  const tab = pathname === '/duplicates' ? '/posts' : '/' + (pathname.split('/')[1] ?? '')
+  const artist = pathname.startsWith('/artists/')
+  const tab = pathname === '/duplicates' || artist ? '/posts' : '/' + (pathname.split('/')[1] ?? '')
+  const section = artist ? 'artist archive' : tab === '/' ? 'dashboard' : tab.slice(1)
   const navUnderline = useNavUnderline<HTMLElement>(tab)
   const mainRef = useRef<HTMLElement>(null)
   const firstRoute = useRef(true)
   const [announcement, setAnnouncement] = useState('')
   useEffect(() => {
-    document.title = 'nujijushi · ' + (tab === '/' ? 'dashboard' : tab.slice(1))
+    document.title = 'nujijushi · ' + section
     if (firstRoute.current) {
       firstRoute.current = false
       return
@@ -287,7 +291,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
     // unmounted. Move focus to the new screen and announce it.
     mainRef.current?.focus()
     setAnnouncement(document.title)
-  }, [tab])
+  }, [section])
   return <Actions.Provider value={{
     csrf: session.csrf, path, navigate, refresh: () => { }, guardNavigation, expire, notice: setNotice, follow, jobs, onReady,
   }}>

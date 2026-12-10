@@ -18,8 +18,8 @@ use std::path::Path;
 use crate::config::{Config, DatabaseUrl};
 use crate::db::sql::params;
 use crate::db::{
-    archive, browse, channels, cleanup, duplicates, jobs, media_merges, migrate, mirrors, posts,
-    prune, queue, queue_alerts, source_posts, sql, tag_suggestions, tags, usage, watches,
+    archive, artists, browse, channels, cleanup, duplicates, jobs, media_merges, migrate, mirrors,
+    posts, prune, queue, queue_alerts, source_posts, sql, tag_suggestions, tags, usage, watches,
 };
 use crate::error::{Error, Result};
 use crate::model::Channel;
@@ -49,7 +49,7 @@ fn unique() -> String {
 
 fn smoke(db: &Db, backend: &str) {
     assert!(
-        db.schema_version().unwrap() >= 3,
+        db.schema_version().unwrap() >= 4,
         "{backend} schema version"
     );
 
@@ -346,6 +346,102 @@ fn smoke(db: &Db, backend: &str) {
     let mut cfg = Config::load_from_home(home.path().into()).unwrap();
     db.with(|conn| assert_source_archiving(conn, &mut cfg, &suffix, media[0].clone()))
         .unwrap();
+    db.with(|conn| assert_artist_archive(conn, &mut cfg, post_id, &suffix))
+        .unwrap();
+}
+
+fn assert_artist_archive(
+    conn: &mut sql::Connection<'_>,
+    cfg: &mut Config,
+    saved_id: i64,
+    suffix: &str,
+) -> Result<()> {
+    let author = posts::get(conn, saved_id)?.author.expect("imported artist");
+    let artist = artists::get(conn, author.id)?;
+    assert_eq!(artist.source_id, author.source_id);
+    let linked_id = source_posts::for_saved_post(conn, saved_id)?[0];
+
+    cfg.create_saved_post = false;
+    let mut independent = NormalizedPost::new("local", format!("artist-source-{suffix}"));
+    independent.author = Some(PostAuthor {
+        source_id: artist.source_id.clone(),
+        name: artist.name.clone(),
+        handle: None,
+        url: None,
+    });
+    let standalone_id = posts::store_import(conn, &independent, &[], None, false, cfg)?
+        .source_post_id
+        .expect("standalone source ID");
+    for (variant, source, source_id) in [
+        ("source-case", "LOCAL", artist.source_id.clone()),
+        (
+            "author-case",
+            "local",
+            artist.source_id.to_ascii_uppercase(),
+        ),
+        ("platform", "twitter", artist.source_id.clone()),
+    ] {
+        independent.source = source.into();
+        independent.source_id = format!("unrelated-{variant}-{suffix}");
+        independent.author.as_mut().unwrap().source_id = source_id;
+        posts::store_import(conn, &independent, &[], None, false, cfg)?;
+    }
+
+    let accounts = artists::accounts(conn, &artist)?;
+    assert_eq!(accounts.len(), 1, "standalone account list");
+    let first = artists::sources_in(conn, &accounts, None, 1)?;
+    assert_eq!(first[0].id, standalone_id);
+    assert_eq!(first[0].source, artist.source);
+    assert_eq!(first[0].saved_post_id, None);
+    let remaining = artists::sources_in(conn, &accounts, Some(first[0].id), 2)?;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, linked_id);
+    assert_eq!(remaining[0].saved_post_id, Some(saved_id));
+    let filter = posts::PostFilter {
+        author_id: Some(artist.id),
+        limit: 2,
+        ..Default::default()
+    };
+    let cards = posts::cards_before(conn, &filter, None)?;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, saved_id);
+
+    // A second account on another platform joins the group, contributes its
+    // saved post and source record, and leaves cleanly on unlink.
+    let mut second = NormalizedPost::new("twitter", format!("artist-second-{suffix}"));
+    second.author = Some(PostAuthor {
+        source_id: format!("artist-second-{suffix}"),
+        name: Some("Smoke Second".into()),
+        handle: None,
+        url: None,
+    });
+    let (second_post, _) = posts::upsert(conn, &second, &[])?;
+    let second_author = posts::get(conn, second_post)?
+        .author
+        .expect("second artist");
+    assert_eq!(
+        artists::search_accounts(conn, &artist, "Smoke Second")?.len(),
+        1
+    );
+    artists::link_account(conn, artist.id, second_author.id)?;
+    let combined = artists::accounts(conn, &artist)?;
+    assert_eq!(combined.len(), 2, "linked accounts");
+    let grouped_saved = artists::saved(conn, &combined, None, 10)?;
+    assert_eq!(grouped_saved.len(), 2);
+    let grouped_sources = artists::sources_in(conn, &combined, None, 10)?;
+    assert_eq!(
+        grouped_sources.len(),
+        3,
+        "grouped records: primary linked + standalone + second account"
+    );
+    artists::unlink_account(conn, artist.id, second_author.id)?;
+    assert_eq!(artists::accounts(conn, &artist)?.len(), 1);
+    assert_eq!(artists::saved(conn, &accounts, None, 10)?.len(), 1);
+    let left = conn.query_row("SELECT COUNT(*) FROM artist_groups", [], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    assert_eq!(left, 0, "the dissolved group is removed");
+    Ok(())
 }
 
 fn assert_source_archiving(

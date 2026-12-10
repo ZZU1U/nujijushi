@@ -189,6 +189,140 @@ test('post detail credits a forwarded source and links the original post', async
     .toHaveAttribute('href', 'https://t.me/source_channel/77')
 })
 
+test('artist archive separates saved and source-only posts under a base path', async ({ page }) => {
+  const home = join(directory, 'artist-archive-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const importArtwork = async (title: string, authorId: string) => {
+    const path = await gallery(title, [19])
+    await writeFile(join(path, 'post.json'), JSON.stringify({
+      id: title, title, artist: 'Shared Name', artist_id: authorId, artist_url: 'https://example.com/artist/' + authorId,
+      source_url: 'https://example.com/art/' + encodeURIComponent(title),
+    }))
+    run('import', path)
+  }
+  await importArtwork('Earlier saved artwork', 'shared-first')
+  await importArtwork('Later saved artwork', 'shared-first')
+  await importArtwork('Different account artwork', 'shared-second')
+  const config = join(home, 'config.toml')
+  await writeFile(config, (await readFile(config, 'utf8')).replace('create_saved_post = true', 'create_saved_post = false'))
+  await importArtwork('Independent source artwork', 'shared-first')
+  const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+  try {
+    db.exec('UPDATE posts SET nsfw_override = 1 WHERE id = 1')
+  } finally {
+    db.close()
+  }
+
+  const { child, url } = await startServer('/archive', env)
+  try {
+    await page.goto(url + '/posts/1')
+    await page.getByLabel('Token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await page.getByRole('link', { name: 'Artist archive', exact: true }).click()
+    await expect(page).toHaveURL(url + '/artists/1')
+    await expect(page.getByRole('heading', { name: 'Shared Name', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open post #1', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open post #2', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open post #3', exact: true })).toHaveCount(0)
+    await expect(page.getByText('Independent source artwork', { exact: true })).toHaveCount(0)
+    const sensitive = page.locator('[data-artist-saved-post="1"]')
+    await expect(sensitive.locator('img')).toHaveCount(0)
+    await sensitive.getByRole('button', { name: 'Show NSFW thumbnail for post #1' }).click()
+    await expect(sensitive.locator('img')).toBeVisible()
+
+    await page.goto(url + '/artists/1?limit=1')
+    await expect(page.getByRole('link', { name: 'Open post #2', exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'Next page' }).click()
+    await expect(page.getByRole('link', { name: 'Open post #1', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open post #2', exact: true })).toHaveCount(0)
+    await page.goBack()
+    await expect(page.getByRole('link', { name: 'Open post #2', exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'Source archive', exact: true }).click()
+    await expect(page.getByText('Independent source artwork', { exact: true })).toBeVisible()
+    await expect(page.getByText('Archive only', { exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'Next page' }).click()
+    await expect(page.getByRole('link', { name: 'Open saved post #2', exact: true })).toBeVisible()
+  } finally {
+    await stopServer(child)
+  }
+})
+
+test('artist accounts group Pixiv and FANBOX artwork without changing attribution', async ({ page }) => {
+  const home = join(directory, 'artist-group-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const importArtwork = async (title: string, meta: Record<string, unknown>) => {
+    const path = await gallery(title, [19])
+    await writeFile(join(path, 'post.json'), JSON.stringify({ id: title, title, artist: 'Grouped Artist', ...meta }))
+    run('import', path)
+  }
+  await importArtwork('Grouped Pixiv artwork', {
+    source: 'pixiv', artist_id: 'grouped-pixiv', artist_url: 'https://example.com/grouped-pixiv',
+  })
+  await importArtwork('Grouped FANBOX artwork', {
+    source: 'fanbox', creatorId: 'grouped-fanbox', source_url: 'https://example.com/fanbox/artwork',
+  })
+  await importArtwork('Unrelated artist artwork', {
+    source: 'pixiv', artist_id: 'unrelated-pixiv',
+  })
+  const config = join(home, 'config.toml')
+  await writeFile(config, (await readFile(config, 'utf8')).replace('create_saved_post = true', 'create_saved_post = false'))
+  await importArtwork('FANBOX source-only artwork', {
+    source: 'fanbox', creatorId: 'grouped-fanbox', source_url: 'https://example.com/fanbox/source-only',
+  })
+  await importArtwork('X source-only artwork', {
+    source: 'twitter', artist_id: 'archive-only-x', source_url: 'https://example.com/x/source-only',
+  })
+
+  const { child, url } = await startServer('/archive', env)
+  try {
+    await page.goto(url + '/artists/1')
+    await page.getByLabel('Token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    const pixiv = page.locator('[data-artist-saved-post="1"]')
+    const fanbox = page.locator('[data-artist-saved-post="2"]')
+    await expect(pixiv).toContainText('Pixiv')
+    await expect(fanbox).toHaveCount(0)
+    await expect(page.locator('[data-artist-account]')).toHaveCount(1)
+
+    const link = async (account: string) => {
+      const search = page.getByRole('searchbox', { name: 'Search artist accounts' })
+      if (!await search.isVisible()) await page.getByRole('button', { name: 'Link artist account', exact: true }).click()
+      await search.fill(account)
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
+      const match = page.locator('[data-artist-match]').filter({ hasText: account })
+      await expect(match).toHaveCount(1)
+      await match.getByRole('button', { name: 'Link', exact: true }).click()
+      await expect(page.locator('[data-artist-account]').filter({ hasText: account })).toBeVisible()
+    }
+    await link('grouped-fanbox')
+    await expect(fanbox).toContainText('FANBOX')
+    await expect(page.locator('[data-artist-saved-post="3"]')).toHaveCount(0)
+    await page.getByRole('link', { name: 'Source archive', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'FANBOX source-only artwork' })).toBeVisible()
+    await link('archive-only-x')
+    await expect(page).toHaveURL(url + '/artists/1?view=sources')
+    await expect(page.getByRole('heading', { name: 'X source-only artwork', exact: true })).toBeVisible()
+
+    await page.goto(url + '/artists/2')
+    await expect(pixiv).toBeVisible()
+    await expect(fanbox).toBeVisible()
+    const fanboxAccount = page.locator('[data-artist-account]').filter({ hasText: 'grouped-fanbox' })
+    page.once('dialog', (dialog) => void dialog.accept())
+    await fanboxAccount.getByRole('button', { name: 'Unlink', exact: true }).click()
+    await expect(pixiv).toHaveCount(0)
+    await expect(fanbox).toBeVisible()
+    await fanbox.getByRole('link', { name: 'Open post #2' }).click()
+    await expect(page).toHaveURL(url + '/posts/2')
+    await expect(page.locator('.post-source')).toContainText('Grouped Artist')
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('users can be searched by name, handle or id', async ({ page }) => {
   const user = (tg_id: number, label: string) => ({
     tg_id, label, role: 'guest', db_role: 'guest', archived: 0, pushed: 0, sent: 0,

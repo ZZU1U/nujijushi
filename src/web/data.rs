@@ -354,6 +354,28 @@ pub(super) struct PostCardView {
 }
 
 #[derive(Serialize)]
+pub(super) struct ArtistView {
+    pub id: i64,
+    pub name: String,
+    pub source: String,
+    pub source_id: String,
+    pub url: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct ArtistSourceView {
+    pub id: i64,
+    pub source: String,
+    pub source_id: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub rating: String,
+    pub imported_at: String,
+    pub archive_only: bool,
+    pub saved_post_id: Option<i64>,
+}
+
+#[derive(Serialize)]
 pub struct JobView {
     pub id: i64,
     pub kind: String,
@@ -501,6 +523,7 @@ pub(super) struct PostView {
     pub title: Option<String>,
     pub description: Option<String>,
     pub artist: Option<String>,
+    pub artist_id: Option<i64>,
     pub artist_url: Option<String>,
     pub rating: &'static str,
     pub state: &'static str,

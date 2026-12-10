@@ -4,7 +4,7 @@ import { Actions, useActions } from './context'
 
 interface ResourceProps<T> {
   path: string
-  children: (data: T, reload: (quiet?: boolean) => Promise<T | undefined>) => ReactNode
+  children: (data: T, reload: (quiet?: boolean) => Promise<T | undefined>, current: boolean) => ReactNode
   initialJobs?: (data: T) => (Job | null)[]
 }
 
@@ -63,7 +63,7 @@ export function Resource<T>({ path, children, initialJobs }: ResourceProps<T>) {
       <span className="visually-hidden">Loading page…</span>
     </div>}
     {error && <div className="admin-notice action-error" role="alert">{error} <button className="small ghost" onClick={refresh}>Retry</button></div>}
-    {loaded ? <>{children(loaded.data, reload)}<RestoreScroll ready={loaded.path === path} /></> : pending ? <p className="hint" role="status">Loading…</p> : null}
+    {loaded ? <>{children(loaded.data, reload, loaded.path === path)}<RestoreScroll ready={loaded.path === path} /></> : pending ? <p className="hint" role="status">Loading…</p> : null}
   </Actions.Provider>
 }
 

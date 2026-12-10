@@ -34,6 +34,14 @@ The **AI-generated** badge identifies posts with the `ai_generated` tag. Use the
 
 Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 
+Open **Artist archive** on a post with an identified artist. **Saved posts** includes sent and rejected entries, which the main grid hides by default. **Source archive** lists captured source records separately, including ones without a saved post.
+
+### Link artist accounts
+
+If an artist posts on several sites, open **Artist accounts** on their archive page and use **Link artist account**. Search by name, handle, source, account ID, or profile URL, then check the source and identity before linking. The account needs to be known to the archive, but it doesn't need to have saved posts: an archive-only import with an identified artist is enough.
+
+Opening any linked account shows the group's **Saved posts** and **Source archive** together, with each entry's original source. Matching names never link accounts automatically. Use **Unlink** to take an account out of the group. If an account is already in a different group, unlink it there before adding it here. Linking and unlinking do not change post attribution, artist tags, recurring-media rules, or queues.
+
 The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
 When [local media retention](../operating/storage.md#local-media-retention) reclaims a file, its tile shows **Remote only** and still uses the local thumbnail. Click the thumbnail to open the full-size file from S3 or another configured restorable sink. This does not restore the post to local storage. If no enabled sink has a copy on record, the tile has no full-size link and shows a restore hint instead.
@@ -42,7 +50,7 @@ When [local media retention](../operating/storage.md#local-media-retention) recl
 
 The import box accepts one URL or server folder per line. By default it creates saved posts, without queueing them unless you choose a channel under **After import**. **Queue priority** controls their order in that channel and is disabled until you select one. **Reuse an active import target** returns the existing job instead of starting the same target twice.
 
-When `[import] create_saved_post = false`, the queue options disappear. An import then archives the source and its media without changing the Posts list. The job result confirms the archive; you can look up the captured source in the [Admin API](admin-api.md).
+When `[import] create_saved_post = false`, the queue options disappear. An import then archives the source and its media without changing the Posts list. The job result confirms the archive; find captured sources under **Source archive** for an existing artist account, or use the [Admin API](admin-api.md) for all source records.
 
 ## Watching sources and jobs
 

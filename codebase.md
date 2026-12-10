@@ -64,7 +64,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v33 via `PRAGMA user_version`)
+## Data model (SQLite, schema v34 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -95,6 +95,12 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0031_recurring_media.sql` | `recurring_media` | author-scoped exact blobs that are auto-hidden from outgoing copies and excluded from duplicate review |
 | `0032_artist_tags.sql` | `artist_tags`, `visible_post_tag_links`, `active_post_tags` | live artist tag inheritance, canonical AI-generated tag and Pixiv metadata backfill |
 | `0033_source_posts.sql` | `source_posts`, `source_media`, `saved_post_sources`, `jobs` | separate source identities, independent archive snapshots, and a link from saved posts and import jobs |
+| `0034_artist_groups.sql` | `artist_groups`, `artist_group_members`, `artist_group_lock`, `authors` | manually group distinct source accounts for browsing and register identifiable artists from source-only imports |
+
+An `authors` row still represents one `(source, source_id)` account. A group
+adds a browsing relationship only: saved posts and source snapshots keep their
+existing identities, and artist tags and recurring rules stay attached to their
+original accounts. Group membership changes are serialized and committed together.
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. The metadata database

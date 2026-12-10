@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, expired, friendly, type ChannelsPage, type DashboardPage, type Job, type PostDetailPage } from '../api'
 import { Actions, type PageActions } from '../context'
 import { Resource } from '../resource'
+import { artistPath } from '../routes'
+import { ArtistArchive } from '../screens/artist_archive'
 import { setBackButton } from './telegram'
 import { readRoute, useLocation, type Route } from './router'
 import { AppLink, Empty } from './components'
@@ -22,6 +24,7 @@ function sectionTitle(name: Route['name']): string {
     case 'dashboard': return 'Archive'
     case 'posts': return 'Posts'
     case 'post': return 'Post'
+    case 'artist': return 'Artist archive'
     case 'queues': return 'Queue'
     case 'queue': return 'Queue'
     case 'import': return 'Import'
@@ -36,6 +39,7 @@ function serverPath(route: Route): string {
     case 'dashboard': return '/'
     case 'posts': return '/posts'
     case 'post': return '/posts/' + route.id
+    case 'artist': return artistPath(route.id)
     case 'queues': return '/channels'
     case 'queue': return '/channels/' + route.id + '/queue'
     case 'import': return '/import'
@@ -46,7 +50,7 @@ function serverPath(route: Route): string {
 
 const tabs: { path: string; label: string; match: string[] }[] = [
   { path: '/', label: 'Home', match: ['dashboard'] },
-  { path: '/posts', label: 'Posts', match: ['posts', 'post'] },
+  { path: '/posts', label: 'Posts', match: ['posts', 'post', 'artist'] },
   { path: '/queue', label: 'Queue', match: ['queues', 'queue'] },
   { path: '/import', label: 'Import', match: ['import'] },
   { path: '/jobs', label: 'Jobs', match: ['jobs'] },
@@ -137,7 +141,7 @@ export function Workspace({ session, onExpire, onSignOut }: {
 
   const page: PageActions = {
     csrf: session.csrf,
-    path: serverPath(route),
+    path: route.name === 'artist' ? path : serverPath(route),
     navigate,
     refresh: () => {},
     guardNavigation: () => () => {},
@@ -156,7 +160,10 @@ export function Workspace({ session, onExpire, onSignOut }: {
         <button type="button" className="app-signout" onClick={onSignOut} title="Sign out">Sign out</button>
       </header>
       <main className="app-main" key={routeKey} ref={mainRef} tabIndex={-1}>
-        <Screen route={route} />
+        {route.name === 'artist'
+          ? <ArtistArchive path={artistPath(route.id)} search={new URL(path, location.origin).search} mobile
+            canViewThumbnails={session.source === 'cookie' || Boolean(session.mediaTicket)} />
+          : <Screen route={route} />}
       </main>
       <div className="visually-hidden" role="status">{announcement}</div>
       <nav className="app-nav" aria-label="Main navigation" ref={navUnderline.container}>

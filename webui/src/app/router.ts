@@ -7,6 +7,7 @@ export type Route =
   | { name: 'dashboard' }
   | { name: 'posts' }
   | { name: 'post'; id: number }
+  | { name: 'artist'; id: number }
   | { name: 'queues' }
   | { name: 'queue'; id: number }
   | { name: 'import' }
@@ -26,6 +27,9 @@ export function readRoute(raw: string): Route {
   if (parts[0] === 'posts' && parts.length === 1) return { name: 'posts' }
   if (parts[0] === 'posts' && parts.length === 2 && /^\d+$/.test(parts[1])) {
     return { name: 'post', id: Number(parts[1]) }
+  }
+  if (parts[0] === 'artists' && parts.length === 2 && /^\d+$/.test(parts[1])) {
+    return { name: 'artist', id: Number(parts[1]) }
   }
   if (parts[0] === 'queue' && parts.length === 1) return { name: 'queues' }
   if (parts[0] === 'queue' && parts.length === 2 && /^\d+$/.test(parts[1])) {
@@ -49,7 +53,7 @@ export function serverToAppPath(location: string): string {
     path = '/queue/' + queue[1]
   } else if (/^\/posts\/\d+\/delete$/.test(path)) {
     path = path.replace(/\/delete$/, '')
-  } else if (path === '/jobs' || path === '/import' || path === '/posts' || /^\/posts\/\d+$/.test(path) || /^\/queue(?:\/\d+)?$/.test(path)) {
+  } else if (path === '/jobs' || path === '/import' || path === '/posts' || /^\/(?:posts|artists)\/\d+$/.test(path) || /^\/queue(?:\/\d+)?$/.test(path)) {
     // already an app path
   } else {
     path = '/'

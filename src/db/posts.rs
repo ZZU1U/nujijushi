@@ -661,7 +661,7 @@ fn card_from_row(row: &Row) -> Result<PostCard> {
 }
 
 /// Escape SQL `LIKE` metacharacters so a search for `a_b` or `50%` is literal.
-fn escape_like(raw: &str) -> String {
+pub(super) fn escape_like(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if matches!(ch, '\\' | '%' | '_') {
@@ -768,7 +768,34 @@ pub fn cards_before(
     filter: &PostFilter,
     cursor: Option<(String, i64)>,
 ) -> Result<Vec<PostCard>> {
-    let (mut where_sql, mut values) = filter_sql(conn.dialect(), filter);
+    let (where_sql, values) = filter_sql(conn.dialect(), filter);
+    let limit = if filter.limit > 0 { filter.limit } else { 60 };
+    select_cards(conn, where_sql, values, cursor, limit, filter.offset.max(0))
+}
+
+pub(super) fn cards_before_for_authors(
+    conn: &Connection,
+    author_ids: &[i64],
+    cursor: Option<(String, i64)>,
+    limit: i64,
+) -> Result<Vec<PostCard>> {
+    if author_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let slots = vec!["?"; author_ids.len()].join(", ");
+    let where_sql = format!(" WHERE p.author_id IN ({slots})");
+    let values = author_ids.iter().copied().map(Value::Integer).collect();
+    select_cards(conn, where_sql, values, cursor, limit, 0)
+}
+
+fn select_cards(
+    conn: &Connection,
+    mut where_sql: String,
+    mut values: Vec<Value>,
+    cursor: Option<(String, i64)>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<PostCard>> {
     if let Some((imported_at, id)) = cursor {
         where_sql.push_str(if where_sql.is_empty() {
             " WHERE "
@@ -778,11 +805,9 @@ pub fn cards_before(
         where_sql.push_str("(p.imported_at, p.id) < (?, ?)");
         values.extend([Value::Text(imported_at), Value::Integer(id)]);
     }
-    let limit = if filter.limit > 0 { filter.limit } else { 60 };
     let sql = format!(
-        "{}{where_sql} ORDER BY p.imported_at DESC, p.id DESC LIMIT {limit} OFFSET {}",
-        card_select(),
-        filter.offset.max(0)
+        "{}{where_sql} ORDER BY p.imported_at DESC, p.id DESC LIMIT {limit} OFFSET {offset}",
+        card_select()
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(values), card_from_row)?;

@@ -13,6 +13,8 @@ type FormProps = Omit<FormHTMLAttributes<HTMLFormElement>, 'method' | 'action' |
   onSaved?: (result: ActionResult) => void
   onJobDone?: () => void
   feedback?: 'inline' | 'notice'
+  /** Opt in to following a response that resets the query on the same page. */
+  followLocationQuery?: boolean
   dirtyGuard?: boolean
   dirtyMessage?: string
   children?: ReactNode
@@ -33,7 +35,7 @@ function formValues(form: HTMLFormElement, fields: ActionFields | undefined, but
 
 export function ActionForm({
   action: endpoint, method = 'POST', fields, beforeSubmit, onBusyChange, onSaved, onJobDone,
-  feedback = 'notice',
+  feedback = 'notice', followLocationQuery = false,
   dirtyGuard = false, dirtyMessage = 'Discard unsaved changes?', children, ...props
 }: FormProps) {
   const page = useActions()
@@ -91,6 +93,8 @@ export function ActionForm({
       // Refresh the current resource when an action returns a section on the same page.
       if (target && target.pathname !== current.pathname) {
         page.navigate(result.location!)
+      } else if (target && followLocationQuery && target.search !== current.search) {
+        page.navigate(result.location!, true)
       } else {
         await page.refresh()
       }

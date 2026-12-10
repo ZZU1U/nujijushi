@@ -4,6 +4,7 @@ import { AiGeneratedBadge } from '../components/AiGenerated'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { CopyCaption } from '../components/CopyCaption'
+import { PostSource } from '../components/PostSource'
 import type { PostDelivery, PostDetailPage } from '../api'
 import { formatChannelSlot, formatCountdown } from '../time'
 import { useNow } from '../use-now'
@@ -54,7 +55,7 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
           <span className="hint">#{post.id} · {post.source} / {post.source_id}</span>
           {post.ai_generated && <AiGeneratedBadge />}
         </div>
-        <SourceLine post={post} />
+        <PostSource post={post} />
         <DeliverySummary queues={data.queues} />
       </div>
       <div className="post-heading-actions">
@@ -130,20 +131,6 @@ function DeliverySummary({ queues }: { queues: PostDelivery[] }) {
         {queue.state_label + ' · ' + name}
       </PageLink>
     })}
-  </div>
-}
-
-function SourceLine({ post }: { post: PostDetailPage['post'] }) {
-  const link = (url: string, label: string) => <a href={url} target="_blank" rel="noopener noreferrer">{label}</a>
-  const artist = post.artist_url ? link(post.artist_url, post.artist ?? post.artist_url) : post.artist
-  if (!post.artist && !post.url) return null
-  return <div className="hint post-source">
-    {post.artist && <>
-      {post.source === 'telegram_forward' ? 'forwarded from ' : 'artist: '}
-      {artist}
-    </>}
-    {post.artist && post.url && ' · '}
-    {post.url && link(post.url, post.source === 'telegram_forward' ? 'original post' : 'source')}
   </div>
 }
 

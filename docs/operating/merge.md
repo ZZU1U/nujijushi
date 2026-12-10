@@ -35,6 +35,8 @@ nujijushi merge bundle/
 
 Jobs, image fingerprints, and tag-suggestion scratch are machine-local and never merged; the duplicate worker re-derives its own. The bundle never contains `config.toml`, cookies, or webhook secrets — copy `[access] admins` by hand if the revived machine needs them.
 
+Manual [artist account groups](../using/admin-ui.md#link-artist-accounts) also stay local to each archive during a progress merge. A full database backup retains them.
+
 ## Rules
 
 * **Both machines must run the same release**: a bundle whose schema version differs from the archive is refused with the versions named.

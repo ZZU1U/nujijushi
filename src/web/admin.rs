@@ -124,7 +124,8 @@ fn ui_page(path: &str) -> bool {
             | "/users"
             | "/settings"
     ) || match path.split('/').collect::<Vec<_>>().as_slice() {
-        ["", "posts", id]
+        ["", "artists", id]
+        | ["", "posts", id]
         | ["", "posts", id, "delete"]
         | ["", "channels", id, "edit" | "queue" | "preview" | "delete"] => {
             id.parse::<i64>().is_ok()
@@ -292,6 +293,7 @@ mod tests {
             "/posts",
             "/posts/7",
             "/posts/7/delete",
+            "/artists/7",
             "/channels",
             "/channels/7/edit",
             "/channels/7/queue",
@@ -308,6 +310,7 @@ mod tests {
         }
         for path in [
             "/posts/abc",
+            "/artists/abc",
             "/channels/abc/edit",
             "/channels/7/delete/more",
             "/setup",

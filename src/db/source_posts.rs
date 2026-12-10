@@ -27,6 +27,10 @@ pub(crate) fn store(
 ) -> Result<(i64, bool)> {
     let existing = find(conn, &post.source, &post.source_id)?;
     let author = post.author.as_ref();
+    let now = fmt_ts(Utc::now());
+    if archive_only && let Some(author) = author {
+        super::artists::ensure_source_author(conn, &post.source, author, &now)?;
+    }
     // MySQL cannot read `RETURNING` and PostgreSQL needs the stored row
     // qualified in the conflict update, so the upsert and the read-back stay
     // separate statements. The dialect strips the `source_posts.` prefix and
@@ -71,7 +75,7 @@ pub(crate) fn store(
             post.raw_json,
             post.notes,
             submitted_by,
-            fmt_ts(Utc::now()),
+            now,
             archive_only,
         ],
     )?;
