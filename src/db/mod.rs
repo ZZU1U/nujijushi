@@ -23,6 +23,7 @@ pub mod queue;
 pub mod queue_alerts;
 pub mod recurring;
 pub mod reputation;
+pub mod source_posts;
 pub mod sql;
 pub mod tag_suggestions;
 pub mod tags;

@@ -1275,7 +1275,7 @@ async fn notify_admins_of_submission(
         (None, Some(name)) => name.clone(),
         _ => user.id.to_string(),
     };
-    let html = copy::admin_submission_notice(&who, user.id, targets);
+    let html = copy::admin_submission_notice(&who, user.id, targets, state.cfg.create_saved_post);
     for admin in admins {
         if let Err(err) = reply::send(transport, &admin.to_string(), &html).await {
             tracing::warn!(admin, "cannot notify an admin about a submission: {err}");

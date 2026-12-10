@@ -20,6 +20,7 @@ use crate::state::AppState;
 #[derive(Debug, Clone, Default)]
 pub struct ImportOutcome {
     pub post_ids: Vec<i64>,
+    pub source_post_ids: Vec<i64>,
     pub created: usize,
     pub updated: usize,
     pub files: usize,
@@ -50,6 +51,8 @@ pub enum ImportReceipt {
     Submitted,
     /// Archive data was written without an explicit review entry.
     Added,
+    /// An independent source was archived without changing a saved post.
+    ArchivedSource,
     /// Nothing new was written; an existing archive entry was refreshed.
     Updated,
     /// Nothing was written; the same artwork is already waiting for review.
@@ -94,7 +97,10 @@ impl ImportOutcome {
             return lines.join("\n");
         }
         let posts = self.post_ids.len();
-        let mut out = if posts == 1 {
+        let archive_only = self.archived_source_only();
+        let mut out = if archive_only {
+            plural(self.source_post_ids.len(), "source post")
+        } else if posts == 1 {
             if self.created == 1 {
                 "new post".to_string()
             } else {
@@ -107,6 +113,9 @@ impl ImportOutcome {
             )
         };
         out.push_str(&format!(" · {}", plural(self.files, "file")));
+        if archive_only {
+            out.push_str(" · no saved posts created or updated");
+        }
         if !self.skipped.is_empty() {
             out.push_str(&format!(" · {} skipped", self.skipped.len()));
         }
@@ -125,6 +134,9 @@ impl ImportOutcome {
     /// How a submitter should read this import. Used by the bot receipt so a
     /// duplicate or a refresh never claims to have sent something new for review.
     pub fn receipt(&self) -> ImportReceipt {
+        if self.archived_source_only() {
+            return ImportReceipt::ArchivedSource;
+        }
         let pending_review = self
             .suggestions
             .iter()
@@ -142,6 +154,10 @@ impl ImportOutcome {
         } else {
             ImportReceipt::AlreadyKnown
         }
+    }
+
+    fn archived_source_only(&self) -> bool {
+        self.post_ids.is_empty() && !self.source_post_ids.is_empty()
     }
 }
 
@@ -177,7 +193,9 @@ pub async fn import_target_tracked(
     submitted_by: Option<i64>,
     job_id: Option<i64>,
 ) -> Result<ImportOutcome> {
-    if let (Some(user), Some(link)) = (submitted_by, telegram::parse_link(target)) {
+    if state.cfg.create_saved_post
+        && let (Some(user), Some(link)) = (submitted_by, telegram::parse_link(target))
+    {
         let targets = vec![link.channel];
         if let Some(matched) =
             known_telegram_submission(state, user, &targets, link.message_id).await?
@@ -219,7 +237,10 @@ pub async fn import_target_tracked(
     );
 
     let outcome = outcome?;
-    if outcome.post_ids.is_empty() && outcome.suggestions.is_empty() {
+    if outcome.post_ids.is_empty()
+        && outcome.source_post_ids.is_empty()
+        && outcome.suggestions.is_empty()
+    {
         let detail = outcome
             .skipped
             .first()
@@ -239,7 +260,11 @@ pub async fn known_telegram_submission(
     targets: &[String],
     message: i32,
 ) -> Result<Option<MatchedSuggestion>> {
-    if !state.cfg.guest_reputation || message <= 0 || targets.is_empty() {
+    if !state.cfg.create_saved_post
+        || !state.cfg.guest_reputation
+        || message <= 0
+        || targets.is_empty()
+    {
         return Ok(None);
     }
     let cfg = state.cfg.clone();
@@ -283,6 +308,7 @@ pub async fn import_posts(
                 let auto_fit = state.cfg.auto_fit_telegram && stored.suggestion.is_none();
                 let stored_id = stored.post_id;
                 outcome.post_ids.extend(stored.post_id);
+                outcome.source_post_ids.extend(stored.source_post_id);
                 if stored.suggestion.is_none() || stored.created {
                     outcome.files += post.files.len();
                     mirrored.extend(stored.post_id);
@@ -490,6 +516,7 @@ pub async fn create_import_queue_job(
     priority: i64,
     reuse_active: bool,
 ) -> Result<Option<i64>> {
+    require_saved_imports(state)?;
     let payload = serde_json::to_string(&ImportQueuePayload {
         target: target.to_string(),
         channel_id,
@@ -506,6 +533,16 @@ pub async fn create_import_queue_job(
             job_db::create_for(conn, KIND_IMPORT_QUEUE, &payload, 0, None).map(Some)
         })
         .await
+}
+
+pub(crate) fn require_saved_imports(state: &AppState) -> Result<()> {
+    if state.cfg.create_saved_post {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "Import and queue requires [import] create_saved_post = true",
+        ))
+    }
 }
 
 /// Create a job row on behalf of a Telegram user (the bot's path).
@@ -816,13 +853,14 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         }
         Ok(report) => {
             let message = report.message();
-            let (total, post_id) = match report {
+            let (total, post_id, source_post_id) = match report {
                 JobReport::Import(outcome) => (
-                    outcome.post_ids.len() as i64,
+                    outcome.post_ids.len().max(outcome.source_post_ids.len()) as i64,
                     outcome.post_ids.first().copied(),
+                    outcome.source_post_ids.first().copied(),
                 ),
-                JobReport::Done { post_id, .. } => (1, *post_id),
-                JobReport::Batch { attempted, .. } => (*attempted, None),
+                JobReport::Done { post_id, .. } => (1, *post_id, None),
+                JobReport::Batch { attempted, .. } => (*attempted, None, None),
             };
             state
                 .db
@@ -833,6 +871,9 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
                         job_db::progress(conn, id, total, total)?;
                         if let Some(post_id) = post_id {
                             job_db::attach_post(conn, id, post_id)?;
+                        }
+                        if let Some(source_post_id) = source_post_id {
+                            job_db::attach_source(conn, id, source_post_id)?;
                         }
                         job_db::set_state(conn, id, "done", Some(&message))
                     }
@@ -866,6 +907,7 @@ async fn run_kind(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
             Ok(JobReport::Import(outcome))
         }
         KIND_IMPORT_QUEUE => {
+            require_saved_imports(state)?;
             let payload: ImportQueuePayload =
                 serde_json::from_str(job.payload.as_deref().unwrap_or_default())?;
             let mut outcome =
@@ -1053,6 +1095,7 @@ mod tests {
     fn outcome(created: usize, updated: usize, files: usize, skipped: usize) -> ImportOutcome {
         ImportOutcome {
             post_ids: (0..created + updated).map(|i| i as i64).collect(),
+            source_post_ids: Vec::new(),
             created,
             updated,
             files,
@@ -1082,6 +1125,21 @@ mod tests {
         assert_eq!(
             outcome(4, 0, 4, 0).summary(),
             "4 posts (4 new, 0 updated) · 4 files"
+        );
+    }
+
+    #[test]
+    fn archive_only_imports_report_a_source_instead_of_a_submission() {
+        let archive = ImportOutcome {
+            source_post_ids: vec![1],
+            created: 1,
+            files: 1,
+            ..Default::default()
+        };
+        assert_eq!(archive.receipt(), ImportReceipt::ArchivedSource);
+        assert_eq!(
+            archive.summary(),
+            "1 source post · 1 file · no saved posts created or updated"
         );
     }
 

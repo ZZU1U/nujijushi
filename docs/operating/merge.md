@@ -23,6 +23,8 @@ nujijushi merge bundle/
 |---|---|---|
 | posts, media, tags, gallery edits | source and source id | the target's copy wins (local edits survive) |
 | artist tags | artist source account + tag | assignments from either archive apply; a merge doesn't remove an existing assignment |
+| source snapshots and their raw media | source and source id | the target's copy wins; an independent snapshot supplements a legacy saved-post copy (see below) |
+| saved post ↔ source links | both ids | new links arrive; existing links stay |
 | channels | Telegram chat id | the target's settings win; schedule state follows whoever sent more recently |
 | queue and send history | post + channel (+ send time) | new rows arrive; a stale in-flight send becomes `unknown`, never auto-resent |
 | watches | URL | run state (checkpoint, last run, enabled) follows whoever ran the watch more recently |
@@ -38,3 +40,4 @@ Jobs, image fingerprints, and tag-suggestion scratch are machine-local and never
 * **Both machines must run the same release**: a bundle whose schema version differs from the archive is refused with the versions named.
 * **A bundle merges once**: re-merging the same bundle is refused by its id, so carrying it around cannot duplicate sends or reputation points. Export a fresh bundle to pick up new progress.
 * **Media is optional**: without `--with-media`, merged posts keep their metadata but their files arrive only when the bundle has them or a later re-import re-downloads. With it, missing files are filled in — content addressing makes the copy idempotent.
+* **Source snapshots can stand alone**: a source captured without being saved owns its media, and those files are never reclaimed locally while the snapshot exists. Merging such a snapshot into an archive that only had the saved post's compatibility copy keeps the local title, tags and other non-empty values, fills the blanks from the snapshot, adds its raw media rows, and marks it independent (`owns_media = 1`) so it survives removal of its saved post. Local saved-post media is untouched.

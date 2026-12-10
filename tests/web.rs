@@ -50,10 +50,15 @@ fn harness() -> Harness {
 }
 
 fn harness_at(base_path: &str) -> Harness {
+    harness_with(base_path, |_: &mut Config| {})
+}
+
+fn harness_with(base_path: &str, configure: impl FnOnce(&mut Config)) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.toml"), config()).unwrap();
     let mut cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
     cfg.web_base_path = base_path.into();
+    configure(&mut cfg);
     let mock = Arc::new(MockTransport::new());
     let transport: Arc<dyn Transport> = mock.clone();
     let state = AppState::open(cfg, Some(transport)).unwrap();
@@ -7006,6 +7011,7 @@ async fn import_can_queue_the_result_in_a_channel() {
     assert_eq!(payload.target, "https://x.test/artist/status/1");
 
     let page = h.page("/import").await;
+    assert_eq!(page["create_saved_post"], true);
     assert!(
         page["channels"]
             .as_array()
@@ -7020,6 +7026,66 @@ async fn import_can_queue_the_result_in_a_channel() {
             .unwrap()
             .contains("channel #")
     );
+}
+
+#[tokio::test]
+async fn archive_only_imports_preserve_sources_without_making_queueable_posts() {
+    let h = harness_with("", |cfg| cfg.create_saved_post = false);
+    let channel = h.add_channel().await;
+    let folder = h._dir.path().join("archive-only");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(
+        folder.join("post.json"),
+        r#"{"id":"archived","title":"Source title"}"#,
+    )
+    .unwrap();
+    image::RgbImage::from_pixel(12, 12, image::Rgb([40, 80, 120]))
+        .save(folder.join("piece.png"))
+        .unwrap();
+    let form = |channel: Option<i64>| {
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        form.append_pair("csrf", &h.ws.csrf)
+            .append_pair("targets", folder.to_str().unwrap());
+        if let Some(id) = channel {
+            form.append_pair("channel", &id.to_string());
+        }
+        form.finish()
+    };
+
+    assert_eq!(h.page("/import").await["create_saved_post"], false);
+    let refused = h.send(h.post("/import", &form(Some(channel.id)))).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(h.jobs().await.is_empty());
+
+    for _ in 0..2 {
+        let queued = h.send(h.post("/import", &form(None))).await;
+        assert_eq!(queued.status(), StatusCode::ACCEPTED);
+        let job_id = Harness::json(&queued)["job_ids"][0].as_i64().unwrap();
+        h.run_worker_once().await;
+        let status = h.page(&format!("/jobs/{job_id}/status")).await;
+        assert_eq!(status["state"], "done");
+        assert_eq!(status["total"], 1);
+        assert!(status["elapsed_secs"].as_u64().is_some());
+        assert!(status["post_id"].is_null());
+        assert!(status["related"]["post_id"].is_null());
+        let source_id = status["source_post_id"].as_i64().unwrap();
+        let listing = h.page("/sources?limit=1").await;
+        assert_eq!(listing["sources"][0]["id"], source_id);
+        assert!(listing["next_cursor"].is_null());
+        let source = h.page(&format!("/sources/{source_id}")).await;
+        assert_eq!(source["title"], "Source title");
+        assert_eq!(source["archive_only"], true);
+        assert_eq!(source["independent_media"], true);
+        assert_eq!(source["saved_post_ids"], serde_json::json!([]));
+        assert!(source["media"][0]["hash"].is_string());
+        assert_eq!(h.page("/posts").await["cards"], serde_json::json!([]));
+    }
+
+    let unauth = Request::builder()
+        .uri("/api/v1/sources")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(unauth).await.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -7058,6 +7124,22 @@ async fn an_import_and_queue_job_queues_the_new_post() {
         .unwrap();
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].priority, 9);
+
+    let status = h.page(&format!("/jobs/{job_id}/status")).await;
+    assert_eq!(status["post_id"], queue[0].post_id);
+    assert_eq!(status["related"]["post_id"], queue[0].post_id);
+    assert_eq!(status["related"]["channel"]["id"], channel.id);
+    assert!(status["elapsed_secs"].as_u64().is_some());
+    let source_id = status["source_post_id"].as_i64().unwrap();
+    let saved = h.page(&format!("/posts/{}", queue[0].post_id)).await;
+    assert_eq!(saved["source_post_ids"], serde_json::json!([source_id]));
+    let source = h.page(&format!("/sources/{source_id}")).await;
+    assert_eq!(source["archive_only"], false);
+    assert_eq!(
+        source["saved_post_ids"],
+        serde_json::json!([queue[0].post_id])
+    );
+    assert_eq!(source["media"][0]["hash"], saved["media"][0]["hash"]);
 }
 
 #[tokio::test]

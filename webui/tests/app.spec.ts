@@ -47,11 +47,11 @@ async function localPort() {
   })
 }
 
-async function startServer(basePath: string) {
+async function startServer(basePath: string, env: NodeJS.ProcessEnv = archiveEnv) {
   const port = await localPort()
   const url = 'http://127.0.0.1:' + port + basePath
   const child = spawn(binary, ['serve', '--bind', '127.0.0.1:' + port], {
-    env: { ...archiveEnv, NUJIJUSHI_WEB_BASE_PATH: basePath || '/' }, stdio: ['ignore', 'ignore', 'inherit'],
+    env: { ...env, NUJIJUSHI_WEB_BASE_PATH: basePath || '/' }, stdio: ['ignore', 'ignore', 'inherit'],
   })
   try {
     await expect.poll(async () => {
@@ -439,6 +439,58 @@ test('jobs and import load more as the page scrolls', async ({ page }) => {
   await expect(page.locator('.app-import-job')).toHaveCount(10)
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
   await expect.poll(() => page.locator('.app-import-job').count()).toBeGreaterThan(10)
+})
+
+test('archive-only imports hide the queue controls on the phone and still submit without them', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const home = join(directory, 'archive-only-app')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  execFileSync(binary, ['init'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const config = join(home, 'config.toml')
+  await writeFile(config, (await readFile(config, 'utf8'))
+    .replace('create_saved_post = true', 'create_saved_post = false'))
+  const { child, url } = await startServer('', env)
+  try {
+    await page.goto(url + '/app')
+    await page.getByLabel(/token/i).fill(token)
+    await page.getByRole('button', { name: /sign in/i }).click()
+    await expect(page.getByRole('navigation', { name: /main navigation/i })).toBeVisible()
+
+    const imported = page.waitForResponse((reply) =>
+      reply.url().startsWith(url + '/api/v1/import?') && reply.request().method() === 'GET')
+    await page.getByRole('link', { name: 'Import', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Import' })).toBeVisible()
+    const payload = await (await imported).json() as { create_saved_post: boolean }
+    expect(payload.create_saved_post).toBe(false)
+
+    const form = page.locator('form').filter({ has: page.locator('textarea[name="targets"]') })
+    await expect(form.getByText(/Saved posts are off/)).toBeVisible()
+    await expect(form.getByText('Channel', { exact: true })).toHaveCount(0)
+    await expect(form.getByText('Priority', { exact: true })).toHaveCount(0)
+    await expect(form.locator('select[name="channel"]')).toHaveCount(0)
+    await expect(form.locator('input[name="priority"]')).toHaveCount(0)
+
+    const source = join(directory, 'archive-only-app-submit')
+    await mkdir(source)
+    await writeFile(join(source, 'piece.png'), png(42))
+    await form.locator('textarea[name="targets"]').fill(source)
+    const request = page.waitForRequest((sent) =>
+      sent.url() === url + '/api/v1/import' && sent.method() === 'POST')
+    const response = page.waitForResponse((reply) =>
+      reply.url() === url + '/api/v1/import' && reply.request().method() === 'POST')
+    await form.getByRole('button', { name: 'Start import' }).click()
+    const body = new URLSearchParams((await request).postData() ?? '')
+    expect(body.get('targets')).toBe(source)
+    expect(body.get('csrf')).toBeTruthy()
+    expect(body.has('channel')).toBe(false)
+    expect(body.has('priority')).toBe(false)
+    const accepted = await response
+    expect(accepted.status()).toBe(202)
+    const result = await accepted.json() as { message: string }
+    expect(result.message).toContain('Sources will be archived without creating saved posts')
+  } finally {
+    await stopServer(child)
+  }
 })
 
 test('the mobile layout has no horizontal overflow', async ({ page }) => {

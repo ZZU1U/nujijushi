@@ -4,8 +4,8 @@
 |---|---|
 | `nujijushi init` | create home dir, `config.toml`, database |
 | `nujijushi doctor [--offline] [--strict]` | check tooling, cookies, token, channel admin rights, disk |
-| `nujijushi import <url\|dir>… [--channel C] [--priority N]` | import, with an optional queue channel and priority |
-| `nujijushi ls [--state/--source/--tag/--nsfw/--search] [--limit N]` | browse the archive |
+| `nujijushi import <url\|dir>… [--channel C] [--priority N]` | import; queue options require saved-post creation to be on |
+| `nujijushi ls [--state/--source/--tag/--nsfw/--search] [--limit N]` | browse saved posts |
 | `nujijushi show <id> [--channel C] [--raw]` | details + rendered caption; `--raw` dumps the stored source metadata, post-level and per item |
 | `nujijushi tag <id> <tag>… [--remove]` · `rate <id> <sfw\|questionable\|explicit>` · `nsfw <id> <auto\|yes\|no>` | curation |
 | `nujijushi approve/reject <id>…` · `rm <id>` | post state |
@@ -33,7 +33,7 @@
 | `nujijushi storage remote rm` | delete the archived extra copies one sink holds (preview first) |
 | `nujijushi gc [--dry-run]` | delete unreferenced blobs and thumbnails |
 | `nujijushi gc --sent [--older-than-days N] [--yes]` | preview or apply storage cleanup for confirmed sent posts |
-| `nujijushi export [--out DIR] [--with-media]` | backup: DB snapshot + JSONL + channels.json (+ blobs) |
+| `nujijushi export [--out DIR] [--with-media]` | SQLite snapshot, post JSONL, and `channels.json` (optionally media); [server databases need a separate dump](../operating/database.md#what-changes-with-a-server-backend) |
 | `nujijushi export --progress [--out DIR] [--with-media]` | write a [mergeable bundle](../operating/merge.md) of posts, send history, watches, and user stats |
 | `nujijushi merge <DIR> [--dry-run]` | absorb a progress bundle from another machine |
 | `nujijushi export --share --out DIR` | export outgoing artwork and its `post.json` sidecars |
@@ -43,6 +43,8 @@ Global: `--home DIR` (or `$NUJIJUSHI_HOME`), `-v/-vv` for more logging.
 When pasting a batch of import links, `%0A` and `%0D%0A` between URLs work as line separators in the admin UI, Telegram bot, and CLI.
 
 New posts imported directly through the CLI, the admin UI, or by a Telegram admin start **Approved**. Guest submissions and watched-source discoveries start **New**. A hard-blocked tag takes priority and sets the post to **Rejected**.
+
+With `[import] create_saved_post = false`, `import` prints source record IDs instead of producing saved posts. Read source records in the [Admin API](admin-api.md). SQLite `export --with-media` includes them in its database snapshot and media files; with a server database, take a separate database dump to keep the source metadata. `posts.jsonl` and `export --share` still cover saved posts only.
 
 ## Channel discovery
 

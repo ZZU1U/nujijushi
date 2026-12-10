@@ -121,6 +121,8 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/jobs/new", get(jobs_new))
         .route("/jobs/retry", post(jobs_retry))
         .route("/import", get(import_page).post(import_submit))
+        .route("/sources", get(source_posts_page))
+        .route("/sources/{id}", get(source_post_details))
         .route("/users", get(users_page).post(users_action))
         .route("/settings", get(settings_page).post(settings_save))
         .route("/settings/storage", get(storage_stats))
@@ -1457,7 +1459,7 @@ async fn posts_bulk(
                                 "Wait for active sends before deleting these posts",
                             ));
                         }
-                        post_db::delete(&tx, *id)?;
+                        post_db::delete_in(&tx, *id)?;
                     }
                     tx.commit()?;
                     Ok(())
@@ -1489,6 +1491,7 @@ async fn post_page(
         hidden,
         gallery_version,
         outgoing,
+        source_post_ids,
     ) = app
         .db
         .call(move |conn| {
@@ -1514,6 +1517,7 @@ async fn post_page(
                 crate::db::media_merges::hidden_positions(conn, id, &post.media)?,
                 crate::db::media_merges::edit_version(conn, id, &post.media)?,
                 crate::db::media_merges::outgoing(conn, post.clone())?,
+                crate::db::source_posts::for_saved_post(conn, id)?,
             ))
         })
         .await?;
@@ -1739,6 +1743,7 @@ async fn post_page(
     Ok(Json(PostDetailPage {
         open_section: query.section,
         guest_review,
+        source_post_ids,
         post: PostView {
             id: post.id,
             source: post.source,
@@ -1944,7 +1949,7 @@ async fn post_delete(
             if post_is_sending(&tx, id)? {
                 return Ok(false);
             }
-            post_db::delete(&tx, id)?;
+            post_db::delete_in(&tx, id)?;
             tx.commit()?;
             Ok(true)
         })
@@ -2975,6 +2980,7 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
         track: job.total > 1,
         message: job.message.clone(),
         post_id: job.post_id,
+        source_post_id: job.source_post_id,
         active: job.is_active(),
         retryable: matches!(
             job.kind.as_str(),
@@ -3349,6 +3355,54 @@ pub async fn status_payload(app: &AppState) -> crate::error::Result<Value> {
 
 // ---------------------------------------------------------------- import
 
+#[derive(serde::Deserialize)]
+struct SourcePageQuery {
+    before: Option<i64>,
+    limit: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+struct SourcePostsPage {
+    sources: Vec<crate::db::source_posts::SourceCard>,
+    next_cursor: Option<i64>,
+}
+
+async fn source_posts_page(
+    State(ws): State<Arc<WebState>>,
+    Query(query): Query<SourcePageQuery>,
+) -> WebResult<Json<SourcePostsPage>> {
+    let limit = job_page_limit(query.limit, 25);
+    let mut sources = ws
+        .app
+        .db
+        .call(move |conn| crate::db::source_posts::list(conn, query.before, limit + 1))
+        .await?;
+    let more = sources.len() > limit as usize;
+    sources.truncate(limit as usize);
+    let next_cursor = if more {
+        sources.last().map(|row| row.id())
+    } else {
+        None
+    };
+    Ok(Json(SourcePostsPage {
+        sources,
+        next_cursor,
+    }))
+}
+
+async fn source_post_details(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+) -> WebResult<Json<crate::db::source_posts::SourceDetails>> {
+    let source = ws
+        .app
+        .db
+        .call(move |conn| crate::db::source_posts::details(conn, id))
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("source post {id}")))?;
+    Ok(Json(source))
+}
+
 async fn import_page(
     State(ws): State<Arc<WebState>>,
     Query(query): Query<JobPageQuery>,
@@ -3383,6 +3437,7 @@ async fn import_page(
         waiting,
         cookies: app.cfg.cookies_dir().display().to_string(),
         channels: channels.iter().map(ChannelChoice::from).collect(),
+        create_saved_post: app.cfg.create_saved_post,
         next_cursor,
     }))
 }
@@ -3398,6 +3453,7 @@ async fn import_submit(
     }
     let app = &ws.app;
     let (jobs, destination) = if let Some(channel_id) = form.channel {
+        crate::jobs::require_saved_imports(app)?;
         let channel = app
             .db
             .call(move |conn| channel_db::get(conn, channel_id))
@@ -3430,15 +3486,16 @@ async fn import_submit(
         }
         (jobs, None)
     };
-    let mut note = format!(
-        "{} queued. Open the results to review and queue artwork.",
-        count_label(jobs.len(), "import job")
-    );
+    let count = count_label(jobs.len(), "import job");
+    let mut note = if app.cfg.create_saved_post {
+        format!("{count} queued. Open the results to review and queue artwork.")
+    } else {
+        format!("{count} queued. Sources will be archived without creating saved posts.")
+    };
     if let Some(destination) = destination {
         note = format!(
             "{} queued for {}. Imported posts will be added to that channel when each import finishes.",
-            count_label(jobs.len(), "import job"),
-            destination
+            count, destination
         );
     }
     Ok(accepted("/import", &note, jobs))

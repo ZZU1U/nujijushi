@@ -15,11 +15,11 @@
 
 use std::path::Path;
 
-use crate::config::DatabaseUrl;
+use crate::config::{Config, DatabaseUrl};
 use crate::db::sql::params;
 use crate::db::{
     archive, browse, channels, cleanup, duplicates, jobs, media_merges, migrate, mirrors, posts,
-    prune, queue, queue_alerts, sql, tag_suggestions, tags, usage, watches,
+    prune, queue, queue_alerts, source_posts, sql, tag_suggestions, tags, usage, watches,
 };
 use crate::error::{Error, Result};
 use crate::model::Channel;
@@ -39,7 +39,7 @@ fn disposable(env: &str) -> Option<Db> {
         DatabaseUrl::Sqlite(_) => panic!("expected a server database URL"),
     }
     .expect("connect to the test database");
-    migrate::tests::check_server_artist_upgrade(&mut backend).expect("upgrade the seeded baseline");
+    migrate::tests::check_server_migrations(&mut backend).expect("upgrade the seeded baseline");
     Some(Db::from_backend(backend, target.label()).expect("open and migrate the test database"))
 }
 
@@ -49,7 +49,7 @@ fn unique() -> String {
 
 fn smoke(db: &Db, backend: &str) {
     assert!(
-        db.schema_version().unwrap() >= 2,
+        db.schema_version().unwrap() >= 3,
         "{backend} schema version"
     );
 
@@ -341,6 +341,71 @@ fn smoke(db: &Db, backend: &str) {
         Ok(())
     });
     outcome.unwrap();
+
+    let home = tempfile::tempdir().unwrap();
+    let mut cfg = Config::load_from_home(home.path().into()).unwrap();
+    db.with(|conn| assert_source_archiving(conn, &mut cfg, &suffix, media[0].clone()))
+        .unwrap();
+}
+
+fn assert_source_archiving(
+    conn: &mut sql::Connection<'_>,
+    cfg: &mut Config,
+    suffix: &str,
+    mut media: posts::NewMedia,
+) -> Result<()> {
+    media.blob_hash = format!("source-original-{suffix}");
+    let mut post = NormalizedPost::new("local", format!("source-archive-{suffix}"));
+    post.title = Some("Saved title".into());
+    let saved = posts::store_import(conn, &post, std::slice::from_ref(&media), None, false, cfg)?;
+    let saved_id = saved.post_id.expect("default import creates a saved post");
+    let source_id = saved.source_post_id.expect("default import links a source");
+    assert_eq!(source_posts::for_saved_post(conn, saved_id)?, [source_id]);
+    let details = source_posts::details(conn, source_id)?.expect("linked source details");
+    let json = serde_json::to_value(details)?;
+    assert_eq!(json["media"][0]["hash"], media.blob_hash);
+    assert_eq!(json["independent_media"], false);
+
+    cfg.create_saved_post = false;
+    post.title = Some("Latest at source".into());
+    media.blob_hash = format!("source-snapshot-{suffix}");
+    let archived =
+        posts::store_import(conn, &post, std::slice::from_ref(&media), None, false, cfg)?;
+    assert_eq!(archived.source_post_id, Some(source_id));
+    assert!(archived.post_id.is_none());
+    assert_eq!(
+        posts::get(conn, saved_id)?.title.as_deref(),
+        Some("Saved title")
+    );
+    assert!(prune::protected_hashes(conn, &[saved_id])?.contains(&media.blob_hash));
+    assert_eq!(source_posts::list(conn, None, 1)?[0].id(), source_id);
+    assert!(source_posts::list(conn, Some(source_id), 1)?[0].id() < source_id);
+
+    let job = jobs::create(
+        conn,
+        crate::jobs::KIND_IMPORT,
+        "https://example.com/archive",
+        0,
+    )?;
+    jobs::attach_source(conn, job, source_id)?;
+    assert_eq!(
+        jobs::get(conn, job)?.unwrap().source_post_id,
+        Some(source_id)
+    );
+    assert!(posts::delete(conn, saved_id)?);
+    let details = source_posts::details(conn, source_id)?.expect("snapshot survived post deletion");
+    let json = serde_json::to_value(details)?;
+    assert_eq!(json["title"], "Latest at source");
+    assert_eq!(json["archive_only"], true);
+    assert_eq!(json["media"][0]["hash"], media.blob_hash);
+
+    cfg.create_saved_post = true;
+    let compatibility = NormalizedPost::new("local", format!("saved-only-{suffix}"));
+    let (id, _) = posts::upsert(conn, &compatibility, &[])?;
+    let linked = source_posts::for_saved_post(conn, id)?[0];
+    assert!(posts::delete(conn, id)?);
+    assert!(source_posts::details(conn, linked)?.is_none());
+    Ok(())
 }
 
 fn assert_progress(conn: &mut sql::Connection<'_>, backend: &str) -> Result<()> {

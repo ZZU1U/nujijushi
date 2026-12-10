@@ -61,10 +61,10 @@ SQLite-only features: the `000N` migration files and `merge` (which `ATTACH`es a
 database file). PostgreSQL's client drives its own tokio runtime, so it lives on a
 thread of its own and receives query closures over a channel; that keeps blocking calls
 safe from inside async tasks. Server schemas live in `migrations/postgres` and
-`migrations/mysql` as a single baseline each, versioned in a `schema_migrations` table.
+`migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v32 via `PRAGMA user_version`)
+## Data model (SQLite, schema v33 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -94,9 +94,10 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0030_watch_batch_cap.sql` | `watched_sources` | widen the first-check limit to 1–3000 while preserving checkpoints and children |
 | `0031_recurring_media.sql` | `recurring_media` | author-scoped exact blobs that are auto-hidden from outgoing copies and excluded from duplicate review |
 | `0032_artist_tags.sql` | `artist_tags`, `visible_post_tag_links`, `active_post_tags` | live artist tag inheritance, canonical AI-generated tag and Pixiv metadata backfill |
+| `0033_source_posts.sql` | `source_posts`, `source_media`, `saved_post_sources`, `jobs` | separate source identities, independent archive snapshots, and a link from saved posts and import jobs |
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
-`thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. SQLite
+`thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. The metadata database
 tracks the blobs and their media references. The upsert path ensures each referenced
 blob has a catalogue row.
 
@@ -186,17 +187,27 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
    (`same_handle`). All of it happens **at import time**: a stored row keeps the author it
    was written with, so a fix needs a re-import.
 3. `jobs::store_post` ingests the files, generates WebP thumbnails or ffmpeg video
-   posters when available, and calls `db::posts::store_import`. That transaction
-   upserts the author and post, refreshes source tags and media, and preserves manual
+   posters when available, and calls `db::posts::store_import`. With
+   `[import] create_saved_post = false`, the transaction only upserts the independent
+   source and its media. Otherwise it links the source identity to an existing or new
+   saved post, refreshes its source tags and media, and preserves manual
    edits and matching gallery settings. New operator imports start `approved` and
    guest and watched imports start `new`. A hard-blocked tag sets the state to
    `rejected`. With guest reputation enabled, a recognized suggestion can attach to
    an existing post without replacing its archive data.
-4. If `[storage] on_import` and a sink is enabled, `storage::enqueue` inserts `pending`
+4. For saved posts, if `[storage] on_import` and a sink is enabled, `storage::enqueue` inserts `pending`
    mirror rows. Uploading happens later in the worker (flow 5).
-5. `ImportOutcome` carries post IDs, created and updated counts, skips, and any guest
+5. `ImportOutcome` carries saved-post and source IDs, created and updated counts, skips, and any guest
    suggestion or gallery reset details. Import jobs submitted through the bot DM their
    result to the submitter.
+
+Existing rows in `posts` remain the saved posts; queue leases, delivery history, and mirror keys keep
+their original IDs. Migrated sources and new default imports still read media from their saved post's
+archive unless captured independently. GC and local reclamation protect independent source media,
+and it is not mirrored. SQLite backups and progress bundles include the new tables; on server
+backends the metadata needs its own database dump. The next step toward split/merge is
+durable item-level provenance and a separate saved gallery; a link between two post IDs is not yet enough
+to compose an outgoing post from multiple sources.
 
 ## Flow 2 — publishing (the important one)
 
@@ -481,33 +492,24 @@ directory, schema, channels, discovered channels, bot users, external tools, coo
 access switches, storage sinks, proxy, then online checks (getMe, per-channel admin rights,
 webhook vs polling) and the `--strict` exit code.
 
-## Proposal — source posts and saved posts
+## Roadmap — composing saved posts from sources
 
-Not implemented. Today `posts` is both the source lookup keyed by `(source, source_id)`
-and the row that owns curation, gallery edits, and queue entries. A future split should
-give **source posts** the fetched metadata and original media, and **saved posts** an
-independent ID, editable caption and tags, approval state, and ordered media selection.
-A saved post can draw from several sources, and one source can feed several saved posts.
-Keep provenance per selected item, and reuse blob hashes rather than copying files.
-A delivery is separate: it records what actually went out to a particular channel.
+The first migration adds separate source IDs while keeping the old `posts` IDs as saved
+posts. Imports create or refresh the default saved post unless `[import] create_saved_post`
+is false. Merge and split of saved posts are not implemented yet.
 
-1. Keep the existing `posts` IDs as source/archive handles and add one default saved
-   post per source as a compatibility layer. Don't rewrite old URLs, queue entries,
-   delivery history, or mirror keys. Mark any legacy source fields that can't be
-   reconstructed rather than claiming manually edited text was fetched verbatim.
-2. Expose both IDs in the API and maintain the default saved post during import.
-   Re-import should refresh the source, not create another saved post. Avoid using
-   `media.id` for durable provenance: re-import can replace it. Use a stable source
-   item identity or a versioned item reference with its blob hash and occurrence.
-3. Move queue and send identity to saved posts before enabling merge and split. Keep
-   the revision check under the send lease; never recreate in-flight or unconfirmed
-   jobs as fresh deliveries. Refreshing a source should not silently change a curated
-   or queued gallery, and sent revisions should stay intact. Keep existing mirrors
-   source-keyed; any publication mirrors need separate keys. Check shared-blob GC,
-   restore ledgers, export/merge round trips, and contributor credit before release.
+1. Add a source browser and create-saved-post action for already archived material.
+2. Give each selected gallery item durable provenance and let an outgoing gallery draw
+   from several sources, or let one source feed several saved posts. Do not use `media.id`
+   for provenance: a re-import can replace it. Use a stable source item identity or a
+   versioned reference with blob hash and occurrence. Reuse blobs rather than copying them.
+3. Make source refresh independent of curated or queued galleries. Keep the revision
+   check under the send lease and never recreate in-flight or unconfirmed jobs as fresh
+   deliveries. Sent revisions and existing mirror keys should stay intact; check shared
+   blob GC, restore ledgers and export/merge round trips before release.
 
-Open questions: should a new import also create a saved post by default, and how should
-credit work when a saved post combines material submitted by different people?
+Decide how to credit contributors when a saved post combines material submitted by
+several people.
 
 ## Error model
 

@@ -626,6 +626,53 @@ mod tests {
     }
 
     #[test]
+    fn gc_retains_media_of_an_independent_source() {
+        use crate::db::posts::{NewMedia, store_import};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::new(dir.path().join("b"), dir.path().join("t")).unwrap();
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let mut cfg = crate::config::Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        cfg.create_saved_post = false;
+        let data = png_bytes(4, 4);
+        let blob = store.ingest_bytes(&data, "png").unwrap();
+        let poster = store.ingest_bytes(&png_bytes(8, 8), "png").unwrap();
+        store.write_thumb(&blob.hash, &data, 64).unwrap();
+        let post = crate::source::NormalizedPost::new("local", "independent");
+        let media = [NewMedia {
+            blob_hash: blob.hash.clone(),
+            ext: blob.ext.clone(),
+            mime: blob.mime(),
+            width: blob.width,
+            height: blob.height,
+            bytes: blob.bytes,
+            is_video: false,
+            poster_hash: Some(poster.hash.clone()),
+            sensitive: false,
+            meta_json: None,
+        }];
+        db.with(|conn| {
+            store.record(conn, &poster)?;
+            let source = store_import(conn, &post, &media, None, false, &cfg)?;
+            assert!(source.post_id.is_none());
+            let source_id = source.source_post_id.unwrap();
+            let report = store.gc(conn)?;
+            assert_eq!(report.removed_blobs, 0);
+            assert!(store.path_for(&blob.hash, "png").is_file());
+            assert!(store.path_for(&poster.hash, "png").is_file());
+            assert!(store.thumb_exists(&blob.hash));
+
+            conn.execute("DELETE FROM source_posts WHERE id = ?1", [source_id])?;
+            assert_eq!(store.gc(conn)?.removed_blobs, 2);
+            assert!(!store.path_for(&blob.hash, "png").exists());
+            assert!(!store.path_for(&poster.hash, "png").exists());
+            assert!(!store.thumb_exists(&blob.hash));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn gc_retains_failed_blob_deletions_for_retry() {
         let dir = tempfile::tempdir().unwrap();
         let store = BlobStore::new(dir.path().join("b"), dir.path().join("t")).unwrap();

@@ -7,8 +7,9 @@ how to work here without breaking things.
 ## What this project is
 
 `nujijushi` is a single Rust binary: it imports artwork (gallery-dl sources, local
-folders, Telegram posts) into a content-addressed archive with SQLite metadata, curates
-it, mirrors it to external storage, and publishes it to Telegram channels on a schedule.
+folders, Telegram posts) into a content-addressed archive with SQLite, PostgreSQL, or
+MySQL metadata, curates it, mirrors it to external storage, and publishes it to Telegram
+channels on a schedule.
 Three interfaces sit on top of the same services: **CLI**, **axum admin UI**, and a
 **Telegram bot** (long polling or webhook). Tests use mocked external services and
 tools. HTTP integration tests bind loopback sockets.
@@ -198,7 +199,7 @@ to avoid reading the file.
 
 | changing | also do |
 |---|---|
-| schema | new `migrations/000N_*.sql`, register it in `src/db/migrate.rs`, add the table to that file's test, never edit an applied migration |
+| schema | append a numbered migration under `migrations/` and, for shared tables, under `migrations/postgres/` and `migrations/mysql/`; register them and any server data backfill in `src/db/migrate.rs`; test upgrades from existing data on the affected backends; never edit an applied migration |
 | config key | `config.example.toml`, the starter config in `src/config.rs`, the matching `docs/` page, `.env.example` if env-supported, a `doctor` line, and a parse test |
 | CLI command | `src/cli.rs` enum + handler, a case in `mod parse_tests`, the `docs/using/commands.md` table |
 | web page/form | register the JSON API in `src/web/routes.rs`, add the React screen and typed API data in `webui/src/`, check CSRF on writes, and test the API and rendered workflow |

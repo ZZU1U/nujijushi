@@ -22,7 +22,6 @@
 //! archive is refused, so double-applying a bundle cannot duplicate sends or
 //! reputation points.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -35,6 +34,9 @@ pub struct MergeReport {
     pub authors: usize,
     pub posts: usize,
     pub media: usize,
+    pub source_posts: usize,
+    pub source_media: usize,
+    pub saved_post_sources: usize,
     pub tags: usize,
     pub channels: usize,
     pub queue: usize,
@@ -50,26 +52,35 @@ pub struct MergeReport {
     pub dismissals: usize,
 }
 
-/// Blob hashes the merged media and gallery rows reference, for the caller to
+/// Blob hashes and extensions the snapshot references, for the caller to
 /// copy from the bundle's `blobs/` directory.
-pub fn referenced_blobs(conn: &Connection) -> Result<BTreeSet<String>> {
+pub fn referenced_blobs(conn: &Connection) -> Result<Vec<(String, String)>> {
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT b.hash FROM blobs b WHERE b.hash IN (
+        "SELECT b.hash, b.ext FROM blobs b WHERE b.hash IN (
             SELECT blob_hash FROM media
             UNION SELECT poster_hash FROM media WHERE poster_hash IS NOT NULL
             UNION SELECT blob_hash FROM media_merge_sources
             UNION SELECT poster_hash FROM media_merge_sources WHERE poster_hash IS NOT NULL
+            UNION SELECT blob_hash FROM source_media
+            UNION SELECT poster_hash FROM source_media WHERE poster_hash IS NOT NULL
             UNION SELECT blob_hash FROM media_merges
             UNION SELECT blob_hash FROM media_compressions
             UNION SELECT poster_hash FROM media_compressions WHERE poster_hash IS NOT NULL
             UNION SELECT blob_hash FROM media_gallery_order
             UNION SELECT blob_hash FROM media_hidden_sources
-        )",
+         ) ORDER BY b.hash",
     )?;
-    let hashes = stmt
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-    Ok(hashes)
+    Ok(stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn post_counts(conn: &Connection) -> Result<(i64, i64)> {
+    Ok(conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM posts), (SELECT COUNT(*) FROM source_posts)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
 }
 
 /// Absorb `bundle` (a `progress.sqlite`) into the archive on `conn`.
@@ -127,13 +138,16 @@ fn merge_attached(conn: &mut Connection, dry_run: bool) -> Result<MergeReport> {
     tx.execute_batch(
         "DROP TABLE IF EXISTS temp.map_author;
          DROP TABLE IF EXISTS temp.map_post;
+         DROP TABLE IF EXISTS temp.map_source;
          DROP TABLE IF EXISTS temp.map_tag;
          DROP TABLE IF EXISTS temp.map_channel;
          DROP TABLE IF EXISTS temp.map_watch;
          DROP TABLE IF EXISTS temp.map_merge;
          DROP TABLE IF EXISTS temp.map_subject;
+         DROP TABLE IF EXISTS temp.source_media_targets;
          CREATE TEMP TABLE map_author (old INTEGER PRIMARY KEY, new INTEGER NOT NULL);
          CREATE TEMP TABLE map_post   (old INTEGER PRIMARY KEY, new INTEGER NOT NULL);
+         CREATE TEMP TABLE map_source (old INTEGER PRIMARY KEY, new INTEGER NOT NULL);
          CREATE TEMP TABLE map_tag    (old INTEGER PRIMARY KEY, new INTEGER NOT NULL);
          CREATE TEMP TABLE map_channel(old INTEGER PRIMARY KEY, new INTEGER NOT NULL);
          CREATE TEMP TABLE map_watch  (old INTEGER PRIMARY KEY, new INTEGER NOT NULL);
@@ -215,6 +229,80 @@ fn merge_tables(tx: &Connection) -> Result<MergeReport> {
         "INSERT INTO temp.map_post
          SELECT s.id, m.id FROM src.posts s
          JOIN main.posts m ON m.source = s.source AND m.source_id = s.source_id;",
+    )?;
+
+    // Source snapshots are keyed by the artwork they describe, not by a saved
+    // post: an archive-only capture has no `posts` row at all.
+    report.source_posts += step(
+        tx,
+        "INSERT OR IGNORE INTO main.source_posts
+             (source, source_id, url, caption_url, title, description, rating, posted_at,
+              tags_json, author_source_id, author_name, author_handle, author_url, raw_json,
+              notes, submitted_by, imported_at, updated_at, metadata_legacy, owns_media)
+         SELECT source, source_id, url, caption_url, title, description, rating, posted_at,
+                tags_json, author_source_id, author_name, author_handle, author_url, raw_json,
+                notes, submitted_by, imported_at, updated_at, metadata_legacy, owns_media
+         FROM src.source_posts",
+    )?;
+    tx.execute_batch(
+        "INSERT INTO temp.map_source
+         SELECT s.id, m.id FROM src.source_posts s
+         JOIN main.source_posts m ON m.source = s.source AND m.source_id = s.source_id;",
+    )?;
+    // The target only kept the compatibility copy (`owns_media = 0`, media in
+    // the saved post's archive) while the bundle captured the source
+    // independently. Local values always win; blank fields are filled from the
+    // snapshot and the row adopts the independent ownership so the capture
+    // survives deletion of its saved post.
+    step(
+        tx,
+        "UPDATE main.source_posts AS m SET
+             url = COALESCE(m.url, s.url),
+             caption_url = COALESCE(m.caption_url, s.caption_url),
+             title = COALESCE(m.title, s.title),
+             description = COALESCE(m.description, s.description),
+             posted_at = COALESCE(m.posted_at, s.posted_at),
+             tags_json = CASE WHEN m.tags_json = '[]' THEN s.tags_json ELSE m.tags_json END,
+             author_source_id = COALESCE(m.author_source_id, s.author_source_id),
+             author_name = COALESCE(m.author_name, s.author_name),
+             author_handle = COALESCE(m.author_handle, s.author_handle),
+             author_url = COALESCE(m.author_url, s.author_url),
+             raw_json = COALESCE(m.raw_json, s.raw_json),
+             notes = COALESCE(m.notes, s.notes),
+             submitted_by = COALESCE(m.submitted_by, s.submitted_by),
+             owns_media = 1
+         FROM src.source_posts s
+         JOIN temp.map_source ms ON ms.old = s.id
+         WHERE m.id = ms.new AND m.owns_media = 0 AND s.owns_media = 1",
+    )?;
+    // Only fill a source whose local snapshot has no media yet. An independent
+    // source that already holds local media keeps it untouched (local wins).
+    tx.execute_batch(
+        "CREATE TEMP TABLE source_media_targets (source_post_id INTEGER PRIMARY KEY);
+         INSERT INTO source_media_targets
+         SELECT ms.new FROM temp.map_source ms
+         JOIN main.source_posts m ON m.id = ms.new AND m.owns_media = 1
+         WHERE NOT EXISTS (SELECT 1 FROM main.source_media sm
+                            WHERE sm.source_post_id = ms.new);",
+    )?;
+    report.source_media += step(
+        tx,
+        "INSERT OR IGNORE INTO main.source_media
+             (source_post_id, ordinal, blob_hash, mime, width, height, is_video,
+              poster_hash, sensitive, meta_json)
+         SELECT ms.new, s.ordinal, s.blob_hash, s.mime, s.width, s.height, s.is_video,
+                s.poster_hash, s.sensitive, s.meta_json
+         FROM src.source_media s
+         JOIN temp.map_source ms ON ms.old = s.source_post_id
+         JOIN temp.source_media_targets t ON t.source_post_id = ms.new",
+    )?;
+    report.saved_post_sources += step(
+        tx,
+        "INSERT OR IGNORE INTO main.saved_post_sources (post_id, source_post_id)
+         SELECT pm.new, ms.new
+         FROM src.saved_post_sources s
+         JOIN temp.map_post pm ON pm.old = s.post_id
+         JOIN temp.map_source ms ON ms.old = s.source_post_id",
     )?;
 
     report.tags += step(
@@ -885,6 +973,166 @@ mod tests {
         // Merging the same bundle again is refused, and nothing changed.
         let err = merge_progress(&mut target, &path, false).unwrap_err();
         assert!(err.to_string().contains("already merged"), "{err}");
+    }
+
+    #[test]
+    fn merges_source_snapshots_and_their_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut source = conn();
+        seed(&source);
+        source
+            .execute_batch(
+                "INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                     ('source-video', 'mp4', 42, '2026-11-01T00:00:00Z'),
+                     ('source-poster', 'jpg', 7, '2026-11-01T00:00:00Z');
+                 INSERT INTO source_posts
+                     (id, source, source_id, url, rating, title, description, tags_json, notes,
+                      imported_at, updated_at, owns_media)
+                 VALUES (70, 'pixiv', '99', 'https://www.pixiv.net/artworks/99', 'nsfw',
+                         'Archive only', 'raw capture', '[\"solo\"]', 'raw note',
+                         '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', 1);
+                 INSERT INTO source_media
+                     (source_post_id, ordinal, blob_hash, is_video, poster_hash, sensitive)
+                 VALUES (70, 0, 'source-video', 1, 'source-poster', 0);
+                 INSERT INTO saved_post_sources (post_id, source_post_id) VALUES (2, 70);",
+            )
+            .unwrap();
+        let path = bundle(&mut source, tmp.path(), "pr-source");
+
+        let mut target = conn();
+        seed_target(&target);
+        let report = merge_progress(&mut target, &path, false).unwrap();
+        assert_eq!(report.source_posts, 1);
+        assert_eq!(report.source_media, 1);
+        assert_eq!(report.saved_post_sources, 1);
+
+        let source_id: i64 = target
+            .query_row(
+                "SELECT id FROM source_posts WHERE source = 'pixiv' AND source_id = '99'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            text(
+                &target,
+                "SELECT title FROM source_posts WHERE source_id = '99'"
+            ),
+            "Archive only"
+        );
+        assert_eq!(
+            text(
+                &target,
+                &format!(
+                    "SELECT CAST(owns_media AS TEXT) FROM source_posts WHERE id = {source_id}"
+                )
+            ),
+            "1"
+        );
+        assert_eq!(
+            count_of(
+                &target,
+                "SELECT COUNT(*) FROM source_media
+                 WHERE source_post_id = ?1 AND blob_hash = 'source-video' AND poster_hash = 'source-poster'",
+                source_id
+            ),
+            1
+        );
+        // The link is remapped from the bundle's post id to the target's saved
+        // post, and the snapshot's media is known to the media export.
+        assert_eq!(
+            count_of(
+                &target,
+                "SELECT COUNT(*) FROM saved_post_sources l
+                 JOIN posts p ON p.id = l.post_id
+                 WHERE l.source_post_id = ?1 AND p.source_id = '2'",
+                source_id
+            ),
+            1
+        );
+        let referenced = referenced_blobs(&target).unwrap();
+        assert!(referenced.contains(&("source-video".to_owned(), "mp4".to_owned())));
+        assert!(referenced.contains(&("source-poster".to_owned(), "jpg".to_owned())));
+    }
+
+    #[test]
+    fn supplements_a_legacy_source_with_an_independent_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut source = conn();
+        seed(&source);
+        source
+            .execute_batch(
+                "INSERT INTO blobs (hash, ext, bytes, created_at)
+                     VALUES ('snap', 'png', 7, '2026-11-01T00:00:00Z');
+                 INSERT INTO source_posts
+                     (id, source, source_id, rating, title, notes, tags_json,
+                      imported_at, updated_at, owns_media)
+                 VALUES (71, 'pixiv', '1', 'nsfw', 'Bundle title', 'bundle note', '[\"bundle\"]',
+                         '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', 1);
+                 INSERT INTO source_media (source_post_id, ordinal, blob_hash, is_video, sensitive)
+                 VALUES (71, 0, 'snap', 0, 0);
+                 INSERT INTO saved_post_sources (post_id, source_post_id) VALUES (1, 71);",
+            )
+            .unwrap();
+        let path = bundle(&mut source, tmp.path(), "pr-source-supplement");
+
+        // The target only has the compatibility copy: no independent media,
+        // metadata flagged as migrated, and a local title edit.
+        let mut target = conn();
+        seed_target(&target);
+        target
+            .execute_batch(
+                "INSERT INTO source_posts
+                     (id, source, source_id, rating, title, tags_json, metadata_legacy,
+                      imported_at, updated_at, owns_media)
+                 VALUES (40, 'pixiv', '1', 'sfw', 'Local title', '[\"local\"]', 1,
+                         '2026-10-01T00:00:00Z', '2026-11-10T00:00:00Z', 0);
+                 INSERT INTO saved_post_sources (post_id, source_post_id) VALUES (100, 40);",
+            )
+            .unwrap();
+        let report = merge_progress(&mut target, &path, false).unwrap();
+        assert_eq!(report.source_posts, 0, "the source matches by natural key");
+        assert_eq!(report.source_media, 1);
+        assert_eq!(report.saved_post_sources, 0, "the link already exists");
+
+        assert_eq!(
+            text(&target, "SELECT title FROM source_posts WHERE id = 40"),
+            "Local title",
+            "local metadata wins"
+        );
+        assert_eq!(
+            text(&target, "SELECT tags_json FROM source_posts WHERE id = 40"),
+            "[\"local\"]"
+        );
+        assert_eq!(
+            text(&target, "SELECT notes FROM source_posts WHERE id = 40"),
+            "bundle note",
+            "a blank local field is filled from the snapshot"
+        );
+        assert_eq!(
+            text(
+                &target,
+                "SELECT CAST(owns_media AS TEXT) FROM source_posts WHERE id = 40"
+            ),
+            "1",
+            "the supplemented source now owns its independent capture"
+        );
+        assert_eq!(
+            text(
+                &target,
+                "SELECT CAST(metadata_legacy AS TEXT) FROM source_posts WHERE id = 40"
+            ),
+            "1",
+            "local provenance is not rewritten by a merge"
+        );
+        assert_eq!(
+            count_of(
+                &target,
+                "SELECT COUNT(*) FROM source_media WHERE source_post_id = ?1 AND blob_hash = 'snap'",
+                40
+            ),
+            1
+        );
     }
 
     #[test]

@@ -13,3 +13,5 @@ Use `https://pawchive.pw/{service}/user/{creator}` for a Pawchive watch; a post 
 Use `https://x.com/{artist}` for an X watch; the `/media` and `/reposts` tabs resolve to the same watch. The check scans both timelines with gallery-dl. The **First check limit** is shared across both timelines. Later checks compare when each work was posted or reposted against the saved checkpoint, so a new repost of old artwork can still be found. The original post is downloaded and credited once, even if several watched artists repost it. Existing watches keep their checkpoint; to bring in reposts from before that point, manually import `https://x.com/{artist}/reposts`. See [X](x.md) for session setup.
 
 Pixiv watches have extra checkpoint behavior for works that become visible later; see [Pixiv](pixiv.md).
+
+If `[import] create_saved_post = false`, watches archive newly seen sources without adding them to Posts. Already archived items remain handled when you turn saved-post creation back on. To create a saved post for one of them, import its URL directly after re-enabling the setting.

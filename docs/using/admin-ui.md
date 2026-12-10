@@ -40,7 +40,9 @@ When [local media retention](../operating/storage.md#local-media-retention) recl
 
 ## Importing
 
-The import box accepts one URL or server folder per line. Choose a channel under **After import** to have the new posts queued in that channel when the import finishes; **Queue priority** controls their order in that channel. **Reuse an active import target** returns the existing job instead of starting the same target twice. Without a channel, imports stay archive-only. **Queue priority** is disabled until a channel is selected. This is the same job path used by the mobile app and the bot.
+The import box accepts one URL or server folder per line. By default it creates saved posts, without queueing them unless you choose a channel under **After import**. **Queue priority** controls their order in that channel and is disabled until you select one. **Reuse an active import target** returns the existing job instead of starting the same target twice.
+
+When `[import] create_saved_post = false`, the queue options disappear. An import then archives the source and its media without changing the Posts list. The job result confirms the archive; you can look up the captured source in the [Admin API](admin-api.md).
 
 ## Watching sources and jobs
 

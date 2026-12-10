@@ -144,6 +144,8 @@ pub fn upsert(
 ) -> Result<(i64, bool)> {
     super::transaction(conn, |conn| {
         let (id, created, _) = upsert_post(conn, np, media)?;
+        let (source_id, _) = super::source_posts::store(conn, np, media, None, false)?;
+        super::source_posts::link(conn, id, source_id)?;
         Ok((id, created))
     })
 }
@@ -151,6 +153,7 @@ pub fn upsert(
 #[derive(Debug)]
 pub struct StoredImport {
     pub post_id: Option<i64>,
+    pub source_post_id: Option<i64>,
     pub created: bool,
     pub suggestion: Option<super::reputation::Suggestion>,
     pub gallery_edits_reset: bool,
@@ -166,13 +169,32 @@ pub fn store_import(
     insert_only: bool,
     config: &crate::config::Config,
 ) -> Result<StoredImport> {
-    use super::reputation;
+    use super::{reputation, source_posts};
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if insert_only && let Some(id) = find_by_source_id(&tx, &post.source, &post.source_id)? {
+    if insert_only && let Some(source_id) = source_posts::find(&tx, &post.source, &post.source_id)?
+    {
         return Ok(StoredImport {
-            post_id: Some(id),
+            post_id: if config.create_saved_post {
+                find_by_source_id(&tx, &post.source, &post.source_id)?
+            } else {
+                None
+            },
+            source_post_id: Some(source_id),
             created: false,
+            suggestion: None,
+            gallery_edits_reset: false,
+        });
+    }
+    // Archive-only refreshes the independent source, never the saved copy. In
+    // particular it must not approve a post or record a publication suggestion.
+    if !config.create_saved_post {
+        let (source_id, created) = source_posts::store(&tx, post, media, submitted_by, true)?;
+        tx.commit()?;
+        return Ok(StoredImport {
+            post_id: None,
+            source_post_id: Some(source_id),
+            created,
             suggestion: None,
             gallery_edits_reset: false,
         });
@@ -195,6 +217,7 @@ pub fn store_import(
         tx.commit()?;
         return Ok(StoredImport {
             post_id: matched.post_id,
+            source_post_id: None,
             created: false,
             suggestion: Some(matched.status),
             gallery_edits_reset: false,
@@ -205,6 +228,8 @@ pub fn store_import(
     // author. Removing a rule never unhides older rows; this only re-applies
     // current rules, and hiding is an idempotent INSERT OR IGNORE.
     super::recurring::apply_to_post(&tx, id)?;
+    let (source_id, _) = source_posts::store(&tx, post, media, submitted_by, false)?;
+    source_posts::link(&tx, id, source_id)?;
     if created {
         tx.execute(
             "UPDATE posts SET operator_import = ?1 WHERE id = ?2",
@@ -238,6 +263,7 @@ pub fn store_import(
     tx.commit()?;
     Ok(StoredImport {
         post_id: Some(id),
+        source_post_id: Some(source_id),
         created,
         suggestion,
         gallery_edits_reset,
@@ -1005,8 +1031,64 @@ pub fn ids(conn: &Connection) -> Result<Vec<i64>> {
         .collect::<Result<_>>()
 }
 
-pub fn delete(conn: &Connection, id: i64) -> Result<bool> {
-    Ok(conn.execute("DELETE FROM posts WHERE id = ?1", [id])? > 0)
+pub fn delete(conn: &mut Connection, id: i64) -> Result<bool> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let deleted = delete_in(&tx, id)?;
+    tx.commit()?;
+    Ok(deleted)
+}
+
+/// Delete inside an existing transaction, collecting only sources that lost
+/// their last saved-post link and have no independent snapshot.
+pub(crate) fn delete_in(conn: &Connection, id: i64) -> Result<bool> {
+    let row_locks = conn.dialect() != Dialect::Sqlite;
+    if row_locks {
+        // Match the import lock order: take the saved post before its sources.
+        let post = conn
+            .query_row(
+                "SELECT id FROM posts WHERE id = ?1 FOR UPDATE",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        if post.is_none() {
+            return Ok(false);
+        }
+    }
+    let source_ids: Vec<i64> = if conn.dialect() == Dialect::MySql {
+        // The caller may already have started an earlier consistent read.
+        // Read the current links, not that transaction's old snapshot.
+        conn.prepare(
+            "SELECT source_post_id FROM saved_post_sources WHERE post_id = ?1
+             ORDER BY source_post_id FOR UPDATE",
+        )?
+        .query_map([id], |row| row.get(0))?
+        .collect::<Result<_>>()?
+    } else {
+        super::source_posts::for_saved_post(conn, id)?
+    };
+    if row_locks {
+        // Serialize deletes of posts that share one source. Otherwise each
+        // transaction could see the other's link and leave an unowned row.
+        for source_id in &source_ids {
+            conn.query_row(
+                "SELECT id FROM source_posts WHERE id = ?1 FOR UPDATE",
+                [*source_id],
+                |row| row.get::<_, i64>(0),
+            )?;
+        }
+    }
+    if conn.execute("DELETE FROM posts WHERE id = ?1", [id])? == 0 {
+        return Ok(false);
+    }
+    let mut reap = conn.prepare(
+        "DELETE FROM source_posts WHERE id = ?1 AND owns_media = 0
+            AND NOT EXISTS (SELECT 1 FROM saved_post_sources WHERE source_post_id = ?1)",
+    )?;
+    for source_id in source_ids {
+        reap.execute([source_id])?;
+    }
+    Ok(true)
 }
 
 pub fn all_tags(conn: &Connection, limit: i64) -> Result<Vec<(String, i64)>> {
@@ -1064,6 +1146,36 @@ pub fn next_unenqueued(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_a_saved_post_reaps_sources_after_the_last_link_and_rolls_back_with_it() {
+        use crate::db::{Db, source_posts};
+
+        let db = Db::open_in_memory().unwrap();
+        db.with(|conn| {
+            let first = NormalizedPost::new("local", "shared-source");
+            let (first_id, _) = upsert(conn, &first, &[])?;
+            let (second_id, _) = upsert(conn, &NormalizedPost::new("local", "second"), &[])?;
+            let source_id = source_posts::find(conn, &first.source, &first.source_id)?.unwrap();
+            source_posts::link(conn, second_id, source_id)?;
+
+            assert!(delete(conn, first_id)?);
+            assert!(source_posts::for_saved_post(conn, second_id)?.contains(&source_id));
+
+            let tx = conn.transaction()?;
+            assert!(delete_in(&tx, second_id)?);
+            assert!(source_posts::find(&tx, &first.source, &first.source_id)?.is_none());
+            tx.rollback()?;
+            assert!(get(conn, second_id).is_ok());
+            assert!(source_posts::for_saved_post(conn, second_id)?.contains(&source_id));
+
+            assert!(delete(conn, second_id)?);
+            assert!(source_posts::find(conn, &first.source, &first.source_id)?.is_none());
+            assert!(!delete(conn, second_id)?);
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn new_direct_admin_imports_are_approved_after_the_block_check() {

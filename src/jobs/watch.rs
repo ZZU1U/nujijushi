@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use chrono::Utc;
 
-use crate::db::{jobs, posts, watches};
+#[cfg(test)]
+use crate::db::posts;
+use crate::db::{jobs, source_posts, watches};
 use crate::error::{Error, Result};
 use crate::source::{self, watch::Feed};
 use crate::state::AppState;
@@ -269,7 +271,7 @@ async fn import_one(state: &AppState, source: &'static str, id: &str, url: &str)
     let source_id = id.to_string();
     if state
         .db
-        .call(move |conn| posts::find_by_source_id(conn, source, &source_id))
+        .call(move |conn| source_posts::find(conn, source, &source_id))
         .await?
         .is_some()
     {

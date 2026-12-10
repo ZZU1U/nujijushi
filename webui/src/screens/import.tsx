@@ -11,6 +11,7 @@ export function Import({ data }: { data: ImportPage }) {
   const { jobs, cursor, busy, failed, load } = useJobPages(data, '/import', 10)
   const [targets, setTargets] = useState('')
   const [channel, setChannel] = useState('')
+  const createSavedPost = data.create_saved_post !== false
   return <>
     <section className="panel">
       <div className="panel-heading">
@@ -30,10 +31,17 @@ export function Import({ data }: { data: ImportPage }) {
             Pawchive post links import natively. A Pawchive creator page downloads every post through
             gallery-dl; use <b>Watched sources</b> to follow a creator instead.
           </p>
-          <p>
-            Pick a channel under <b>After import</b> to queue the new posts there when the import
-            finishes; <b>Queue priority</b> orders them. Without a channel, imports stay archive-only.
-          </p>
+          {createSavedPost ? (
+            <p>
+              Pick a channel under <b>After import</b> to queue the new posts there when the import
+              finishes; <b>Queue priority</b> orders them. Without a channel, saved posts aren't queued.
+            </p>
+          ) : (
+            <p>
+              Saved posts are off, so imports archive the source and its media without creating a
+              saved post and import-and-queue is unavailable.
+            </p>
+          )}
           <p>
             {parallel} import{parallel === 1 ? '' : 's'} {parallel === 1 ? 'runs' : 'run'} in parallel
             {waiting > 0 ? ', ' + waiting + ' waiting' : ''}. Raise <code>[import] max_concurrent</code> to
@@ -46,15 +54,22 @@ export function Import({ data }: { data: ImportPage }) {
       }}>
         <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://www.patreon.com/posts/123456789\nhttps://pawchive.pw/patreon/user/2339026/post/176707628\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
         <p className="hint">Each line is one job; the worker picks it up within seconds.</p>
-        <div className="grid-form">
-          <label>After import
-            <ChannelSelect channels={data.channels ?? []} name="channel" value={channel}
-              emptyLabel="Do not queue" onChange={(event) => setChannel(event.target.value)} />
-          </label>
-          <label>Queue priority
-            <TextField name="priority" type="number" defaultValue={0} min="0" disabled={!channel} />
-          </label>
-        </div>
+        {createSavedPost ? (
+          <div className="grid-form">
+            <label>After import
+              <ChannelSelect channels={data.channels ?? []} name="channel" value={channel}
+                emptyLabel="Do not queue" onChange={(event) => setChannel(event.target.value)} />
+            </label>
+            <label>Queue priority
+              <TextField name="priority" type="number" defaultValue={0} min="0" disabled={!channel} />
+            </label>
+          </div>
+        ) : (
+          <p className="hint">
+            Saved posts are off (<code>[import] create_saved_post = false</code>): imports archive the
+            source and its media without creating a saved post, and import-and-queue is unavailable.
+          </p>
+        )}
         <SwitchField name="reuse_active" label="Reuse an active import target" />
         <div className="fieldrow">
           <button type="submit">Start import</button>

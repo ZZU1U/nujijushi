@@ -1087,6 +1087,23 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
             "off ([import] auto_fit_telegram = false)".into()
         },
     });
+    checks.push(Check {
+        level: Level::Ok,
+        label: "saved posts".into(),
+        detail: if cfg.create_saved_post {
+            "on (imports create a saved post)".into()
+        } else {
+            "off ([import] create_saved_post = false; imports stay archive-only)".into()
+        },
+    });
+    if !cfg.create_saved_post && cfg.guest_reputation {
+        checks.push(Check {
+            level: Level::Warn,
+            label: "guest submissions".into(),
+            detail: "new imports are archived without saved-post review or suggestion points"
+                .into(),
+        });
+    }
     let (level, detail) = match cfg.pixiv_backend {
         crate::config::PixivBackend::GalleryDl => (Level::Ok, "gallery-dl".into()),
         crate::config::PixivBackend::Native => match crate::source::pixiv::session_cookie(&cfg) {
@@ -1825,7 +1842,10 @@ async fn cmd_import(
     priority: i64,
 ) -> Result<()> {
     let channel = match &channel {
-        Some(selector) => Some(resolve_channel(state, selector).await?),
+        Some(selector) => {
+            crate::jobs::require_saved_imports(state)?;
+            Some(resolve_channel(state, selector).await?)
+        }
         None => None,
     };
 
@@ -1840,6 +1860,11 @@ async fn cmd_import(
         match crate::jobs::import_and_record(state, target).await {
             Ok(outcome) => {
                 println!("  {display}: {}", outcome.summary());
+                if !state.cfg.create_saved_post {
+                    for id in &outcome.source_post_ids {
+                        println!("  source post #{id}");
+                    }
+                }
                 for (source_id, reason) in &outcome.skipped {
                     println!("  skipped {source_id}: {reason}");
                 }
@@ -2845,8 +2870,8 @@ async fn cmd_export(cfg: Config, out: Option<PathBuf>, with_media: bool) -> Resu
     let dir = out.unwrap_or_else(|| cfg.export_dir().join(format!("backup-{stamp}")));
     std::fs::create_dir_all(&dir)?;
 
-    // Consistent database snapshot. Server backends have no file to snapshot,
-    // so the JSONL metadata below is the backup for them.
+    // Only SQLite can write a consistent database snapshot here. The JSONL
+    // metadata is a saved-post export and doesn't replace a server-side dump.
     let db_target = dir.join("nujijushi.sqlite3");
     let snapshotted = if cfg.sqlite_path().is_some() {
         let target = db_target.display().to_string();
@@ -2931,7 +2956,7 @@ async fn cmd_export(cfg: Config, out: Option<PathBuf>, with_media: bool) -> Resu
         println!("  database  {}", db_target.display());
     } else {
         println!(
-            "  database  {} (metadata only, no SQLite snapshot)",
+            "  database  {} (no snapshot; use pg_dump or mysqldump for a full backup)",
             db.label()
         );
     }
@@ -2951,6 +2976,11 @@ async fn cmd_export(cfg: Config, out: Option<PathBuf>, with_media: bool) -> Resu
 /// archive's media reference.
 async fn cmd_export_progress(cfg: Config, out: Option<PathBuf>, with_media: bool) -> Result<()> {
     let state = AppState::open(cfg, None)?;
+    let _storage = if with_media {
+        Some(state.storage_read().await?)
+    } else {
+        None
+    };
     let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
     let dir = out.unwrap_or_else(|| state.cfg.export_dir().join(format!("progress-{stamp}")));
     std::fs::create_dir_all(&dir)?;
@@ -2976,30 +3006,16 @@ async fn cmd_export_progress(cfg: Config, out: Option<PathBuf>, with_media: bool
         "INSERT INTO settings (key, value) VALUES ('bundle.id', ?1), ('bundle.created_at', ?2)",
         rusqlite::params![id, Utc::now().to_rfc3339()],
     )?;
-    drop(bundle);
-
     let mut media_files = 0;
     if with_media {
         let cfg = &state.cfg;
         let store = crate::blob::BlobStore::new(cfg.blobs_dir(), cfg.thumbs_dir())?;
         let blobs = dir.join("blobs");
         let thumbs = dir.join("thumbs");
-        let refs = state
-            .db
-            .with_sqlite(|conn| crate::db::merge::referenced_blobs(conn))?;
-        for hash in refs {
-            let ext = state.db.with(|conn| {
-                Ok(conn
-                    .query_row("SELECT ext FROM blobs WHERE hash = ?1", [&hash], |row| {
-                        row.get::<_, String>(0)
-                    })
-                    .ok())
-            })?;
-            if let Some(ext) = ext {
-                let source = store.path_for(&hash, &ext);
-                if source.is_file() {
-                    media_files += copy_if_missing(&source, &blobs, store.root())?;
-                }
+        for (hash, ext) in crate::db::merge::referenced_blobs(&bundle)? {
+            let source = store.path_for(&hash, &ext);
+            if source.is_file() {
+                media_files += copy_if_missing(&source, &blobs, store.root())?;
             }
             let thumb = store.thumb_path(&hash);
             if thumb.is_file() {
@@ -3008,12 +3024,10 @@ async fn cmd_export_progress(cfg: Config, out: Option<PathBuf>, with_media: bool
         }
     }
 
-    let posts = state.db.with(|conn| {
-        conn.query_row("SELECT COUNT(*) FROM posts", [], |row| row.get::<_, i64>(0))
-    })?;
+    let (posts, sources) = crate::db::merge::post_counts(&bundle)?;
     println!("progress bundle written to {}", dir.display());
     println!(
-        "  {posts} post(s), merge with: nujijushi merge {}",
+        "  {posts} saved post(s) · {sources} source post(s), merge with: nujijushi merge {}",
         dir.display()
     );
     if with_media {
@@ -3033,6 +3047,11 @@ async fn cmd_merge(cfg: Config, dir: PathBuf, dry_run: bool) -> Result<()> {
             dir.display()
         )));
     }
+    let _storage = if dry_run {
+        None
+    } else {
+        Some(state.storage_read().await?)
+    };
     let report = state
         .db
         .with_sqlite(|conn| crate::db::merge::merge_progress(conn, &bundle_path, dry_run))?;
@@ -3058,6 +3077,10 @@ async fn cmd_merge(cfg: Config, dir: PathBuf, dry_run: bool) -> Result<()> {
     println!(
         "  posts {} · media {} · tags {} · authors {}",
         report.posts, report.media, report.tags, report.authors
+    );
+    println!(
+        "  source posts {} · source media {} · source links {}",
+        report.source_posts, report.source_media, report.saved_post_sources
     );
     println!(
         "  channels {} · queue {} · sends {} · watches {}",

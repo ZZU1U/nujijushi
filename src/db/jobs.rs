@@ -21,6 +21,7 @@ pub struct Job {
     pub total: i64,
     pub message: Option<String>,
     pub post_id: Option<i64>,
+    pub source_post_id: Option<i64>,
     /// Telegram user that asked for the import (None for CLI/web).
     pub submitted_by: Option<i64>,
     pub created_at: chrono::DateTime<Utc>,
@@ -36,7 +37,7 @@ impl Job {
 }
 
 const COLUMNS: &str = "id, kind, payload, state, progress, total, message, post_id, submitted_by,
-     created_at, updated_at, started_at, finished_at";
+     created_at, updated_at, started_at, finished_at, source_post_id";
 
 fn from_row(row: &Row) -> Result<Job> {
     Ok(Job {
@@ -48,6 +49,7 @@ fn from_row(row: &Row) -> Result<Job> {
         total: row.get("total")?,
         message: row.get("message")?,
         post_id: row.get("post_id")?,
+        source_post_id: row.get("source_post_id")?,
         submitted_by: row.get("submitted_by")?,
         created_at: get_ts_required(row, "created_at")?,
         updated_at: get_ts_required(row, "updated_at")?,
@@ -115,6 +117,15 @@ pub fn attach_post(conn: &Connection, id: i64, post_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE jobs SET post_id = ?1 WHERE id = ?2",
         params![post_id, id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn attach_source(conn: &Connection, id: i64, source_post_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE jobs SET source_post_id = (SELECT id FROM source_posts WHERE id = ?1)
+        WHERE id = ?2",
+        params![source_post_id, id],
     )?;
     Ok(())
 }

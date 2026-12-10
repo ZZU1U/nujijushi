@@ -63,6 +63,7 @@ pub(super) struct PostDetailPage {
     pub open_section: Option<String>,
     pub guest_review: bool,
     pub post: PostView,
+    pub source_post_ids: Vec<i64>,
     pub submitter: Option<SubmitterView>,
     pub media_total: String,
     pub media: Vec<MediaView>,
@@ -243,6 +244,7 @@ pub(super) struct ImportPage {
     pub waiting: i64,
     pub cookies: String,
     pub channels: Vec<ChannelChoice>,
+    pub create_saved_post: bool,
     /// Id to pass as `?before=` for the next older page.
     pub next_cursor: Option<i64>,
 }
@@ -367,6 +369,7 @@ pub struct JobView {
     pub track: bool,
     pub message: Option<String>,
     pub post_id: Option<i64>,
+    pub source_post_id: Option<i64>,
     pub active: bool,
     pub retryable: bool,
     pub age_secs: i64,

@@ -36,6 +36,12 @@ Open `https://example.com/archive/`. API requests use `/archive/api/v1/…`, met
 
 If the proxy terminates TLS, set `secure_cookies = true` under `[web]`. The [webhook guide](../operating/webhook.md) has complete Caddy and nginx examples.
 
+## Saved posts
+
+An import creates a saved post from the source by default. Set `create_saved_post = false` under `[import]` to archive source metadata and media without creating or updating a saved post. This applies to the CLI, WebUI, bot, and watches. Import-and-queue is unavailable while it is off, but saved posts already in the queue still publish normally. New guest imports in this mode do not enter saved-post review or earn suggestion points.
+
+Archived source records are available through the [Admin API](../using/admin-api.md), not the Posts screen. Independently archived media stays local: mirrors and share exports still work on saved posts only, and deleting a saved post does not remove an independent snapshot. There is no source-delete command or automatic retention policy for these snapshots, so allow for local disk growth. For SQLite, `nujijushi export --with-media` backs up the sources and their files. With PostgreSQL or MySQL, follow the [server database backup instructions](../operating/database.md#what-changes-with-a-server-backend). Turning saved-post creation back on does not convert old sources in bulk; import a target again to create its saved post.
+
 ## Settings that are not in one place
 
 Most keys are documented in the example config. A few appear where they belong:

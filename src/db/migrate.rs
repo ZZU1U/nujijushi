@@ -1,6 +1,8 @@
 //! Embedded schema migrations for SQLite and server databases.
 
 mod artist_tags;
+mod server_lock;
+mod source_posts;
 
 use rusqlite::Connection;
 
@@ -40,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0030_watch_batch_cap.sql"),
     include_str!("../../migrations/0031_recurring_media.sql"),
     include_str!("../../migrations/0032_artist_tags.sql"),
+    include_str!("../../migrations/0033_source_posts.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -52,10 +55,12 @@ const FOREIGN_KEYS_OFF: &[i64] = &[30];
 const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0001_baseline.sql"),
     include_str!("../../migrations/postgres/0002_artist_tags.sql"),
+    include_str!("../../migrations/postgres/0003_source_posts.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
     include_str!("../../migrations/mysql/0002_artist_tags.sql"),
+    include_str!("../../migrations/mysql/0003_source_posts.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -94,8 +99,39 @@ fn table_exists(conn: &sql::Connection<'_>, name: &str) -> Result<bool> {
     }
 }
 
+/// Whether `table` already has `column`. MySQL commits DDL implicitly, so an
+/// `ALTER TABLE` in a retried server migration cannot be repeated; the upgrade
+/// step checks first. The server migration lock serializes the check and the
+/// change, so two processes cannot both pass the check.
+fn column_exists(conn: &sql::Connection<'_>, table: &str, column: &str) -> Result<bool> {
+    let count: i64 = match conn.dialect() {
+        Dialect::Postgres => conn.query_row(
+            "SELECT COUNT(*) FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = ?1 AND column_name = ?2",
+            [table, column],
+            |row| row.get(0),
+        )?,
+        Dialect::MySql => conn.query_row(
+            "SELECT COUNT(*) FROM information_schema.columns
+             WHERE table_schema = DATABASE() AND table_name = ?1 AND column_name = ?2",
+            [table, column],
+            |row| row.get(0),
+        )?,
+        Dialect::Sqlite => conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            [table, column],
+            |row| row.get(0),
+        )?,
+    };
+    Ok(count != 0)
+}
+
 /// Apply pending PostgreSQL/MySQL migrations, starting from the baseline.
 pub fn migrate_server(backend: &mut sql::Backend) -> Result<i64> {
+    server_lock::with_lock(backend, migrate_server_locked)
+}
+
+fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
     let dialect = backend.dialect();
     let migrations = match dialect {
         Dialect::Postgres => POSTGRES_MIGRATIONS,
@@ -119,6 +155,11 @@ pub fn migrate_server(backend: &mut sql::Backend) -> Result<i64> {
         // write the backfill and version together. PostgreSQL can include DDL.
         if dialect == Dialect::MySql {
             backend.execute_batch(script)?;
+            if version == 3 {
+                // `ALTER TABLE ... ADD COLUMN` cannot be repeated, so the jobs
+                // column is added here instead of in the retried script.
+                source_posts::ensure_jobs_column(&backend.conn())?;
+            }
         }
         let mut conn = backend.conn();
         super::transaction(&mut conn, |tx| {
@@ -127,6 +168,9 @@ pub fn migrate_server(backend: &mut sql::Backend) -> Result<i64> {
             }
             if version == 2 {
                 artist_tags::backfill(tx)?;
+            }
+            if version == 3 {
+                source_posts::backfill(tx)?;
             }
             tx.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
@@ -191,9 +235,13 @@ pub(super) mod tests {
     use crate::db::sql::params;
     use crate::db::tags::{self, AI_GENERATED, TagRules};
 
-    /// Seed the old server schema on a fresh disposable database before the
-    /// smoke test runs. Never insert migration fixtures into an existing schema.
-    pub(in crate::db) fn check_server_artist_upgrade(backend: &mut sql::Backend) -> Result<()> {
+    /// Seed the old server schema on a fresh disposable database and apply the
+    /// whole upgrade chain once, then check every backfill. Never insert
+    /// migration fixtures into an existing schema.
+    ///
+    /// The live smoke test calls this before opening the database, so versions
+    /// 2 and 3 upgrade a populated version-1 database instead of the baseline.
+    pub(in crate::db) fn check_server_migrations(backend: &mut sql::Backend) -> Result<()> {
         if server_schema_version(&mut backend.conn())? != 0 {
             return Ok(());
         }
@@ -203,16 +251,117 @@ pub(super) mod tests {
             Dialect::Sqlite => unreachable!("server fixture"),
         };
         backend.execute_batch(baseline)?;
-        let ids = {
+        let (ai_ids, source_ids) = {
             let conn = backend.conn();
             conn.execute_batch(
                 "CREATE TABLE schema_migrations (version BIGINT NOT NULL PRIMARY KEY)",
             )?;
             conn.execute("INSERT INTO schema_migrations (version) VALUES (1)", [])?;
-            seed_ai_backfill(&conn)?
+            (seed_ai_backfill(&conn)?, seed_source_backfill(&conn)?)
         };
-        assert!(migrate_server(backend)? >= 2);
-        assert_ai_backfill(&backend.conn(), ids)
+        let head = migrate_server(backend)?;
+        assert!(head >= 3, "server schema reached {head}");
+        assert_ai_backfill(&backend.conn(), ai_ids)?;
+        assert_source_backfill(&backend.conn(), Some(source_ids))
+    }
+
+    fn seed_source_backfill(conn: &sql::Connection<'_>) -> Result<[i64; 2]> {
+        let stamp = "2026-01-01T00:00:00Z";
+        let author = conn.insert_returning_id(
+            "INSERT INTO authors (source, source_id, name, handle, created_at)
+             VALUES ('pixiv', 'source-upgrade', 'Artist', 'artist', ?1) RETURNING id",
+            [stamp],
+        )?;
+        let curated = conn.insert_returning_id(
+            "INSERT INTO posts (source, source_id, author_id, title, title_edited, description,
+                                description_edited, rating, raw_json, imported_at, updated_at)
+             VALUES ('pixiv', 'source-upgrade-1', ?1, 'Curator title', 1, 'Raw description', 0,
+                     'nsfw', '{\"aiType\":1}', ?2, ?2) RETURNING id",
+            params![author, stamp],
+        )?;
+        let verbatim = conn.insert_returning_id(
+            "INSERT INTO posts (source, source_id, author_id, title, title_edited, description,
+                                description_edited, rating, imported_at, updated_at)
+             VALUES ('pixiv', 'source-upgrade-2', ?1, 'Verbatim title', 0, 'Edited description', 1,
+                     'sfw', ?2, ?2) RETURNING id",
+            params![author, stamp],
+        )?;
+        let tag =
+            conn.insert_returning_id("INSERT INTO tags (name) VALUES ('solo') RETURNING id", [])?;
+        conn.execute(
+            "INSERT INTO post_tags (post_id, tag_id, origin) VALUES (?1, ?2, 'source')",
+            [curated, tag],
+        )?;
+        Ok([curated, verbatim])
+    }
+
+    fn assert_source_backfill(conn: &sql::Connection<'_>, seeded: Option<[i64; 2]>) -> Result<()> {
+        assert!(column_exists(conn, "jobs", "source_post_id")?);
+        let (posts, sources, links): (i64, i64, i64) = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM posts), (SELECT COUNT(*) FROM source_posts),
+                    (SELECT COUNT(*) FROM saved_post_sources)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(posts, sources, "each saved post has one source");
+        assert_eq!(posts, links, "each saved post is linked to its source");
+        let legacy: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM source_posts WHERE metadata_legacy <> 1 OR owns_media <> 0",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(legacy, 0, "migrated sources are compatibility copies");
+        let mut stmt = conn.prepare("SELECT id, tags_json FROM source_posts ORDER BY id")?;
+        for row in stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })? {
+            let (_, tags) = row?;
+            serde_json::from_str::<Vec<String>>(&tags)?;
+        }
+        let Some([curated, verbatim]) = seeded else {
+            return Ok(());
+        };
+        let source_of = |post_id: i64| -> Result<i64> {
+            conn.query_row(
+                "SELECT source_post_id FROM saved_post_sources WHERE post_id = ?1",
+                [post_id],
+                |row| row.get(0),
+            )
+        };
+        let curated_source = source_of(curated)?;
+        let (title, description, legacy, owns, tags): (
+            Option<String>,
+            Option<String>,
+            bool,
+            bool,
+            String,
+        ) = conn.query_row(
+            "SELECT title, description, metadata_legacy, owns_media, tags_json
+             FROM source_posts WHERE id = ?1",
+            [curated_source],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
+        assert_eq!(title, None, "a curated title is not claimed as source text");
+        assert_eq!(description.as_deref(), Some("Raw description"));
+        assert!(legacy && !owns);
+        assert_eq!(serde_json::from_str::<Vec<String>>(&tags)?, ["solo"]);
+        let verbatim_source = source_of(verbatim)?;
+        let (title, description): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT title, description FROM source_posts WHERE id = ?1",
+            [verbatim_source],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(title.as_deref(), Some("Verbatim title"));
+        assert_eq!(description, None, "an edited description is not copied");
+        Ok(())
     }
 
     #[test]
@@ -264,8 +413,11 @@ pub(super) mod tests {
             "reputation_publications",
             "reputation_subjects",
             "reputation_suggestions",
+            "saved_post_sources",
             "sends",
             "settings",
+            "source_media",
+            "source_posts",
             "tag_aliases",
             "tag_franchise_associations",
             "tag_rules",
@@ -359,6 +511,61 @@ pub(super) mod tests {
         assert_eq!(job.payload.as_deref(), Some("example"));
         assert_eq!(job.started_at, None);
         assert_eq!(job.finished_at, None);
+        assert_eq!(job.source_post_id, None);
+    }
+
+    #[test]
+    fn source_backfill_keeps_existing_post_queue_and_send_ids() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..32] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 32).unwrap();
+        conn.execute_batch(
+            "INSERT INTO posts (id, source, source_id, title, title_edited, description, state,
+                imported_at, updated_at)
+                VALUES (42,'local','legacy','Curator title',1,'Original description','approved',
+                  '2025-01-01T00:00:00Z','2025-01-02T00:00:00Z');
+             INSERT INTO channels (id, title, tg_id, created_at) VALUES (1,'Artwork','@art','2025-01-01');
+             INSERT INTO queue (id, post_id, channel_id, state, added_at) VALUES (18,42,1,'unknown','2025-01-01');
+             INSERT INTO sends (id, post_id, queue_id, channel_id, sent_at, ok, tg_message_ids)
+                VALUES (32,42,18,1,'2025-01-02',0,'10');
+             INSERT INTO jobs (id, kind, state, post_id, created_at, updated_at, started_at, finished_at)
+                VALUES (17,'import','done',42,'2025-01-01T00:00:00Z','2025-01-01T00:00:12Z',
+                        '2025-01-01T00:00:02Z','2025-01-01T00:00:12Z');",
+        ).unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let (source, title, description, legacy): (i64, Option<String>, String, bool) = conn
+            .query_row(
+                "SELECT s.id, s.title, s.description, s.metadata_legacy FROM source_posts s
+             JOIN saved_post_sources j ON j.source_post_id = s.id WHERE j.post_id = 42",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert!(source > 0 && legacy);
+        assert_eq!(title, None);
+        assert_eq!(description, "Original description");
+        let saved: (String, String, String) = conn.query_row(
+            "SELECT p.title, q.state, s.tg_message_ids FROM posts p JOIN queue q ON q.post_id = p.id
+             JOIN sends s ON s.queue_id = q.id WHERE p.id = 42 AND q.id = 18 AND s.id = 32", [],
+             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(
+            saved,
+            ("Curator title".into(), "unknown".into(), "10".into())
+        );
+        let job = crate::db::with_conn(&mut conn, |conn| super::super::jobs::get(conn, 17))
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.post_id, Some(42));
+        assert_eq!(job.source_post_id, None);
+        assert_eq!(
+            (job.finished_at.unwrap() - job.started_at.unwrap()).num_seconds(),
+            10
+        );
     }
 
     #[test]

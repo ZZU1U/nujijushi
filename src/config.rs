@@ -52,6 +52,9 @@ pub struct Config {
     pub fanbox_user_agent: Option<String>,
     /// Create a Telegram-safe JPEG derivative when an imported photo exceeds the limits.
     pub auto_fit_telegram: bool,
+    /// Create a saved post for each imported source (default on; off archives the
+    /// source metadata and media without creating or updating a saved post).
+    pub create_saved_post: bool,
     #[cfg(test)]
     pub(crate) pixiv_test_origin: Option<url::Url>,
     #[cfg(test)]
@@ -406,6 +409,7 @@ struct ImportSection {
     max_concurrent: Option<usize>,
     public_telegram_fallback: Option<bool>,
     auto_fit_telegram: Option<bool>,
+    create_saved_post: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -641,6 +645,7 @@ impl Config {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
             auto_fit_telegram: file.import.auto_fit_telegram.unwrap_or(false),
+            create_saved_post: file.import.create_saved_post.unwrap_or(true),
             #[cfg(test)]
             pixiv_test_origin: None,
             #[cfg(test)]
@@ -821,6 +826,9 @@ timeout_secs = {timeout}
 max_concurrent = 2
 # Create a Telegram-safe JPEG derivative when an imported photo exceeds the photo limits.
 auto_fit_telegram = false
+# Create a saved post for each imported source (its metadata and media together).
+# Set false to archive the source metadata and media without saving a post.
+create_saved_post = true
 
 [tag_suggestions]
 # Start a local FoidFinder server before enabling this.
@@ -1502,6 +1510,24 @@ mod tests {
             !Config::load_from_home(dir.path().to_path_buf())
                 .unwrap()
                 .auto_fit_telegram
+        );
+    }
+
+    #[test]
+    fn create_saved_post_defaults_to_on_and_can_be_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[import]\n").unwrap();
+        assert!(
+            Config::load_from_home(dir.path().to_path_buf())
+                .unwrap()
+                .create_saved_post
+        );
+        std::fs::write(&file, "[import]\ncreate_saved_post = false\n").unwrap();
+        assert!(
+            !Config::load_from_home(dir.path().to_path_buf())
+                .unwrap()
+                .create_saved_post
         );
     }
 

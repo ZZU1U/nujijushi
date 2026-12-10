@@ -68,8 +68,13 @@ pub fn candidates_all(conn: &Connection, cutoff: DateTime<Utc>) -> Result<Vec<i6
 }
 
 /// Blobs that must keep their local file even though the given posts are being
-/// pruned: everything another (non-pruned) post still references, and every
-/// poster hash (posters are derived locally and are never archived).
+/// pruned: everything another (non-pruned) post still references, every poster
+/// hash (posters are derived locally and are never archived), and every
+/// independent source-snapshot medium.
+///
+/// Source snapshots are checked without regard to `pruning`: `source_media`
+/// only exists for archive-only captures whose files are the only copy the
+/// archive has, so they always stay local.
 pub fn protected_hashes(
     conn: &Connection,
     pruning: &[i64],
@@ -97,9 +102,12 @@ pub fn protected_hashes(
                     WHERE {c}
                  UNION SELECT DISTINCT c.poster_hash FROM media_compressions c
                     WHERE c.poster_hash IS NOT NULL
-                 UNION SELECT DISTINCT m.poster_hash FROM media m WHERE m.poster_hash IS NOT NULL
-                 UNION SELECT DISTINCT s.poster_hash FROM media_merge_sources s
-                    WHERE s.poster_hash IS NOT NULL",
+                  UNION SELECT DISTINCT m.poster_hash FROM media m WHERE m.poster_hash IS NOT NULL
+                  UNION SELECT DISTINCT s.poster_hash FROM media_merge_sources s
+                     WHERE s.poster_hash IS NOT NULL
+                  UNION SELECT DISTINCT sm.blob_hash FROM source_media sm
+                  UNION SELECT DISTINCT sm.poster_hash FROM source_media sm
+                     WHERE sm.poster_hash IS NOT NULL",
         m = exclusion("m.post_id"),
         s = exclusion("s.post_id"),
         g = exclusion("g.post_id"),
@@ -117,8 +125,8 @@ pub fn protected_hashes(
     Ok(out)
 }
 
-/// Every blob hash one post references, including hidden archive roles and
-/// locally derived posters.
+/// Every blob hash one post references, including hidden archive roles,
+/// locally derived posters, and the media of its independent source snapshots.
 ///
 /// A candidate whose outgoing gallery is empty cannot be planned against the
 /// mirror ledger, so the caller protects all of these hashes instead.
@@ -133,7 +141,13 @@ pub fn owned_hashes(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
          UNION SELECT poster_hash FROM media_merge_sources
               WHERE post_id = ?1 AND poster_hash IS NOT NULL
          UNION SELECT poster_hash FROM media_compressions
-              WHERE post_id = ?1 AND poster_hash IS NOT NULL",
+              WHERE post_id = ?1 AND poster_hash IS NOT NULL
+         UNION SELECT sm.blob_hash FROM source_media sm
+              JOIN saved_post_sources link ON link.source_post_id = sm.source_post_id
+              WHERE link.post_id = ?1
+         UNION SELECT sm.poster_hash FROM source_media sm
+              JOIN saved_post_sources link ON link.source_post_id = sm.source_post_id
+              WHERE link.post_id = ?1 AND sm.poster_hash IS NOT NULL",
     )?;
     let rows = stmt.query_map([post_id], |row| row.get(0))?;
     rows.collect::<Result<Vec<_>>>()
@@ -457,6 +471,57 @@ mod tests {
             assert!(
                 hashes.iter().any(|hash| hash == expected),
                 "{expected} is missing from {hashes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn independent_source_snapshot_files_always_stay_local() {
+        let db = db();
+        let pruned = sent_post(&db, 5, &[media("a")]);
+        db.with(|conn| {
+            for hash in ["snapshot", "snapshot-poster"] {
+                blob(conn, hash);
+            }
+            conn.execute(
+                "INSERT INTO source_posts
+                     (source, source_id, rating, imported_at, updated_at, owns_media)
+                 VALUES ('pixiv', 'archive-only', 'sfw',
+                         '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)",
+                [],
+            )?;
+            let source_id = conn.last_insert_rowid()?;
+            conn.execute(
+                "INSERT INTO source_media
+                     (source_post_id, ordinal, blob_hash, is_video, poster_hash, sensitive)
+                 VALUES (?1, 0, 'snapshot', 0, 'snapshot-poster', 0)",
+                [source_id],
+            )?;
+            conn.execute(
+                "INSERT INTO saved_post_sources (post_id, source_post_id) VALUES (?1, ?2)",
+                params![pruned, source_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Even when the post sharing the snapshot is being pruned, the
+        // snapshot's own archive stays local: it is the only copy.
+        let protected = db.with(|conn| protected_hashes(conn, &[pruned])).unwrap();
+        for hash in ["snapshot", "snapshot-poster"] {
+            assert!(
+                protected.contains(hash),
+                "{hash} is the independent snapshot's only copy"
+            );
+        }
+
+        // A post with an empty outgoing gallery protects everything it owns,
+        // including the media of its snapshots.
+        let owned = db.with(|conn| owned_hashes(conn, pruned)).unwrap();
+        for hash in ["snapshot", "snapshot-poster"] {
+            assert!(
+                owned.iter().any(|candidate| candidate == hash),
+                "{hash} is missing from {owned:?}"
             );
         }
     }

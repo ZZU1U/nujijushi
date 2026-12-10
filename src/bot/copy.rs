@@ -135,6 +135,10 @@ pub fn import_finished(
             "✅ <b>added</b>\nYour link is in the archive. /mine shows your submissions."
                 .to_string()
         }
+        ImportReceipt::ArchivedSource => {
+            "✅ <b>archived</b>\nThe source and its media were archived without creating or updating a saved post."
+                .to_string()
+        }
         ImportReceipt::Updated => {
             "No new post was added — the existing archive entry was updated. \
              /mine shows your submissions."
@@ -239,14 +243,24 @@ pub fn unknown_command(name: &str) -> String {
 
 /// A guest submitted links. The admins get the handle, the id and what to look
 /// at; failures to deliver are the caller's concern.
-pub fn admin_submission_notice(who: &str, user_id: i64, targets: &[String]) -> String {
+pub fn admin_submission_notice(
+    who: &str,
+    user_id: i64,
+    targets: &[String],
+    create_saved_post: bool,
+) -> String {
     let list = targets
         .iter()
         .map(|target| format!("• <code>{}</code>", reply::esc(target)))
         .collect::<Vec<_>>()
         .join("\n");
+    let purpose = if create_saved_post {
+        "review"
+    } else {
+        "archiving"
+    };
     format!(
-        "📥 <b>{}</b> (<code>{user_id}</code>) submitted {} link(s) for review:\n{list}",
+        "📥 <b>{}</b> (<code>{user_id}</code>) submitted {} link(s) for {purpose}:\n{list}",
         reply::esc(who),
         targets.len()
     )
@@ -378,6 +392,14 @@ mod tests {
     }
 
     #[test]
+    fn archive_only_receipts_do_not_point_to_saved_submissions() {
+        let text = import_finished(false, ImportReceipt::ArchivedSource, "", None);
+        assert!(text.contains("without creating or updating a saved post"));
+        assert!(!text.contains("/mine"));
+        assert!(!text.contains("review"));
+    }
+
+    #[test]
     fn admin_wording_is_unchanged() {
         let text = import_finished(
             true,
@@ -401,10 +423,14 @@ mod tests {
                 "https://example.com/1".to_string(),
                 "https://example.com/2".to_string(),
             ],
+            true,
         );
         assert!(text.contains("@guest"));
         assert!(text.contains("99"));
         assert!(text.contains("2 link(s) for review"));
         assert!(text.contains("https://example.com/2"));
+        let archive = admin_submission_notice("@guest", 99, &[], false);
+        assert!(archive.contains("for archiving"));
+        assert!(!archive.contains("review"));
     }
 }

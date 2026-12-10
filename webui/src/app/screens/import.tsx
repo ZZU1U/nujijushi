@@ -22,8 +22,10 @@ function ImportForm({ data }: { data: ImportPage }) {
   const [cursor, setCursor] = useState<number | null>(data.next_cursor)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const createSavedPost = data.create_saved_post !== false
 
   useEffect(() => {
+    if (!createSavedPost) return
     const controller = new AbortController()
     api<ChannelsPage>('/channels', { signal: controller.signal }).then((result) => {
       if (!controller.signal.aborted) setChannels(result.channels.map(({ id, title }) => ({ id, title })))
@@ -31,7 +33,7 @@ function ImportForm({ data }: { data: ImportPage }) {
       if (!controller.signal.aborted) setChannelError(friendly(error))
     })
     return () => controller.abort()
-  }, [])
+  }, [createSavedPost])
 
   useEffect(() => {
     setExtra([])
@@ -71,7 +73,7 @@ function ImportForm({ data }: { data: ImportPage }) {
         One target per line: a post URL or a folder on the server. Cookies are read from
         <code> {data.cookies}</code> when a site needs them.
       </p>
-      {channelError && <p className="hint err">{channelError}</p>}
+      {createSavedPost && channelError && <p className="hint err">{channelError}</p>}
       <ActionForm action="/import" className="app-form" dirtyGuard onSaved={(result) => {
         if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
       }}>
@@ -80,17 +82,24 @@ function ImportForm({ data }: { data: ImportPage }) {
             onChange={(event) => setTargets(event.target.value)}
             placeholder={'https://www.pixiv.net/artworks/123456\n/Users/me/Pictures/dump/set-01'} />
         </label>
-        <div className="app-form-grid">
-          <label>Channel
-            <select name="channel" defaultValue="">
-              <option value="">No channel</option>
-              {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.title}</option>)}
-            </select>
-          </label>
-          <label>Priority
-            <input name="priority" type="number" defaultValue={0} min={0} />
-          </label>
-        </div>
+        {createSavedPost ? (
+          <div className="app-form-grid">
+            <label>Channel
+              <select name="channel" defaultValue="">
+                <option value="">No channel</option>
+                {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.title}</option>)}
+              </select>
+            </label>
+            <label>Priority
+              <input name="priority" type="number" defaultValue={0} min={0} />
+            </label>
+          </div>
+        ) : (
+          <p className="hint">
+            Saved posts are off (<code>[import] create_saved_post = false</code>): imports archive the
+            source and its media without creating a saved post, and import-and-queue is unavailable.
+          </p>
+        )}
         <SwitchField name="reuse_active" label="Reuse an active import target" />
         <button type="submit">Start import</button>
       </ActionForm>

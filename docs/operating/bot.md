@@ -48,6 +48,10 @@ Every guest submission is also **DM'd to the admins** (who submitted, how many l
 and the post carries an amber `via @handle` badge in the grid — a guest can add to the
 archive, but never invisibly.
 
+When `[import] create_saved_post = false`, new links and forwards are archived as
+sources instead of saved posts. They do not appear under `/mine` or enter guest
+review, and no suggestion points are awarded for them.
+
 For Telegram links (`t.me/<name>/<id>` or `t.me/c/<id>/<n>`), the bot forwards the
 post into the submitter's private chat, or the first configured admin's chat for
 CLI and web imports. It downloads files up to 20 MiB, deletes the temporary

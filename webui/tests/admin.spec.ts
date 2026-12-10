@@ -947,6 +947,52 @@ test('a completed import displays its summary exactly once', async ({ page }) =>
   expect(documents()).toBe(1)
 })
 
+test('archive-only imports hide the queue controls and still submit without channel or priority', async ({ page }) => {
+  const home = join(directory, 'archive-only-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  execFileSync(binary, ['init'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const config = join(home, 'config.toml')
+  await writeFile(config, (await readFile(config, 'utf8'))
+    .replace('create_saved_post = true', 'create_saved_post = false'))
+  const { child, url } = await startServer('', env)
+  try {
+    await page.goto(url + '/import')
+    const imported = page.waitForResponse((reply) =>
+      reply.url().startsWith(url + '/api/v1/import?') && reply.request().method() === 'GET')
+    await page.getByLabel('Token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await expect(page).toHaveURL(url + '/import')
+    const payload = await (await imported).json() as { create_saved_post: boolean }
+    expect(payload.create_saved_post).toBe(false)
+
+    const form = page.locator('form').filter({ has: page.locator('textarea[name="targets"]') })
+    await expect(form.getByText(/Saved posts are off/)).toBeVisible()
+    await expect(form.locator('select[name="channel"]')).toHaveCount(0)
+    await expect(form.locator('input[name="priority"]')).toHaveCount(0)
+    await expect(page.getByText('After import', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('Queue priority', { exact: true })).toHaveCount(0)
+
+    const source = await gallery('Archive-only submit', [12])
+    await page.locator('textarea[name="targets"]').fill(source)
+    const request = page.waitForRequest((sent) =>
+      sent.url() === url + '/api/v1/import' && sent.method() === 'POST')
+    const response = page.waitForResponse((reply) =>
+      reply.url() === url + '/api/v1/import' && reply.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Start import' }).click()
+    const body = new URLSearchParams((await request).postData() ?? '')
+    expect(body.get('targets')).toBe(source)
+    expect(body.get('csrf')).toBeTruthy()
+    expect(body.has('channel')).toBe(false)
+    expect(body.has('priority')).toBe(false)
+    const accepted = await response
+    expect(accepted.status()).toBe(202)
+    const result = await accepted.json() as { message: string }
+    expect(result.message).toContain('Sources will be archived without creating saved posts')
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('queue reflects publishes from both tabs and scheduler delivery without reloading', async ({ page, context }) => {
   for (const post of [20, 21, 22, 23]) cli('queue', 'add', String(post), '--channel', 'art')
   const documents = countDocuments(page)

@@ -44,6 +44,10 @@ max_concurrent = 2
 # Create a Telegram-safe JPEG derivative when an imported still image exceeds the
 # 10 MB / 10,000 px / 20:1 photo limits. The archive keeps the original.
 auto_fit_telegram = false
+# Create a saved post for each imported source (its metadata and media together).
+# Set false to archive the source metadata and media without creating or updating
+# a saved post; existing saved posts are unaffected and import-and-queue is off.
+create_saved_post = true
 # When the bot cannot read a t.me post, scrape its public embed page instead
 # (single image, reduced resolution, marked "public embed (degraded)").
 public_telegram_fallback = true

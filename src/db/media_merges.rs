@@ -1452,7 +1452,7 @@ fn save_compression(
 
 /// `FROM blobs …` for the orphan scan. `excluded` carries the posts whose media
 /// is about to be merged away, as `AND <col> NOT IN (…)` fragments (empty when
-/// nothing is excluded).
+/// nothing is excluded). Independent snapshots always keep their only copy.
 fn orphan_blobs(excluded: &[&str]) -> String {
     let [
         merge_source_hash,
@@ -1477,7 +1477,9 @@ fn orphan_blobs(excluded: &[&str]) -> String {
            AND NOT EXISTS (SELECT 1 FROM media_compressions c
                             WHERE c.blob_hash = b.hash{compression_hash})
            AND NOT EXISTS (SELECT 1 FROM media_compressions c
-                            WHERE c.poster_hash = b.hash{compression_poster})"
+                            WHERE c.poster_hash = b.hash{compression_poster})
+           AND NOT EXISTS (SELECT 1 FROM source_media s WHERE s.blob_hash = b.hash)
+           AND NOT EXISTS (SELECT 1 FROM source_media s WHERE s.poster_hash = b.hash)"
     )
 }
 
@@ -1666,6 +1668,47 @@ mod tests {
                 })
                 .unwrap()
         }
+    }
+
+    #[test]
+    fn source_snapshot_media_is_never_an_orphan() {
+        let f = fixture();
+        f.blob("source-file", "png", 10);
+        f.blob("source-poster", "jpg", 4);
+        let post_id = f.post(&[still("saved-file")]);
+        f.db.with(|conn| {
+            conn.execute(
+                "INSERT INTO source_posts
+                     (source, source_id, rating, imported_at, updated_at, owns_media)
+                 VALUES ('pixiv', '99', 'sfw', '2026-01-01T00:00:00Z',
+                         '2026-01-01T00:00:00Z', 1)",
+                [],
+            )?;
+            let source_id = conn.last_insert_rowid()?;
+            conn.execute(
+                "INSERT INTO source_media
+                     (source_post_id, ordinal, blob_hash, is_video, poster_hash, sensitive)
+                 VALUES (?1, 0, 'source-file', 0, 'source-poster', 0)",
+                [source_id],
+            )?;
+            conn.execute(
+                "INSERT INTO media_merge_sources
+                     (post_id, ordinal, blob_hash, is_video, poster_hash, sensitive)
+                 VALUES (?1, 0, 'source-file', 0, 'source-poster', 0)",
+                [post_id],
+            )?;
+            // Compaction drops the saved post's undo rows, but the independent
+            // snapshot still keeps both hashes live.
+            assert!(projected_orphan_blobs(conn, &[post_id])?.is_empty());
+            posts::delete(conn, post_id)?;
+            assert_eq!(orphan_blob_totals(conn)?, (1, 10));
+            assert_eq!(
+                projected_orphan_blobs(conn, &[])?,
+                [("saved-file".to_owned(), "png".to_owned())]
+            );
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

@@ -20,6 +20,7 @@ export interface Job {
   finished_at: string | null
   elapsed_secs: number | null
   post_id: number | null
+  source_post_id?: number | null
   watch_id: number | null
   related?: { channel: ChannelChoice | null; post_id: number | null; watch: ChannelChoice | null }
   active: boolean
@@ -82,6 +83,7 @@ export interface PostDelivery {
 }
 export interface PostDetailPage {
   open_section: string | null; guest_review: boolean; post: Post
+  source_post_ids?: number[]
   submitter: { tg_id: number; label: string; admin: boolean } | null
   media_total: string; media: Media[]; can_merge: boolean; has_media_tools: boolean
   merge_job: Job | null; gallery_version: string; outgoing_count: number
@@ -209,7 +211,12 @@ export interface JobsPage {
   jobs: Job[]; parallel: number; waiting: number; next_cursor: number | null
   kinds?: JobKind[]; states?: string[]
 }
-export interface ImportPage extends JobsPage { cookies: string; channels?: ChannelChoice[] }
+export interface ImportPage extends JobsPage {
+  cookies: string
+  channels?: ChannelChoice[]
+  /** [import] create_saved_post; absent means on (older payloads and test fixtures). */
+  create_saved_post?: boolean
+}
 export interface WatchesPage {
   watches: { id: number; name: string; url: string; source: string; initial_batch: number; enabled: boolean; last_run_at: string | null; next_run_at: string | null; job: Job | null }[]
 }

@@ -82,7 +82,8 @@ A server backend also changes these behaviours:
 * `nujijushi export` still writes `posts.jsonl` and `channels.json`, but skips
   the `nujijushi.sqlite3` snapshot. For a full backup of a server-backed archive,
   stop its workers, save the archive directory, and take a database dump with
-  `pg_dump` or `mysqldump`. The JSONL export isn't a database backup.
+  `pg_dump` or `mysqldump`. The JSONL export covers saved posts only; it omits
+  independent source metadata and is not a database backup.
 * `nujijushi doctor` prints the backend it opened (credentials are redacted) and
   the schema version.
 * The database is accessed through one connection behind a mutex, exactly like
@@ -102,7 +103,8 @@ migrations/mysql/0001_baseline.sql
 ```
 
 Server schema version 2 adds artist tags and backfills the canonical AI-generated
-tag for existing records, just like SQLite migration 0032. A schema change that
+tag, like SQLite migration 0032. Version 3 adds source records and links them to
+existing saved posts, like SQLite migration 0033. A schema change that
 must also apply to server databases adds a new numbered
 file to each directory. Renaming or editing an applied migration is not an
 option for any backend.
