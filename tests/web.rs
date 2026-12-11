@@ -7493,6 +7493,574 @@ async fn artist_archive_account_management_rejects_unauthorized_and_invalid_chan
     }
 }
 
+fn hub_artist_fixture(source: &str, post_id: &str, account: &str, name: &str) -> NormalizedPost {
+    let mut post = artist_archive_fixture(source, post_id, account);
+    post.author.as_mut().unwrap().name = Some(name.into());
+    post
+}
+
+#[tokio::test]
+async fn artists_index_lists_counts_search_and_unassigned_watches() {
+    use nujijushi::db::{posts, watches};
+
+    let h = harness_with("", |cfg| cfg.create_saved_post = false);
+    let (standalone, painter) = h
+        .state
+        .db
+        .with(|conn| {
+            // An artist that exists only in the source archive.
+            let stored = posts::store_import(
+                conn,
+                &hub_artist_fixture("fanbox", "hub-only", "hub-standalone", "Hub Standalone"),
+                &[],
+                None,
+                false,
+                &h.state.cfg,
+            )?;
+            assert!(stored.post_id.is_none());
+            let standalone: i64 = conn.query_row(
+                "SELECT id FROM authors WHERE source = 'fanbox' AND source_id = 'hub-standalone'",
+                [],
+                |row| row.get(0),
+            )?;
+
+            posts::upsert(
+                conn,
+                &hub_artist_fixture("pixiv", "hub-a", "hub-painter", "Hub Painter"),
+                &[],
+            )?;
+            posts::upsert(
+                conn,
+                &hub_artist_fixture("pixiv", "hub-b", "hub-painter", "Hub Painter"),
+                &[],
+            )?;
+            let painter: i64 = conn.query_row(
+                "SELECT id FROM authors WHERE source = 'pixiv' AND source_id = 'hub-painter'",
+                [],
+                |row| row.get(0),
+            )?;
+            watches::create_with_author(
+                conn,
+                "Painter feed",
+                "https://x.com/hub_painter/media",
+                10,
+                Some(painter),
+            )?;
+            watches::create(conn, "Loose feed", "https://x.com/hub_loose/media", 10)?;
+            Ok((standalone, painter))
+        })
+        .unwrap();
+
+    let index = h.page("/artists").await;
+    let row = |page: &serde_json::Value, id: i64| {
+        page["artists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|artist| artist["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("artist {id} listed"))
+    };
+    let painter_row = row(&index, painter);
+    assert_eq!(painter_row["name"], "Hub Painter");
+    assert_eq!(painter_row["source"], "pixiv");
+    assert_eq!(painter_row["source_id"], "hub-painter");
+    assert_eq!(painter_row["saved"], 2);
+    assert_eq!(painter_row["watches"], 1);
+    assert_eq!(painter_row["watch_state"], "active");
+    assert!(painter_row["source_records"].as_i64().unwrap() >= 2);
+
+    let standalone_row = row(&index, standalone);
+    assert_eq!(standalone_row["name"], "Hub Standalone");
+    assert_eq!(standalone_row["saved"], 0);
+    assert_eq!(standalone_row["watches"], 0);
+    assert_eq!(standalone_row["watch_state"], "none");
+    assert!(standalone_row["source_records"].as_i64().unwrap() >= 1);
+
+    let loose = index["unassigned"].as_array().unwrap();
+    assert_eq!(loose.len(), 1);
+    assert_eq!(loose[0]["name"], "Loose feed");
+    assert_eq!(loose[0]["source"], "twitter");
+    assert!(loose[0]["author_id"].is_null());
+
+    let narrow = h.page("/artists?q=standalone").await;
+    assert_eq!(narrow["artists"].as_array().unwrap().len(), 1);
+    assert_eq!(narrow["artists"][0]["id"], standalone);
+    assert_eq!(narrow["unassigned"].as_array().unwrap().len(), 1);
+
+    let first = h.page("/artists?limit=1").await;
+    assert_eq!(first["artists"].as_array().unwrap().len(), 1);
+    let cursor = first["next_cursor"].as_i64().unwrap();
+    let second = h.page(&format!("/artists?limit=1&cursor={cursor}")).await;
+    assert!(second["next_cursor"].is_null());
+    let mut seen: Vec<i64> = first["artists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["artists"].as_array().unwrap())
+        .map(|artist| artist["id"].as_i64().unwrap())
+        .collect();
+    let mut expected = vec![standalone, painter];
+    seen.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn artist_page_lists_grouped_watches_and_keeps_artist_tags_per_account() {
+    use nujijushi::db::{posts, watches};
+
+    let h = harness();
+    let (painter, sculptor, painter_saved, hidden) = h
+        .state
+        .db
+        .with(|conn| {
+            let (painter_saved, _) = posts::upsert(
+                conn,
+                &hub_artist_fixture("pixiv", "page-a", "page-painter", "Page Painter"),
+                &[],
+            )?;
+            let (sculptor_saved, _) = posts::upsert(
+                conn,
+                &hub_artist_fixture("fanbox", "page-b", "page-sculptor", "Page Sculptor"),
+                &[],
+            )?;
+            let painter = posts::get(conn, painter_saved)?.author.unwrap().id;
+            let sculptor = posts::get(conn, sculptor_saved)?.author.unwrap().id;
+            watches::create_with_author(
+                conn,
+                "Painter feed",
+                "https://x.com/page_painter/media",
+                10,
+                Some(painter),
+            )?;
+            watches::create_with_author(
+                conn,
+                "Sculptor feed",
+                "https://x.com/page_sculptor/media",
+                10,
+                Some(sculptor),
+            )?;
+            let (hidden_saved, _) = posts::upsert(
+                conn,
+                &hub_artist_fixture("telegram", "anon", "hidden:sender", "Hidden Sender"),
+                &[],
+            )?;
+            let hidden = posts::get(conn, hidden_saved)?.author.unwrap().id;
+            Ok((painter, sculptor, painter_saved, hidden))
+        })
+        .unwrap();
+    let hub = format!("/artists/{painter}");
+    // Link the accounts through the management API, exactly as the UI does.
+    let link = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "link"),
+        ("account_id", &sculptor.to_string()),
+    ]);
+    let linked = h.send(h.post(&format!("{hub}/accounts"), &link)).await;
+    assert_eq!(linked.status(), StatusCode::OK);
+
+    let page = h.page(&hub).await;
+    assert_eq!(page["can_edit_tags"], true);
+    assert_eq!(page["artist_tags"], serde_json::json!([]));
+    let names: Vec<&str> = page["watches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|watch| watch["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Painter feed", "Sculptor feed"]);
+    assert_eq!(page["watches"][0]["author_id"], painter);
+    assert_eq!(page["watches"][1]["author_id"], sculptor);
+
+    let form = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "replace_artist_tags"),
+        ("tags", "landscape, shared_source"),
+    ]);
+    let saved = h.send(h.post(&format!("{hub}/tags"), &form)).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(Harness::json(&saved)["location"], hub);
+    assert_eq!(Harness::message(&saved), "artist tags saved");
+
+    let page = h.page(&hub).await;
+    assert_eq!(
+        page["artist_tags"],
+        serde_json::json!(["landscape", "shared_source"])
+    );
+    // Grouping is for browsing: the other account keeps its own tag list.
+    let sculptor_page = h.page(&format!("/artists/{sculptor}")).await;
+    assert_eq!(sculptor_page["can_edit_tags"], true);
+    assert_eq!(sculptor_page["artist_tags"], serde_json::json!([]));
+    // The saved post inherits the artist tag with artist provenance.
+    let detail = h.page(&format!("/posts/{painter_saved}")).await;
+    let inherited = detail["post"]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tag| tag["name"] == "landscape")
+        .cloned()
+        .unwrap();
+    assert_eq!(inherited["artist"], true);
+
+    let clear = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "replace_artist_tags"),
+        ("tags", ""),
+    ]);
+    let cleared = h.send(h.post(&format!("{hub}/tags"), &clear)).await;
+    assert_eq!(cleared.status(), StatusCode::OK);
+    assert_eq!(h.page(&hub).await["artist_tags"], serde_json::json!([]));
+
+    // The anonymous account cannot carry tags and is not an artist page.
+    let refused = h.send(h.get(&format!("/artists/{hidden}"))).await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    let tags = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "replace_artist_tags"),
+        ("tags", "landscape"),
+    ]);
+    let refused = h
+        .send(h.post(&format!("/artists/{hidden}/tags"), &tags))
+        .await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn artist_watch_actions_add_attach_pause_and_detach_feeds() {
+    use nujijushi::db::{posts, watches};
+
+    let h = harness();
+    let (painter, sculptor, outsider) = h
+        .state
+        .db
+        .with(|conn| {
+            let mut author_id = |source, post_id, account, name| {
+                let (id, _) = posts::upsert(
+                    conn,
+                    &hub_artist_fixture(source, post_id, account, name),
+                    &[],
+                )?;
+                posts::get(conn, id).map(|post| post.author.unwrap().id)
+            };
+            let painter = author_id("pixiv", "watch-a", "watch-painter", "Watch Painter")?;
+            let sculptor = author_id("fanbox", "watch-b", "watch-sculptor", "Watch Sculptor")?;
+            let outsider = author_id("twitter", "watch-c", "watch-outsider", "Watch Outsider")?;
+            watches::create_with_author(
+                conn,
+                "Sculptor feed",
+                "https://x.com/watch_sculptor/media",
+                10,
+                Some(sculptor),
+            )?;
+            watches::create_with_author(
+                conn,
+                "Outsider feed",
+                "https://x.com/watch_outsider/media",
+                10,
+                Some(outsider),
+            )?;
+            watches::create(conn, "Loose feed", "https://x.com/watch_loose/media", 10)?;
+            Ok((painter, sculptor, outsider))
+        })
+        .unwrap();
+    let hub = format!("/artists/{painter}");
+    let feeds = format!("{hub}/watches");
+    // Group the painter and sculptor through the management API, as the UI does.
+    let link = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "link"),
+        ("account_id", &sculptor.to_string()),
+    ]);
+    let linked = h.send(h.post(&format!("{hub}/accounts"), &link)).await;
+    assert_eq!(linked.status(), StatusCode::OK);
+
+    // add: the name defaults to the URL itself when the form leaves it empty
+    let add = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "add"),
+        ("url", "https://x.com/watch_painter/media"),
+    ]);
+    let added = h.send(h.post(&feeds, &add)).await;
+    assert_eq!(added.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&added), "Watch added");
+    assert_eq!(Harness::json(&added)["location"], hub);
+    let duplicate = h.send(h.post(&feeds, &add)).await;
+    assert_eq!(duplicate.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&duplicate), "This feed is already watched");
+
+    let loose = h
+        .state
+        .db
+        .with(|conn| {
+            let watch = watches::list(conn)?
+                .into_iter()
+                .find(|watch| watch.name == "Loose feed")
+                .unwrap();
+            let painter_feed = watches::list(conn)?
+                .into_iter()
+                .find(|watch| watch.url == "https://x.com/watch_painter/media")
+                .unwrap();
+            assert_eq!(painter_feed.author_id, Some(painter));
+            assert_eq!(painter_feed.name, "https://x.com/watch_painter/media");
+            Ok(watch.id)
+        })
+        .unwrap();
+
+    let attach = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "attach"),
+        ("watch_id", &loose.to_string()),
+    ]);
+    let attached = h.send(h.post(&feeds, &attach)).await;
+    assert_eq!(attached.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&attached), "Watch attached to artist");
+    let again = h.send(h.post(&feeds, &attach)).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::message(&again),
+        "Watch already attached to this artist"
+    );
+    assert!(
+        !h.page("/artists").await["unassigned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|watch| watch["id"] == loose)
+    );
+
+    // pause and resume cover the whole linked group, not just the opened account
+    let pause = url_form(&[("csrf", &h.ws.csrf), ("action", "pause_all")]);
+    let paused = h.send(h.post(&feeds, &pause)).await;
+    assert_eq!(paused.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&paused), "3 watches paused");
+    h.state
+        .db
+        .with(|conn| {
+            for (url, enabled) in [
+                ("https://x.com/watch_painter/media", false),
+                ("https://x.com/watch_loose/media", false),
+                ("https://x.com/watch_sculptor/media", false),
+                ("https://x.com/watch_outsider/media", true),
+            ] {
+                let stored: bool = conn.query_row(
+                    "SELECT enabled FROM watched_sources WHERE url = ?1",
+                    [url],
+                    |row| row.get::<_, i64>(0).map(|flag| flag != 0),
+                )?;
+                assert_eq!(stored, enabled, "{url}");
+            }
+            Ok::<_, nujijushi::error::Error>(())
+        })
+        .unwrap();
+    let resume = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "resume_all"),
+        ("view", "sources"),
+    ]);
+    let resumed = h.send(h.post(&feeds, &resume)).await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&resumed), "3 watches resumed");
+    assert_eq!(
+        Harness::json(&resumed)["location"],
+        format!("{hub}?view=sources")
+    );
+
+    // detach returns the feed to the unassigned list; another artist cannot
+    let detach = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "detach"),
+        ("watch_id", &loose.to_string()),
+    ]);
+    let detached = h.send(h.post(&feeds, &detach)).await;
+    assert_eq!(detached.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&detached), "Watch detached from artist");
+    assert!(
+        h.page("/artists").await["unassigned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|watch| watch["id"] == loose)
+    );
+    let refused = h
+        .send(h.post(&format!("/artists/{outsider}/watches"), &detach))
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    let outsider_feed = h
+        .state
+        .db
+        .with(|conn| {
+            watches::list(conn)?
+                .into_iter()
+                .find(|watch| watch.name == "Outsider feed")
+                .map(|watch| watch.id)
+                .ok_or_else(|| nujijushi::error::Error::other("missing fixture"))
+        })
+        .unwrap();
+    let steal = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "attach"),
+        ("watch_id", &outsider_feed.to_string()),
+    ]);
+    let stolen = h.send(h.post(&feeds, &steal)).await;
+    assert_eq!(stolen.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        Harness::message(&stolen),
+        "This watch already belongs to another artist"
+    );
+    // A missing watch id never reaches the database as a change.
+    let missing = url_form(&[("csrf", &h.ws.csrf), ("action", "detach")]);
+    let refused = h.send(h.post(&feeds, &missing)).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn artist_hub_endpoints_reject_unauthorized_requests() {
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let artist = h
+        .state
+        .db
+        .with(|conn| {
+            let (saved, _) = posts::upsert(
+                conn,
+                &hub_artist_fixture("pixiv", "auth-a", "auth-artist", "Auth Artist"),
+                &[],
+            )?;
+            Ok(posts::get(conn, saved)?.author.unwrap().id)
+        })
+        .unwrap();
+    let guest = test_init_data(9, chrono::Utc::now().timestamp());
+    let login = h
+        .send(h.post("/app/session", &url_form(&[("init_data", &guest)])))
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let token = Harness::json(&login)["token"].as_str().unwrap();
+
+    let feeds = format!("/api/v1/artists/{artist}/watches");
+    let tags = format!("/api/v1/artists/{artist}/tags");
+    let add = url_form(&[
+        ("action", "add"),
+        ("url", "https://x.com/auth_artist/media"),
+    ]);
+    let replace = url_form(&[("action", "replace_artist_tags"), ("tags", "landscape")]);
+    for request in [
+        Request::get("/api/v1/artists").body(Body::empty()).unwrap(),
+        h.bearer("/api/v1/artists", token, None),
+        Request::post(&tags)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(replace.clone()))
+            .unwrap(),
+        h.bearer(&feeds, token, Some(&add)),
+        h.bearer(&tags, token, Some(&replace)),
+    ] {
+        assert_eq!(h.send(request).await.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let stale = url_form(&[
+        ("csrf", "stale"),
+        ("action", "add"),
+        ("url", "https://x.com/auth_artist/media"),
+    ]);
+    let refused = h
+        .send(h.post(&format!("/artists/{artist}/watches"), &stale))
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let stale = url_form(&[
+        ("csrf", "stale"),
+        ("action", "replace_artist_tags"),
+        ("tags", "landscape"),
+    ]);
+    let refused = h
+        .send(h.post(&format!("/artists/{artist}/tags"), &stale))
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        h.state
+            .db
+            .with(|conn| { nujijushi::db::watches::list(conn).map(|watches| watches.is_empty()) })
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn watch_creation_accepts_and_validates_an_artist_account() {
+    use nujijushi::db::{posts, watches};
+
+    let h = harness();
+    let (artist, hidden) = h
+        .state
+        .db
+        .with(|conn| {
+            let (saved, _) = posts::upsert(
+                conn,
+                &hub_artist_fixture("pixiv", "watched-a", "watched-painter", "Watched Painter"),
+                &[],
+            )?;
+            let artist = posts::get(conn, saved)?.author.unwrap().id;
+            let (hidden_saved, _) = posts::upsert(
+                conn,
+                &hub_artist_fixture("telegram", "anon", "hidden:sender", "Hidden Sender"),
+                &[],
+            )?;
+            let hidden = posts::get(conn, hidden_saved)?.author.unwrap().id;
+            Ok((artist, hidden))
+        })
+        .unwrap();
+
+    let form = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("name", "Assigned feed"),
+        ("url", "https://x.com/watched_painter/media"),
+        ("author_id", &artist.to_string()),
+    ]);
+    let created = h.send(h.post("/watches", &form)).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let stored = h
+        .state
+        .db
+        .with(|conn| {
+            watches::list(conn)?
+                .into_iter()
+                .find(|watch| watch.name == "Assigned feed")
+                .ok_or_else(|| nujijushi::error::Error::other("missing watch"))
+        })
+        .unwrap();
+    assert_eq!(stored.author_id, Some(artist));
+
+    let index = h.page("/artists").await;
+    assert!(index["unassigned"].as_array().unwrap().is_empty());
+    let listed = index["artists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == artist)
+        .cloned()
+        .unwrap();
+    assert_eq!(listed["watches"], 1);
+    assert_eq!(listed["watch_state"], "active");
+
+    for author_id in [hidden.to_string(), i64::MAX.to_string()] {
+        let form = url_form(&[
+            ("csrf", &h.ws.csrf),
+            ("name", "Refused feed"),
+            ("url", "https://x.com/refused_feed/media"),
+            ("author_id", &author_id),
+        ]);
+        let refused = h.send(h.post("/watches", &form)).await;
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{author_id}");
+    }
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| watches::list(conn).map(|watches| watches.len()))
+            .unwrap(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn an_import_and_queue_job_queues_the_new_post() {
     let h = harness();

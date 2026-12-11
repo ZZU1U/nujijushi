@@ -550,6 +550,62 @@ test('the Telegram admin can open an artist archive from a post', async ({ page 
   }
 })
 
+test('the Artists tab lists accounts and manages sources on the artist page', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const home = join(directory, 'artist-watch-app')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const artwork = join(directory, 'artist-watch-app-artwork')
+  await mkdir(artwork)
+  await writeFile(join(artwork, 'piece.png'), png(80))
+  await writeFile(join(artwork, 'post.json'), JSON.stringify({
+    id: 'watch-app-work', title: 'Watch app artwork', artist: 'Watch App Artist',
+    artist_id: 'watch-app-artist', source: 'pixiv',
+  }))
+  run('import', artwork)
+
+  const { child, url } = await startServer('', env)
+  try {
+    await stubTelegram(page, telegramInitData(1))
+    await page.goto(url + '/app')
+    await page.getByRole('link', { name: 'Artists', exact: true }).click()
+    await expect(page).toHaveURL(url + '/app/artists')
+    await expect(page.getByRole('heading', { name: 'Artists' })).toBeVisible()
+    const row = page.locator('[data-artist-row]').filter({ hasText: 'Watch App Artist' })
+    await expect(row).toBeVisible()
+    await expect(row).toContainText('Pixiv')
+    await expect(row).toContainText('No sources')
+    await row.click()
+    await expect(page).toHaveURL(url + '/app/artists/1')
+
+    const tags = page.getByRole('textbox', { name: 'Artist tag list' })
+    await tags.fill('mobile_artist_tag')
+    await page.getByRole('button', { name: 'Save artist tags' }).click()
+    await expect(page.locator('.artist-page-tags .post-chip').filter({ hasText: 'mobile_artist_tag' })).toBeVisible()
+
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Mobile feed')
+    await page.getByRole('textbox', { name: 'Feed URL' }).fill('https://x.com/mobile_watch_artist')
+    await page.getByRole('button', { name: 'Add source' }).click()
+    const watch = page.locator('[data-watch]').filter({ hasText: 'Mobile feed' })
+    await expect(watch.locator('.badge.source')).toHaveText('X')
+    await expect(watch.getByText('First check will consider up to 10 posts.')).toBeVisible()
+
+    await watch.getByRole('button', { name: 'Pause', exact: true }).click()
+    await expect(watch.getByText('Paused', { exact: true })).toBeVisible()
+    await watch.getByRole('button', { name: 'Resume', exact: true }).click()
+    await expect(watch.getByText('Paused', { exact: true })).toHaveCount(0)
+
+    await watch.getByRole('button', { name: 'Remove', exact: true }).click()
+    await expect(watch.getByText('Remove this watched source?')).toBeVisible()
+    await watch.getByRole('button', { name: 'Remove', exact: true }).click()
+    await expect(watch).toHaveCount(0)
+    await expect(page.getByText('No sources watched for this artist yet.')).toBeVisible()
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('saving post details and tags refreshes the open caption in place', async ({ page }) => {
   const template = join(directory, 'post-caption.j2')
   await writeFile(template, '{{ post.title }}\n{{ post.description }}\n{{ hashtags }}')

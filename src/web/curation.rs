@@ -10,7 +10,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::db::{self, duplicates, recurring, watches};
+use crate::db::{self, artists, duplicates, recurring, watches};
 use crate::error::{Error, Result};
 use crate::jobs;
 use crate::source::watch::Feed;
@@ -31,40 +31,49 @@ pub async fn watches_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Wat
     let watches = ws
         .app
         .db
-        .call(move |conn| {
-            watches::list(conn)?
-                .into_iter()
-                .map(|watch| {
-                    let job = watch
-                        .last_job_id
-                        .map(|id| db::jobs::get(conn, id))
-                        .transpose()?
-                        .flatten();
-                    // Legacy rows may predate a parser change; a bad URL must not
-                    // fail the whole list, it just renders without a provider.
-                    let source = Feed::parse(&watch.url)
-                        .map(|feed| feed.source())
-                        .unwrap_or("other");
-                    Ok(WatchView {
-                        id: watch.id,
-                        name: watch.name,
-                        url: watch.url,
-                        source,
-                        initial_batch: watch.initial_batch,
-                        enabled: watch.enabled,
-                        last_run_at: watch.last_run_at,
-                        next_run_at: if watch.enabled {
-                            watch.last_run_at.map(|at| at + chrono::Duration::days(1))
-                        } else {
-                            None
-                        },
-                        job: job.as_ref().map(|job| job_view(job, now)),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()
-        })
+        .call(move |conn| watch_views(conn, watches::list(conn)?, now))
         .await?;
     Ok(Json(WatchesPage { watches }))
+}
+
+/// The watch list rows every reader serves: newest job link, a provider label
+/// that survives a parser change, and the artist the feed is attached to.
+pub(super) fn watch_views(
+    conn: &Connection,
+    watches: Vec<watches::Watch>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<WatchView>> {
+    watches
+        .into_iter()
+        .map(|watch| {
+            let job = watch
+                .last_job_id
+                .map(|id| db::jobs::get(conn, id))
+                .transpose()?
+                .flatten();
+            // Legacy rows may predate a parser change; a bad URL must not
+            // fail the whole list, it just renders without a provider.
+            let source = Feed::parse(&watch.url)
+                .map(|feed| feed.source())
+                .unwrap_or("other");
+            Ok(WatchView {
+                id: watch.id,
+                name: watch.name,
+                url: watch.url,
+                source,
+                initial_batch: watch.initial_batch,
+                enabled: watch.enabled,
+                author_id: watch.author_id,
+                last_run_at: watch.last_run_at,
+                next_run_at: if watch.enabled {
+                    watch.last_run_at.map(|at| at + chrono::Duration::days(1))
+                } else {
+                    None
+                },
+                job: job.as_ref().map(|job| job_view(job, now)),
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -73,8 +82,14 @@ pub struct WatchForm {
     csrf: String,
     name: String,
     url: String,
+    /// Where the browser returns after the action; the artist hub by default.
+    #[serde(default)]
+    back: String,
     #[serde(default, deserialize_with = "super::forms::empty_as_none")]
     initial_batch: Option<u16>,
+    /// Artist hub pages attach a watched feed to one archive account.
+    #[serde(default, deserialize_with = "super::forms::empty_as_none")]
+    author_id: Option<i64>,
 }
 
 pub async fn create_watch(
@@ -98,10 +113,15 @@ pub async fn create_watch(
     let created = ws
         .app
         .db
-        .call(move |conn| watches::create(conn, &name, &feed.url, initial_batch))
+        .call(move |conn| {
+            if let Some(author_id) = form.author_id {
+                artists::get(conn, author_id)?;
+            }
+            watches::create_with_author(conn, &name, &feed.url, initial_batch, form.author_id)
+        })
         .await?;
     Ok(action_result(
-        "/watches",
+        action_back(&form.back),
         if created {
             "Watch added"
         } else {
@@ -149,6 +169,8 @@ pub async fn resolve_watch(
 pub struct CsrfForm {
     #[serde(default)]
     csrf: String,
+    #[serde(default)]
+    back: String,
 }
 
 pub async fn check_watch(
@@ -164,7 +186,7 @@ pub async fn check_watch(
         "A check is already active"
     };
     Ok(super::admin::accepted(
-        "/watches",
+        action_back(&form.back),
         message,
         queued.then_some(job).into_iter().collect(),
     ))
@@ -174,6 +196,8 @@ pub async fn check_watch(
 pub struct WatchToggle {
     #[serde(default)]
     csrf: String,
+    #[serde(default)]
+    back: String,
     action: WatchAction,
 }
 
@@ -196,7 +220,7 @@ pub async fn toggle_watch(
         .call(move |conn| watches::set_enabled(conn, id, enabled))
         .await?;
     Ok(action_result(
-        "/watches",
+        action_back(&form.back),
         if enabled {
             "Watch resumed"
         } else {
@@ -217,13 +241,22 @@ pub async fn remove_watch(
         .call(move |conn| watches::remove(conn, id, jobs::KIND_WATCH_CHECK))
         .await?;
     Ok(action_result(
-        "/watches",
+        action_back(&form.back),
         if removed {
             "Watch removed"
         } else {
             "Watch missing or a check is active"
         },
     ))
+}
+
+/// A watch action returns to the page it was started from. The watch screen is
+/// gone; anything that still posts without a `back` lands on the artist hub.
+fn action_back(raw: &str) -> &str {
+    match super::auth::local_page(raw) {
+        Some(_) => raw,
+        None => "/artists",
+    }
 }
 
 pub async fn duplicates_page(

@@ -33,4 +33,4 @@ For these supported sites, the importer looks up the site filename first and the
 
 ## Watching a creator
 
-A watch re-checks an artist page or a newest-first tag search on a schedule and imports new posts. Most watches use gallery-dl and the same cookie files as regular imports; native Pixiv and Pawchive watches do not, and Patreon discovers natively first and falls back to gallery-dl when needed. See [Watched sources](watches.md).
+A watched feed re-checks an artist page or a newest-first tag search on a schedule and imports new posts. Most feeds use gallery-dl and the same cookie files as regular imports; native Pixiv and Pawchive feeds do not, and Patreon discovers natively first and falls back to gallery-dl when needed. See [Artist sources](watches.md).

@@ -1,0 +1,4 @@
+-- MySQL DDL commits implicitly and `ALTER TABLE ... ADD COLUMN` cannot be
+-- retried. The column, its index and its foreign key are added in one guarded
+-- ALTER by the Rust upgrade step (artist_watches::ensure_mysql_watches_column)
+-- while the schema migration lock is held. This script stays empty on purpose.

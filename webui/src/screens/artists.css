@@ -1,0 +1,60 @@
+/* Artist index and watched-source panels (desktop and mobile admin). */
+
+.artist-index-list { list-style: none; margin: 0; padding: 0; }
+.artist-index-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35rem .8rem;
+  padding: .55rem 0;
+  border-top: 1px solid var(--line);
+  color: inherit;
+}
+.artist-index-row:last-child { border-bottom: 1px solid var(--line); }
+.artist-index-row:hover { background: var(--panel-raised, transparent); }
+.artist-index-main { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .7rem; min-width: 0; }
+.artist-index-main strong { overflow-wrap: anywhere; }
+.artist-index-counts { text-align: right; }
+
+.artist-unassigned { margin: .35rem 0; }
+.artist-unassigned > summary { cursor: pointer; font-weight: 600; }
+.artist-unassigned[open] > summary { margin-bottom: .35rem; }
+.artist-unassigned .artist-watch { padding: .5rem 0; border-top: 1px solid var(--line); }
+.artist-unassigned .artist-watch:first-child { border-top: 0; padding-top: 0; }
+
+.artist-watches-list { list-style: none; margin: .65rem 0 0; padding: 0; display: grid; gap: .55rem; }
+.artist-watch {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .45rem .9rem;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: .55rem .7rem;
+}
+.artist-watch-main { display: grid; gap: .3rem; min-width: min(18rem, 100%); flex: 1; }
+.artist-watch-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .3rem; }
+.artist-watch-bulk { display: flex; flex-wrap: wrap; gap: .3rem; }
+.artist-watch-add { margin: .35rem 0; }
+.watch-feed { display: inline-block; max-inline-size: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.watch-result-text { overflow-wrap: anywhere; }
+
+.artist-tags h2, .artist-watches h2 { margin-bottom: .35rem; }
+.artist-page-tags { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .7rem; }
+.artist-page-tags .post-chips { margin: 0 0 .35rem; }
+.artist-watches { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .7rem; }
+.artist-watches .artist-accounts-heading { margin-bottom: 0; }
+
+/* Phone app: stack the rows and keep the actions under their feed. */
+.app-artist-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem .7rem; }
+.app-artist-main { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; min-width: 0; }
+.app-artist-main strong { overflow-wrap: anywhere; }
+.artist-watch[data-mobile] { flex-direction: column; }
+.artist-watch[data-mobile] .artist-watch-actions { justify-content: flex-start; }
+.artist-watch[data-mobile] .watch-feed { max-inline-size: 100%; }
+.artist-attach { margin-top: .45rem; }
+.artist-attach[hidden] { display: none; }
+.artist-unassigned[data-mobile] .artist-watch { padding: .55rem 0; }

@@ -114,7 +114,7 @@ export function ArtistAccounts({ artistId, accounts, path, view, loading }: {
 }
 
 export function ArtistPlatform({ source }: { source: string }) {
-  return <Badge className={sourceClass(source)}>{sourceLabel(source)}</Badge>
+  return <Badge className={'source ' + sourceClass(source)}>{sourceLabel(source)}</Badge>
 }
 
 function AccountSummary({ account, current = false }: { account: ArtistAccount; current?: boolean }) {

@@ -15,6 +15,7 @@ import { PostDetail } from './screens/post_detail'
 import { QueueScreen, Queues } from './screens/queue'
 import { ImportScreen } from './screens/import'
 import { Jobs } from './screens/jobs'
+import { ArtistsIndex } from './screens/artists'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -22,6 +23,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 function sectionTitle(name: Route['name']): string {
   switch (name) {
     case 'dashboard': return 'Archive'
+    case 'artists': return 'Artists'
     case 'posts': return 'Posts'
     case 'post': return 'Post'
     case 'artist': return 'Artist archive'
@@ -37,6 +39,7 @@ function sectionTitle(name: Route['name']): string {
 function serverPath(route: Route): string {
   switch (route.name) {
     case 'dashboard': return '/'
+    case 'artists': return '/artists'
     case 'posts': return '/posts'
     case 'post': return '/posts/' + route.id
     case 'artist': return artistPath(route.id)
@@ -50,10 +53,11 @@ function serverPath(route: Route): string {
 
 const tabs: { path: string; label: string; match: string[] }[] = [
   { path: '/', label: 'Home', match: ['dashboard'] },
-  { path: '/posts', label: 'Posts', match: ['posts', 'post', 'artist'] },
+  { path: '/posts', label: 'Posts', match: ['posts', 'post'] },
   { path: '/queue', label: 'Queue', match: ['queues', 'queue'] },
   { path: '/import', label: 'Import', match: ['import'] },
   { path: '/jobs', label: 'Jobs', match: ['jobs'] },
+  { path: '/artists', label: 'Artists', match: ['artists', 'artist'] },
 ]
 
 export function Workspace({ session, onExpire, onSignOut }: {
@@ -200,6 +204,7 @@ function Screen({ route }: { route: Route }) {
       {(data) => <Queues data={data} />}
     </Resource>
   }
+  if (route.name === 'artists') return <ArtistsIndex />
   if (route.name === 'queue') return <QueueScreen id={route.id} />
   if (route.name === 'import') return <ImportScreen />
   if (route.name === 'jobs') return <Jobs />

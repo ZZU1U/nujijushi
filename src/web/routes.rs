@@ -21,7 +21,7 @@ use super::forms::{
 };
 use crate::db::{
     artists as artist_db, channels as channel_db, jobs as job_db, mirrors as mirror_db,
-    posts as post_db, prune as prune_db, queue as queue_db, tags as tag_db,
+    posts as post_db, prune as prune_db, queue as queue_db, tags as tag_db, watches as watch_db,
 };
 use crate::error::Error;
 use crate::model::{
@@ -62,7 +62,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/posts", get(posts_page).post(posts_bulk))
         .route("/posts/new", get(posts_new))
         .route("/posts/{id}", get(post_page).post(post_update))
+        .route("/artists", get(artists_index))
         .route("/artists/{id}", get(artist_page))
+        .route("/artists/{id}/tags", post(artist_tags_action))
+        .route("/artists/{id}/watches", post(artist_watches_action))
         .route(
             "/artists/{id}/accounts",
             get(artist_account_search).post(artist_account_action),
@@ -1148,6 +1151,11 @@ struct ArtistPageQuery {
 struct ArtistArchivePage {
     artist: ArtistView,
     accounts: Vec<ArtistView>,
+    /// Watched feeds attached to any account in the artist's group.
+    watches: Vec<WatchView>,
+    /// Shared artist tags, or null when the account cannot carry them.
+    artist_tags: Option<Vec<String>>,
+    can_edit_tags: bool,
     view: ArtistArchiveView,
     saved: Vec<PostCardView>,
     sources: Vec<ArtistSourceView>,
@@ -1175,6 +1183,7 @@ async fn artist_page(
     Query(query): Query<ArtistPageQuery>,
 ) -> WebResult<Json<ArtistArchivePage>> {
     let limit = query.limit.unwrap_or(24).clamp(1, 60);
+    let now = chrono::Utc::now();
     let page = ws
         .app
         .db
@@ -1182,6 +1191,22 @@ async fn artist_page(
             let tx = conn.transaction()?;
             let artist = artist_db::get(&tx, id)?;
             let accounts = artist_db::accounts(&tx, &artist)?;
+            let account_ids: Vec<i64> = accounts.iter().map(|account| account.id).collect();
+            let can_edit_tags = tag_db::is_taggable_artist(&artist.source, &artist.source_id);
+            let artist_tags = if can_edit_tags {
+                Some(tag_db::for_artist(&tx, artist.id)?)
+            } else {
+                None
+            };
+            let grouped_watches = watch_db::list(&tx)?
+                .into_iter()
+                .filter(|watch| {
+                    watch
+                        .author_id
+                        .is_some_and(|author| account_ids.contains(&author))
+                })
+                .collect::<Vec<_>>();
+            let watches = super::curation::watch_views(&tx, grouped_watches, now)?;
             let invalid_cursor =
                 || Error::invalid("Invalid artist archive cursor. Reload and try again.");
             let (saved, sources, next_cursor) = match query.view {
@@ -1239,6 +1264,9 @@ async fn artist_page(
             Ok(ArtistArchivePage {
                 artist: artist_view(&artist),
                 accounts: accounts.iter().map(artist_view).collect(),
+                watches,
+                artist_tags,
+                can_edit_tags,
                 view: query.view,
                 saved,
                 sources,
@@ -1319,6 +1347,236 @@ async fn artist_account_action(
         ArtistArchiveView::Sources => "?view=sources",
     };
     Ok(action_result(&format!("/artists/{id}{query}"), message))
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistIndexQuery {
+    #[serde(default)]
+    q: String,
+    cursor: Option<i64>,
+    limit: Option<i64>,
+}
+
+/// The Artists hub: identified archive accounts with what each holds, plus the
+/// watched feeds still waiting to be attached to an artist.
+async fn artists_index(
+    State(ws): State<Arc<WebState>>,
+    Query(query): Query<ArtistIndexQuery>,
+) -> WebResult<Json<ArtistIndexPage>> {
+    let limit = query.limit.unwrap_or(24).clamp(1, 60);
+    let search = query.q.trim().to_string();
+    let now = chrono::Utc::now();
+    let (rows, unassigned, next_cursor) = ws
+        .app
+        .db
+        .call(move |conn| {
+            let mut rows = artist_db::index(conn, &search, query.cursor, limit + 1)?;
+            let more = rows.len() > limit as usize;
+            rows.truncate(limit as usize);
+            let next_cursor = more.then(|| rows.last().map(|row| row.id)).flatten();
+            let mut loose = watch_db::unassigned(conn)?;
+            // Watch ids are sequential, so this stays newest first whatever
+            // ordering the storage layer happens to use.
+            loose.sort_by_key(|watch| std::cmp::Reverse(watch.id));
+            let unassigned = super::curation::watch_views(conn, loose, now)?;
+            Ok((rows, unassigned, next_cursor))
+        })
+        .await?;
+    let artists = rows
+        .into_iter()
+        .map(|row| ArtistIndexView {
+            id: row.id,
+            name: crate::model::display_author(row.name.as_deref(), row.handle.as_deref()),
+            source: row.source,
+            source_id: row.source_id,
+            url: artist_archive_url(row.url.as_deref()),
+            saved: row.saved,
+            source_records: row.source_records,
+            watches: row.watches,
+            watch_state: row.watch_state,
+        })
+        .collect();
+    Ok(Json(ArtistIndexPage {
+        artists,
+        unassigned,
+        next_cursor,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ArtistTagsAction {
+    ReplaceArtistTags,
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistTagsForm {
+    #[serde(default)]
+    csrf: String,
+    action: ArtistTagsAction,
+    #[serde(default)]
+    tags: String,
+}
+
+/// Replace the opened account's shared artist tags. Grouped accounts keep
+/// their own tags: linking is for browsing, not for merging curation.
+async fn artist_tags_action(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Form(form): Form<ArtistTagsForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    // The form carries an explicit action so future kinds stay additive; today
+    // this endpoint only replaces the opened account's list.
+    let ArtistTagsAction::ReplaceArtistTags = form.action;
+    let message = ws
+        .app
+        .db
+        .call(move |conn| {
+            let artist = artist_db::get(conn, id)?;
+            if !tag_db::is_taggable_artist(&artist.source, &artist.source_id) {
+                return Err(Error::invalid(
+                    "This artist has no identified account for shared tags",
+                ));
+            }
+            artist_db::replace_tags(conn, artist.id, &form.tags)?;
+            Ok("artist tags saved")
+        })
+        .await?;
+    Ok(action_result(&format!("/artists/{id}"), message))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ArtistWatchAction {
+    Add,
+    Attach,
+    Detach,
+    PauseAll,
+    ResumeAll,
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistWatchForm {
+    #[serde(default)]
+    csrf: String,
+    action: ArtistWatchAction,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default, deserialize_with = "forms::empty_as_none")]
+    initial_batch: Option<u16>,
+    #[serde(default)]
+    watch_id: Option<i64>,
+    #[serde(default)]
+    view: ArtistArchiveView,
+}
+
+/// Manage the watched feeds attached to one artist's accounts: start a new
+/// feed for them, take or return an unassigned one, or pause and resume the
+/// whole group's feeds.
+async fn artist_watches_action(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Form(form): Form<ArtistWatchForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let message = ws
+        .app
+        .db
+        .call(move |conn| {
+            let artist = artist_db::get(conn, id)?;
+            let accounts = artist_db::accounts(conn, &artist)?;
+            let account_ids: Vec<i64> = accounts.iter().map(|account| account.id).collect();
+            match form.action {
+                ArtistWatchAction::Add => {
+                    let feed = crate::source::watch::Feed::parse(&form.url)?;
+                    let mut name = form.name.trim().to_string();
+                    if name.is_empty() {
+                        // The artist hub has no separate resolve step: a bare
+                        // URL names the watch after its own display form.
+                        name = crate::source::display_import_target(&feed.url).into_owned();
+                        if name.chars().count() > 100 {
+                            name = name.chars().take(100).collect();
+                        }
+                    }
+                    let initial_batch = form.initial_batch.unwrap_or(10);
+                    if name.is_empty()
+                        || name.chars().count() > 100
+                        || !(1..=watch_db::MAX_INITIAL_BATCH).contains(&initial_batch)
+                    {
+                        return Err(Error::invalid(format!(
+                            "Enter a name of 1–100 characters and a first check limit from 1 to {}",
+                            watch_db::MAX_INITIAL_BATCH
+                        )));
+                    }
+                    let created = watch_db::create_with_author(
+                        conn,
+                        &name,
+                        &feed.url,
+                        initial_batch,
+                        Some(artist.id),
+                    )?;
+                    Ok(if created {
+                        "Watch added".to_string()
+                    } else {
+                        "This feed is already watched".to_string()
+                    })
+                }
+                ArtistWatchAction::Attach => {
+                    let watch_id = form
+                        .watch_id
+                        .ok_or_else(|| Error::invalid("Missing watch ID"))?;
+                    let watch = watch_db::get(conn, watch_id)?;
+                    match watch.author_id {
+                        None => {
+                            watch_db::set_author(conn, watch_id, Some(artist.id))?;
+                            Ok("Watch attached to artist".to_string())
+                        }
+                        Some(current) if account_ids.contains(&current) => {
+                            Ok("Watch already attached to this artist".to_string())
+                        }
+                        Some(_) => Err(Error::invalid(
+                            "This watch already belongs to another artist",
+                        )),
+                    }
+                }
+                ArtistWatchAction::Detach => {
+                    let watch_id = form
+                        .watch_id
+                        .ok_or_else(|| Error::invalid("Missing watch ID"))?;
+                    let watch = watch_db::get(conn, watch_id)?;
+                    if !watch
+                        .author_id
+                        .is_some_and(|author| account_ids.contains(&author))
+                    {
+                        return Err(Error::invalid("This watch does not belong to the artist"));
+                    }
+                    watch_db::set_author(conn, watch_id, None)?;
+                    Ok("Watch detached from artist".to_string())
+                }
+                ArtistWatchAction::PauseAll | ArtistWatchAction::ResumeAll => {
+                    let enabled = matches!(form.action, ArtistWatchAction::ResumeAll);
+                    let changed =
+                        watch_db::set_enabled_for_authors(conn, &account_ids, enabled)? as usize;
+                    let verb = if enabled { "resumed" } else { "paused" };
+                    // "watches" is irregular; count_label would say "watchs".
+                    let noun = if changed == 1 { "watch" } else { "watches" };
+                    Ok(if changed == 0 {
+                        format!("No watches to {verb}")
+                    } else {
+                        format!("{changed} {noun} {verb}")
+                    })
+                }
+            }
+        })
+        .await?;
+    let query = match form.view {
+        ArtistArchiveView::Saved => "",
+        ArtistArchiveView::Sources => "?view=sources",
+    };
+    Ok(action_result(&format!("/artists/{id}{query}"), &message))
 }
 
 async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<SettingsPage>> {

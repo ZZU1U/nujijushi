@@ -321,3 +321,109 @@ pub(crate) fn sources_in(
     })?
     .collect()
 }
+
+/// Replace one artist account's shared tag list. Validates the account through
+/// the same identified-artist rule the archive page uses, then delegates to the
+/// author-scoped tag replacement.
+pub(crate) fn replace_tags(conn: &mut Connection, author_id: i64, raw: &str) -> Result<()> {
+    get(conn, author_id)?;
+    super::tags::replace_artist_tags_for_author(conn, author_id, raw)
+}
+
+/// One identified account in the artist index, with the archive sizes and the
+/// pause state of the watches that follow it.
+pub(crate) struct ArtistIndexRow {
+    pub id: i64,
+    pub source: String,
+    pub source_id: String,
+    pub name: Option<String>,
+    pub handle: Option<String>,
+    pub url: Option<String>,
+    pub saved: i64,
+    pub source_records: i64,
+    pub watches: i64,
+    /// `none` (no watches), `active` (all enabled), `paused` (all disabled)
+    /// or `mixed`.
+    pub watch_state: &'static str,
+}
+
+/// Identified author accounts, newest first, one row per account (groups are
+/// not collapsed here). The caller pages by requesting `limit + 1` rows.
+pub(crate) fn index(
+    conn: &Connection,
+    search: &str,
+    cursor: Option<i64>,
+    limit: i64,
+) -> Result<Vec<ArtistIndexRow>> {
+    let dialect = conn.dialect();
+    let identified = identified_sql(dialect, "a.source", "a.source_id");
+    // Source identities are exact, even when MySQL compares its default text
+    // columns case- and accent-insensitively.
+    let sources = if dialect == Dialect::MySql {
+        "CAST(s.source AS BINARY) = CAST(a.source AS BINARY)
+          AND CAST(s.author_source_id AS BINARY) = CAST(a.source_id AS BINARY)"
+    } else {
+        "s.source = a.source AND s.author_source_id = a.source_id"
+    };
+    let mut clauses = vec![format!("({identified})")];
+    let mut values: Vec<Value> = Vec::new();
+    let query = search.trim();
+    if !query.is_empty() {
+        let like = dialect.like();
+        let escape = dialect.like_escape();
+        let search_at = values.len() + 1;
+        values.push(Value::Text(format!(
+            "%{}%",
+            super::posts::escape_like(query)
+        )));
+        clauses.push(format!(
+            "(a.name {like} ?{search_at} {escape} OR a.handle {like} ?{search_at} {escape}
+              OR a.source {like} ?{search_at} {escape} OR a.source_id {like} ?{search_at} {escape}
+              OR a.url {like} ?{search_at} {escape})"
+        ));
+    }
+    let cursor_at = values.len() + 1;
+    let cursor_sql = dialect.as_int(&format!("?{cursor_at}"));
+    values.push(cursor.map_or(Value::Null, Value::Integer));
+    let page_size = values.len() + 1;
+    values.push(Value::Integer(limit));
+    let sql = format!(
+        "SELECT a.id, a.source, a.source_id, a.name, a.handle, a.url,
+                (SELECT COUNT(*) FROM posts p WHERE p.author_id = a.id) AS saved,
+                (SELECT COUNT(*) FROM source_posts s WHERE {sources}) AS source_records,
+                (SELECT COUNT(*) FROM watched_sources w WHERE w.author_id = a.id) AS watches,
+                (SELECT COUNT(*) FROM watched_sources w
+                  WHERE w.author_id = a.id AND w.enabled = 1) AS active_watches
+         FROM authors a
+         WHERE {} AND ({cursor_sql} IS NULL OR a.id < {cursor_sql})
+         ORDER BY a.id DESC LIMIT ?{page_size}",
+        clauses.join(" AND ")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    stmt.query_map(values, |row| {
+        let watches: i64 = row.get("watches")?;
+        let active: i64 = row.get("active_watches")?;
+        let watch_state = if watches == 0 {
+            "none"
+        } else if active == watches {
+            "active"
+        } else if active == 0 {
+            "paused"
+        } else {
+            "mixed"
+        };
+        Ok(ArtistIndexRow {
+            id: row.get("id")?,
+            source: row.get("source")?,
+            source_id: row.get("source_id")?,
+            name: row.get("name")?,
+            handle: row.get("handle")?,
+            url: row.get("url")?,
+            saved: row.get("saved")?,
+            source_records: row.get("source_records")?,
+            watches,
+            watch_state,
+        })
+    })?
+    .collect()
+}

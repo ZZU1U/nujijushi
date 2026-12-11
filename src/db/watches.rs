@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use crate::db::sql::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use crate::db::sql::{
+    Connection, OptionalExtension, Row, TransactionBehavior, in_list, params, params_from_iter,
+    types::Value,
+};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::error::{Error, Result};
@@ -26,6 +29,8 @@ pub struct Watch {
     pub checkpoint: Option<DateTime<Utc>>,
     pub last_job_id: Option<i64>,
     pub last_run_at: Option<DateTime<Utc>>,
+    /// The archive artist account this feed follows, when it is known.
+    pub author_id: Option<i64>,
     pub(crate) pixiv_baselined: bool,
 }
 
@@ -39,12 +44,20 @@ fn from_row(row: &Row) -> Result<Watch> {
         checkpoint: get_ts(row, "checkpoint")?,
         last_job_id: row.get("last_job_id")?,
         last_run_at: get_ts(row, "last_run_at")?,
+        author_id: row.get("author_id")?,
         pixiv_baselined: row.get("pixiv_baselined")?,
     })
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<Watch>> {
     let mut stmt = conn.prepare("SELECT * FROM watched_sources ORDER BY name, id")?;
+    stmt.query_map([], from_row)?.collect::<Result<_>>()
+}
+
+/// Watches that no artist account owns yet.
+pub fn unassigned(conn: &Connection) -> Result<Vec<Watch>> {
+    let mut stmt =
+        conn.prepare("SELECT * FROM watched_sources WHERE author_id IS NULL ORDER BY name, id")?;
     stmt.query_map([], from_row)?.collect::<Result<_>>()
 }
 
@@ -59,15 +72,29 @@ pub fn get(conn: &Connection, id: i64) -> Result<Watch> {
 }
 
 pub fn create(conn: &Connection, name: &str, url: &str, initial_batch: u16) -> Result<bool> {
+    create_with_author(conn, name, url, initial_batch, None)
+}
+
+/// Create a watch, optionally owned by an archive artist account. The URL is
+/// the canonical feed form the caller already validated; only the account is
+/// checked here, because a bad id would otherwise fail at the foreign key.
+pub fn create_with_author(
+    conn: &Connection,
+    name: &str,
+    url: &str,
+    initial_batch: u16,
+    author_id: Option<i64>,
+) -> Result<bool> {
     if !(1..=MAX_INITIAL_BATCH).contains(&initial_batch) {
         return Err(Error::invalid(format!(
             "The first check limit must be between 1 and {MAX_INITIAL_BATCH}"
         )));
     }
+    ensure_author(conn, author_id)?;
     Ok(conn.execute(
-        "INSERT INTO watched_sources (name, url, initial_batch) VALUES (?1, ?2, ?3)
+        "INSERT INTO watched_sources (name, url, initial_batch, author_id) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (url) DO NOTHING",
-        params![name, url, initial_batch],
+        params![name, url, initial_batch, author_id],
     )? != 0)
 }
 
@@ -90,6 +117,51 @@ pub fn set_enabled(conn: &Connection, id: i64, enabled: bool) -> Result<()> {
         return Err(Error::NotFound(format!("watch {id}")));
     }
     Ok(())
+}
+
+/// Attach a watch to an artist account, or detach it with `None`.
+pub fn set_author(conn: &Connection, watch_id: i64, author_id: Option<i64>) -> Result<()> {
+    get(conn, watch_id)?;
+    ensure_author(conn, author_id)?;
+    conn.execute(
+        "UPDATE watched_sources SET author_id = ?2 WHERE id = ?1",
+        params![watch_id, author_id],
+    )?;
+    Ok(())
+}
+
+/// Pause or resume every watch owned by the given artist accounts. Returns the
+/// affected-row count the backend reports; unchanged rows count on SQLite and
+/// PostgreSQL but not on MySQL, so treat it as a confirmation, not an exact
+/// tally of state changes.
+pub fn set_enabled_for_authors(
+    conn: &Connection,
+    author_ids: &[i64],
+    enabled: bool,
+) -> Result<usize> {
+    let authors = in_list(1, author_ids.len());
+    let enabled_at = author_ids.len() + 1;
+    let mut values: Vec<Value> = author_ids.iter().map(|id| Value::Integer(*id)).collect();
+    values.push(Value::Integer(i64::from(enabled)));
+    conn.execute(
+        &format!("UPDATE watched_sources SET enabled = ?{enabled_at} WHERE author_id IN {authors}"),
+        params_from_iter(values),
+    )
+}
+
+fn ensure_author(conn: &Connection, author_id: Option<i64>) -> Result<()> {
+    let Some(author) = author_id else {
+        return Ok(());
+    };
+    let found: Option<i64> = conn
+        .query_row("SELECT id FROM authors WHERE id = ?1", [author], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    found
+        .is_some()
+        .then_some(())
+        .ok_or_else(|| Error::NotFound(format!("artist {author}")))
 }
 
 pub fn enqueue(conn: &mut Connection, watch_id: i64, kind: &str) -> Result<(i64, bool)> {

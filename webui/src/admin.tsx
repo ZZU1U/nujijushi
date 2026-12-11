@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  action, api, expired, friendly, type DashboardPage, type DuplicatesPage, type ImportPage, type Job,
+  action, api, expired, friendly, type ArtistsPage, type DashboardPage, type DuplicatesPage, type ImportPage, type Job,
   type JobsPage, type ChannelDeletePage, type ChannelEditPage, type ChannelsPage, type PostDeletePage, type PostDetailPage,
-  type PreviewPage, type QueuePage, type QueueStatus, type Session, type SettingsPage, type UsersPage, type WatchesPage
+  type PreviewPage, type QueuePage, type QueueStatus, type Session, type SettingsPage, type UsersPage
 } from './api'
 import { Actions, ActionForm, useActions, PageLink } from './ui'
 import { NavUnderline, useNavUnderline } from './components/NavUnderline'
@@ -11,6 +11,7 @@ import { Resource } from './resource'
 import { apiUrl, appPath, appUrl } from './paths'
 import { ACTION } from './labels'
 import { ArtistArchive } from './screens/artist_archive'
+import { Artists } from './screens/artists'
 import { Channels } from './screens/channels'
 import { ChannelDelete } from './screens/channel_delete'
 import { ChannelEdit } from './screens/channel_edit'
@@ -25,15 +26,14 @@ import { Preview } from './screens/preview'
 import { Queue } from './screens/queue'
 import { Settings } from './screens/settings'
 import { Users } from './screens/users'
-import { Watches } from './screens/watches'
 import './theme.css'
 import './admin.css'
 
 const nav = [
   ['/', 'dashboard'], ['/posts', 'posts'], ['/channels', 'channels'], ['/import', 'import'],
-  ['/watches', 'watched sources'], ['/users', 'users'], ['/settings', 'settings'], ['/jobs', 'jobs'],
+  ['/artists', 'artists'], ['/users', 'users'], ['/settings', 'settings'], ['/jobs', 'jobs'],
 ]
-const localRoute = /^(?:\/|\/(?:login|posts(?:\/\d+(?:\/delete)?)?|artists\/\d+|channels(?:\/\d+\/(?:edit|queue|preview|delete))?|jobs|import|users|watches|duplicates|settings))$/
+const localRoute = /^(?:\/|\/(?:login|posts(?:\/\d+(?:\/delete)?)?|artists(?:\/\d+)?|channels(?:\/\d+\/(?:edit|queue|preview|delete))?|jobs|import|users|duplicates|settings))$/
 const current = () => (appPath(location.pathname) ?? '/') + location.search + location.hash
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const loginUrl = (path: string) => '/login?next=' + encodeURIComponent(path)
@@ -141,7 +141,7 @@ function Screen({ path, grids }: { path: string; grids: Map<string, GridSnapshot
     return <Resource<JobsPage> path={'/jobs?' + params.toString()} initialJobs={(data) => data.jobs}>{(data) => <Jobs data={data} />}</Resource>
   }
   if (route === '/import') return <Resource<ImportPage> path="/import?limit=10" initialJobs={(data) => data.jobs}>{(data) => <Import data={data} />}</Resource>
-  if (route === '/watches') return <Resource<WatchesPage> path={endpoint} initialJobs={(data) => data.watches.map((watch) => watch.job)}>{(data, reload) => <Watches data={data} reload={reload} />}</Resource>
+  if (route === '/artists') return <Resource<ArtistsPage> path={endpoint} initialJobs={(data) => data.unassigned.flatMap((watch) => watch.job ? [watch.job] : [])}>{(data, reload) => <Artists data={data} reload={reload} path={route + url.search} />}</Resource>
   if (route === '/duplicates') return <Resource<DuplicatesPage> path={endpoint}>{(data) => <Duplicates data={data} />}</Resource>
   if (route === '/users') return <Resource<UsersPage> path={endpoint}>{(data) => <Users data={data} />}</Resource>
   if (route === '/settings') return <Resource<SettingsPage> path={endpoint}>{(data) => <Settings data={data} />}</Resource>
@@ -274,8 +274,9 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
   }
 
   const pathname = path.split(/[?#]/)[0]
+  const artistIndex = pathname === '/artists'
   const artist = pathname.startsWith('/artists/')
-  const tab = pathname === '/duplicates' || artist ? '/posts' : '/' + (pathname.split('/')[1] ?? '')
+  const tab = pathname === '/duplicates' ? '/posts' : artistIndex || artist ? '/artists' : '/' + (pathname.split('/')[1] ?? '')
   const section = artist ? 'artist archive' : tab === '/' ? 'dashboard' : tab.slice(1)
   const navUnderline = useNavUnderline<HTMLElement>(tab)
   const mainRef = useRef<HTMLElement>(null)

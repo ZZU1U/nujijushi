@@ -259,6 +259,29 @@ pub(super) struct WatchesPage {
     pub watches: Vec<WatchView>,
 }
 
+/// One page of the Artists hub: archive accounts with their post, source and
+/// watch counts, plus the watched feeds still waiting for an artist.
+#[derive(Serialize)]
+pub(super) struct ArtistIndexPage {
+    pub artists: Vec<ArtistIndexView>,
+    pub unassigned: Vec<WatchView>,
+    pub next_cursor: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub(super) struct ArtistIndexView {
+    pub id: i64,
+    pub name: String,
+    pub source: String,
+    pub source_id: String,
+    pub url: Option<String>,
+    pub saved: i64,
+    pub source_records: i64,
+    pub watches: i64,
+    /// "none", "active", "paused" or "mixed" for grouped accounts.
+    pub watch_state: &'static str,
+}
+
 #[derive(Serialize)]
 pub(super) struct DuplicatesPage {
     pub pairs: Vec<DuplicatePair>,
@@ -325,6 +348,8 @@ pub(super) struct WatchView {
     pub source: &'static str,
     pub initial_batch: u16,
     pub enabled: bool,
+    /// The artist account this feed is attached to, if any.
+    pub author_id: Option<i64>,
     pub last_run_at: Option<chrono::DateTime<chrono::Utc>>,
     pub next_run_at: Option<chrono::DateTime<chrono::Utc>>,
     pub job: Option<JobView>,

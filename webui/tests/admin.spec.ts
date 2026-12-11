@@ -481,22 +481,38 @@ test('the admin works at a nested URL prefix', async ({ page }) => {
   }
 })
 
-test('FANBOX creator links share a watch that checks automatically and shows its last run', async ({ page }) => {
-  await signIn(page, '/watches')
+async function openWatchArtist(page: Page, title: string) {
+  const id = await browserPostWithSource(title, {
+    artist: 'Watch Artist', artist_id: 'watch-artist', artist_url: 'https://example.com/watch-artist',
+  })
+  await signIn(page, '/posts/' + id)
+  await page.getByRole('link', { name: 'Artist archive', exact: true }).click()
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    return Number(db.prepare("SELECT id FROM authors WHERE source_id = 'watch-artist'").get()!.id)
+  } finally {
+    db.close()
+  }
+}
+
+test('an artist page adds a FANBOX source that checks automatically and shows its last run', async ({ page }) => {
+  await openWatchArtist(page, 'FANBOX watch artwork')
   const watchName = 'Paper Bird FANBOX'
   const name = page.getByRole('textbox', { name: 'Name', exact: true })
   const url = page.getByRole('textbox', { name: 'Feed URL' })
   const limit = page.getByRole('spinbutton', { name: 'First check limit' })
-  const add = page.getByRole('button', { name: 'Add watch' })
+  const add = page.getByRole('button', { name: 'Add source' })
   await expect(limit).toHaveAttribute('max', '3000')
   await expect(limit).toHaveValue('10')
   await name.fill(watchName)
   await url.fill('https://www.fanbox.cc/@paper-bird/')
   await add.click()
-  const watch = page.locator('tr[data-watch]').filter({ hasText: watchName })
+  const watch = page.locator('[data-watch]').filter({ hasText: watchName })
   await expect(watch.locator('.badge.source')).toHaveText('FANBOX')
   await expect(watch.getByRole('link')).toHaveAttribute('href', 'https://paper-bird.fanbox.cc/posts')
-  await expect(watch.locator('time').first()).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/, { timeout: 20000 })
+  // The scheduler picks up the new feed within one 15 s pass, and the row
+  // refreshes on the panel's active-job poll; give both time to land.
+  await expect(watch.locator('time').first()).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/, { timeout: 40000 })
   await expect(watch.getByText('0 added · 0 skipped (already archived) · 0 failed · 0 pending')).toBeVisible()
   await expect(watch.getByRole('button', { name: 'Check now' })).toBeEnabled()
   await name.fill('Same FANBOX feed')
@@ -506,17 +522,17 @@ test('FANBOX creator links share a watch that checks automatically and shows its
   await expect(watch).toHaveCount(1)
 })
 
-test('Pawchive post links share a watch for the creator', async ({ page }) => {
-  await signIn(page, '/watches')
+test('an artist page shares a Pawchive post link as a watch for its creator', async ({ page }) => {
+  await openWatchArtist(page, 'Pawchive watch artwork')
   const watchName = 'Pawchive Creator'
   const name = page.getByRole('textbox', { name: 'Name', exact: true })
   const url = page.getByRole('textbox', { name: 'Feed URL' })
-  const add = page.getByRole('button', { name: 'Add watch' })
+  const add = page.getByRole('button', { name: 'Add source' })
   await expect(page.getByText('Pawchive creator pages', { exact: false })).toBeVisible()
   await name.fill(watchName)
   await url.fill('https://pawchive.pw/patreon/user/2339026/post/176707628')
   await add.click()
-  const watch = page.locator('tr[data-watch]').filter({ hasText: watchName })
+  const watch = page.locator('[data-watch]').filter({ hasText: watchName })
   await expect(watch.locator('.badge.source')).toHaveText('Pawchive')
   await expect(watch.getByRole('link')).toHaveAttribute('href', 'https://pawchive.pw/patreon/user/2339026')
   await name.fill('Same Pawchive creator')
@@ -527,10 +543,10 @@ test('Pawchive post links share a watch for the creator', async ({ page }) => {
 })
 
 test('watched sources label every provider with its own colour', async ({ page }) => {
-  await signIn(page, '/watches')
+  await openWatchArtist(page, 'Colour watch artwork')
   const name = page.getByRole('textbox', { name: 'Name', exact: true })
   const url = page.getByRole('textbox', { name: 'Feed URL' })
-  const add = page.getByRole('button', { name: 'Add watch' })
+  const add = page.getByRole('button', { name: 'Add source' })
   const sources = [
     ['Colour check X', 'https://x.com/colour_check'],
     ['Colour check Bluesky', 'https://bsky.app/profile/colour-check.bsky.social/media'],
@@ -539,14 +555,119 @@ test('watched sources label every provider with its own colour', async ({ page }
     await name.fill(watchName)
     await url.fill(feedUrl)
     await add.click()
-    await expect(page.getByText('Watch added')).toBeVisible()
+    // The form remounts after each save; the row is the reliable sync point
+    // (the 'Watch added' notice can still be the previous add's).
+    await expect(page.locator('[data-watch]').filter({ hasText: watchName })).toBeVisible()
   }
-  const chip = (watchName: string) => page.locator('tr[data-watch]').filter({ hasText: watchName }).locator('.badge.source')
+  const chip = (watchName: string) => page.locator('[data-watch]').filter({ hasText: watchName }).locator('.badge.source')
   await expect(chip('Colour check X')).toHaveText('X')
   await expect(chip('Colour check Bluesky')).toHaveText('Bluesky')
   const colours = await Promise.all(['Colour check X', 'Colour check Bluesky'].map(async (watchName) =>
     chip(watchName).evaluate((node) => getComputedStyle(node).color)))
   expect(colours[0]).not.toBe(colours[1])
+})
+
+test('the artists index searches accounts and shows watched-source state', async ({ page }) => {
+  await signIn(page, '/artists')
+  const row = page.locator('[data-artist-row]').filter({ hasText: 'Watch Artist' })
+  await expect(row).toBeVisible()
+  await expect(row).toContainText('Local')
+  await expect(row).toContainText('saved post')
+  await expect(row.locator('.badge.green')).toHaveText('Watching')
+  await expect(page.getByText('Sources without an artist')).toHaveCount(0)
+
+  const search = page.getByRole('searchbox', { name: 'Search artists' })
+  await search.fill('Watch Artist')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page).toHaveURL(base + '/artists?q=Watch+Artist')
+  await expect(page.locator('[data-artist-row]')).toHaveCount(1)
+  await page.getByRole('link', { name: 'Clear', exact: true }).click()
+  await expect(page).toHaveURL(base + '/artists')
+  // Clear returns to the unfiltered first page. 'Some Artist' is not asserted
+  // here: that fixture never carried an account id, so it is deliberately not
+  // an identified artist and stays out of the index.
+  await expect(page.locator('[data-artist-row]').filter({ hasText: 'Watch Artist' })).toBeVisible()
+})
+
+test('a source without an artist is attached from the artists index', async ({ page }) => {
+  await signIn(page, '/artists')
+  const session = await (await page.request.get(base + '/api/v1/session')).json() as { csrf: string }
+  const created = await page.request.post(base + '/api/v1/watches', {
+    form: { name: 'Loose feed', url: 'https://x.com/loose_artist', csrf: session.csrf },
+  })
+  expect(created.status()).toBe(200)
+  await page.reload()
+
+  const panel = page.locator('.artist-unassigned')
+  await expect(panel).toBeVisible()
+  const row = panel.locator('[data-watch]').filter({ hasText: 'Loose feed' })
+  await expect(row.locator('.badge.source')).toHaveText('X')
+  await row.getByRole('button', { name: 'Attach', exact: true }).click()
+  await page.getByRole('searchbox', { name: 'Search artists to attach' }).fill('Watch Artist')
+  await row.getByRole('button', { name: 'Search', exact: true }).click()
+  const match = page.locator('[data-artist-attach-match]').filter({ hasText: 'Watch Artist' })
+  await expect(match).toHaveCount(1)
+  await match.getByRole('button', { name: 'Attach', exact: true }).click()
+
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    const artistId = Number(db.prepare("SELECT id FROM authors WHERE source_id = 'watch-artist'").get()!.id)
+    await expect(page).toHaveURL(new RegExp('/artists/' + artistId + '($|\\?)'))
+  } finally {
+    db.close()
+  }
+  await expect(page.locator('[data-watch]').filter({ hasText: 'Loose feed' })).toBeVisible()
+  await page.goto(base + '/artists')
+  await expect(page.locator('.artist-unassigned').locator('[data-watch]').filter({ hasText: 'Loose feed' })).toHaveCount(0)
+})
+
+test('artist page actions pause, check, detach, and remove sources', async ({ page }) => {
+  await openWatchArtist(page, 'Watch actions artwork')
+  const addFeed = async (feedName: string, feedUrl: string) => {
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill(feedName)
+    await page.getByRole('textbox', { name: 'Feed URL' }).fill(feedUrl)
+    await page.getByRole('button', { name: 'Add source' }).click()
+    // The add form remounts to clear itself after each save; wait for the row
+    // so the next fill cannot race the previous request and get dropped.
+    const row = page.locator('[data-watch]').filter({ hasText: feedName })
+    await expect(row).toBeVisible()
+    return row
+  }
+  const removeFeed = await addFeed('Remove me feed', 'https://x.com/remove_me_artist')
+  const detachFeed = await addFeed('Detach me feed', 'https://x.com/detach_me_artist')
+  await expect(removeFeed.locator('.badge.source')).toHaveText('X')
+
+  await removeFeed.getByRole('button', { name: 'Pause', exact: true }).click()
+  // Exact match: the row also shows "Pause" beside a "Detach" action, and the
+  // case-insensitive substring "PauseD" would otherwise always match.
+  await expect(removeFeed.getByText('Paused', { exact: true })).toBeVisible()
+  await expect(removeFeed.getByRole('button', { name: 'Check now' })).toBeDisabled()
+  await removeFeed.getByRole('button', { name: 'Resume', exact: true }).click()
+  await expect(removeFeed.getByText('Paused', { exact: true })).toHaveCount(0)
+
+  await detachFeed.getByRole('button', { name: 'Check now' }).click()
+  await expect(page.getByText('Watch check queued')).toBeVisible()
+  await expect(detachFeed.getByRole('button', { name: 'Check now' })).toBeEnabled({ timeout: 20000 })
+
+  await page.getByRole('button', { name: 'Pause all' }).click()
+  await expect(removeFeed.getByText('Paused', { exact: true })).toBeVisible()
+  await expect(detachFeed.getByText('Paused', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Resume all' }).click()
+  await expect(removeFeed.getByText('Paused', { exact: true })).toHaveCount(0)
+  await expect(detachFeed.getByText('Paused', { exact: true })).toHaveCount(0)
+
+  page.once('dialog', (dialog) => void dialog.accept())
+  await removeFeed.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(removeFeed).toHaveCount(0)
+
+  await detachFeed.getByRole('button', { name: 'Detach', exact: true }).click()
+  await expect(detachFeed).toHaveCount(0)
+  await page.goto(base + '/artists')
+  const unassigned = page.locator('.artist-unassigned').locator('[data-watch]').filter({ hasText: 'Detach me feed' })
+  await expect(unassigned).toBeVisible()
+  page.once('dialog', (dialog) => void dialog.accept())
+  await unassigned.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(unassigned).toHaveCount(0)
 })
 
 test('new imports are offered with a button instead of moving the grid', async ({ page }) => {
@@ -945,7 +1066,7 @@ for (const width of [390, 1440]) test('every admin screen fits a ' + width + 'px
   await page.setViewportSize({ width, height: 844 })
   await signIn(page, '/')
   const routes = ['/', '/posts', '/posts/1', '/posts/1/delete', '/duplicates', '/channels',
-    '/channels/1/edit', '/settings', '/channels/1/queue', '/channels/1/preview', '/import', '/jobs', '/watches', '/users']
+    '/channels/1/edit', '/settings', '/channels/1/queue', '/channels/1/preview', '/import', '/jobs', '/artists', '/users']
   for (const path of routes) {
     await page.goto(base + path)
     await expect(page.locator('.admin-shell main :is(h1, h2, form)').first(), { message: path }).toBeAttached()

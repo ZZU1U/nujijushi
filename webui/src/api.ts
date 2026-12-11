@@ -48,8 +48,21 @@ export interface ArtistSourceRecord {
   id: number; source: string; source_id: string; title: string | null; url: string | null; rating: string
   imported_at: string; archive_only: boolean; saved_post_id: number | null
 }
+export interface Watch {
+  id: number; name: string; url: string; source: string; initial_batch: number; enabled: boolean
+  last_run_at: string | null; next_run_at: string | null; job: Job | null
+}
+export interface ArtistIndexEntry {
+  id: number; name: string; source: string; source_id: string; url: string | null
+  saved: number; source_records: number; watches: number
+  watch_state: 'none' | 'active' | 'paused' | 'mixed'
+}
+export interface ArtistsPage {
+  artists: ArtistIndexEntry[]; unassigned: Watch[]; next_cursor: number | null
+}
 export interface ArtistArchivePage {
   artist: ArtistAccount; accounts: ArtistAccount[]
+  watches: Watch[]; artist_tags: string[] | null; can_edit_tags: boolean
   view: ArtistArchiveView; saved: Card[]; sources: ArtistSourceRecord[]; next_cursor: string | null
 }
 export interface PostFilters {
@@ -229,9 +242,6 @@ export interface ImportPage extends JobsPage {
   channels?: ChannelChoice[]
   /** [import] create_saved_post; absent means on (older payloads and test fixtures). */
   create_saved_post?: boolean
-}
-export interface WatchesPage {
-  watches: { id: number; name: string; url: string; source: string; initial_batch: number; enabled: boolean; last_run_at: string | null; next_run_at: string | null; job: Job | null }[]
 }
 export interface DuplicatePost {
   id: number; title: string | null; artist: string; source: string; url: string | null; state: string

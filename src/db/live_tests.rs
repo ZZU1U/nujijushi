@@ -49,7 +49,7 @@ fn unique() -> String {
 
 fn smoke(db: &Db, backend: &str) {
     assert!(
-        db.schema_version().unwrap() >= 4,
+        db.schema_version().unwrap() >= 5,
         "{backend} schema version"
     );
 
@@ -441,6 +441,70 @@ fn assert_artist_archive(
         row.get::<_, i64>(0)
     })?;
     assert_eq!(left, 0, "the dissolved group is removed");
+
+    // A watch owned by the artist account pages the index, pauses as a set,
+    // and detaches without touching the feed itself.
+    let watch_url = format!("https://x.com/smoke-artist-{suffix}/media");
+    assert!(watches::create_with_author(
+        conn,
+        "Smoke artist watch",
+        &watch_url,
+        10,
+        Some(artist.id)
+    )?);
+    let owned = watches::list(conn)?
+        .into_iter()
+        .find(|watch| watch.url == watch_url)
+        .expect("stored watch");
+    assert_eq!(owned.author_id, Some(artist.id));
+    let indexed = |conn: &sql::Connection<'_>| -> Result<_> {
+        Ok(artists::index(conn, "Smoke", None, 60)?
+            .into_iter()
+            .find(|row| row.id == artist.id)
+            .expect("indexed artist"))
+    };
+    let row = indexed(conn)?;
+    assert_eq!(row.saved, 1);
+    assert_eq!(row.source_records, 2);
+    assert_eq!(row.watches, 1);
+    assert_eq!(row.watch_state, "active");
+    assert_eq!(
+        watches::set_enabled_for_authors(conn, &[artist.id], false)?,
+        1
+    );
+    assert_eq!(indexed(conn)?.watch_state, "paused");
+
+    // The index cursor pages accounts newest first. The fixture seeds several
+    // other "Smoke"-named accounts (the exact-identity variants), so the row
+    // after the cursor only has to be strictly older than the cursor.
+    let newest = artists::index(conn, "Smoke", None, 1)?;
+    assert_eq!(newest[0].id, second_author.id);
+    let older = artists::index(conn, "Smoke", Some(second_author.id), 1)?;
+    assert!(!older.is_empty(), "a page remains after the newest account");
+    assert!(
+        older[0].id < second_author.id,
+        "cursor pages older accounts"
+    );
+
+    watches::set_author(conn, owned.id, None)?;
+    conn.execute(
+        "INSERT INTO watched_sources (name, url, initial_batch)
+         VALUES (?1, ?2, 10)",
+        params![
+            format!("Unassigned watch {suffix}"),
+            format!("https://x.com/unassigned-{suffix}/media")
+        ],
+    )?;
+    let unassigned = watches::unassigned(conn)?;
+    assert!(unassigned.iter().any(|watch| watch.id == owned.id));
+    assert!(
+        unassigned
+            .iter()
+            .any(|watch| watch.url.ends_with(&format!("unassigned-{suffix}/media")))
+    );
+    let row = indexed(conn)?;
+    assert_eq!(row.watches, 0);
+    assert_eq!(row.watch_state, "none");
     Ok(())
 }
 

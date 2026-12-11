@@ -116,11 +116,11 @@ fn ui_page(path: &str) -> bool {
         path,
         "/" | "/login"
             | "/posts"
+            | "/artists"
             | "/channels"
             | "/jobs"
             | "/import"
             | "/duplicates"
-            | "/watches"
             | "/users"
             | "/settings"
     ) || match path.split('/').collect::<Vec<_>>().as_slice() {
@@ -294,6 +294,7 @@ mod tests {
             "/posts/7",
             "/posts/7/delete",
             "/artists/7",
+            "/artists",
             "/channels",
             "/channels/7/edit",
             "/channels/7/queue",
@@ -302,7 +303,6 @@ mod tests {
             "/jobs",
             "/import",
             "/duplicates",
-            "/watches",
             "/users",
             "/settings",
         ] {
@@ -311,6 +311,8 @@ mod tests {
         for path in [
             "/posts/abc",
             "/artists/abc",
+            // the watched-feeds screen moved into the Artists hub
+            "/watches",
             "/channels/abc/edit",
             "/channels/7/delete/more",
             "/setup",

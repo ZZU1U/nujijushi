@@ -254,25 +254,35 @@ pub(crate) fn for_artist(conn: &Connection, author_id: i64) -> Result<Vec<String
 }
 
 pub(crate) fn replace_artist_tags(conn: &mut Connection, post_id: i64, raw: &str) -> Result<()> {
+    let author = conn
+        .query_row(
+            "SELECT a.id, a.source, a.source_id FROM posts p
+             JOIN authors a ON a.id = p.author_id WHERE p.id = ?1",
+            [post_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (author_id, _, _) = author
+        .filter(|(_, source, source_id)| is_taggable_artist(source, source_id))
+        .ok_or_else(|| crate::error::Error::invalid("This post has no identified artist"))?;
+    replace_artist_tags_for_author(conn, author_id, raw)
+}
+
+/// Replace one artist account's tag list directly, without going through a
+/// post. The caller has already resolved and validated the account.
+pub(crate) fn replace_artist_tags_for_author(
+    conn: &mut Connection,
+    author_id: i64,
+    raw: &str,
+) -> Result<()> {
     let tags = parse_tag_input(raw)?;
     super::transaction(conn, |conn| {
-        let author = conn
-            .query_row(
-                "SELECT a.id, a.source, a.source_id FROM posts p
-             JOIN authors a ON a.id = p.author_id WHERE p.id = ?1",
-                [post_id],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let (author_id, _, _) = author
-            .filter(|(_, source, source_id)| is_taggable_artist(source, source_id))
-            .ok_or_else(|| crate::error::Error::invalid("This post has no identified artist"))?;
         let mut aliases = load_aliases(conn)?;
         for name in for_artist(conn, author_id)? {
             aliases.remove(&name);

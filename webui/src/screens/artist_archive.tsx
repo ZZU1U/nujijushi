@@ -3,9 +3,12 @@ import type { ArtistArchivePage, ArtistArchiveView, ArtistSourceRecord, Card } f
 import { AppLink, AppThumb } from '../app/components'
 import { AiGeneratedBadge } from '../components/AiGenerated'
 import { ArtistAccounts, ArtistPlatform } from '../components/ArtistAccounts'
+import { ArtistPageTags } from '../components/ArtistPageTags'
+import { ArtistWatchSources } from '../components/ArtistWatchSources'
 import { Badge } from '../components/Badge'
 import { PageLink } from '../components/PageLink'
 import { Thumbnail } from '../components/Thumbnail'
+import { Actions, useActions } from '../ui'
 import { postStateLabel, ratingLabel, sourceLabel } from '../labels'
 import { Resource } from '../resource'
 import { postPath } from '../routes'
@@ -20,6 +23,9 @@ function ArchiveLink({ href, mobile, ...props }: ComponentProps<'a'> & { href: s
 export function ArtistArchive({ path, search, mobile = false, canViewThumbnails = true }: {
   path: string; search: string; mobile?: boolean; canViewThumbnails?: boolean
 }) {
+  // The shells provide a no-op refresh; panels on this page need the archive
+  // resource's own reload when an action lands back on the same URL.
+  const shell = useActions()
   const params = new URLSearchParams(search)
   const view: ArtistArchiveView = params.get('view') === 'sources' ? 'sources' : 'saved'
   const cursor = params.get('cursor')
@@ -34,10 +40,10 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
 
   return <div className="artist-archive" data-mobile={mobile || undefined}>
     <ArchiveLink href="/posts" mobile={mobile} className="hint">← Posts</ArchiveLink>
-    <Resource<ArtistArchivePage> path={archiveHref(view, cursor)}>{(data, _, current) => {
+    <Resource<ArtistArchivePage> path={archiveHref(view, cursor)}>{(data, reload, current) => {
       const artist = data.artist
       const profile = externalUrl(artist.url)
-      return <>
+      return <Actions.Provider value={{ ...shell, refresh: () => { void reload() } }}>
         <header className="artist-archive-heading">
           <span className="hint">Artist archive</span>
           <h1>{artist.name}</h1>
@@ -48,6 +54,10 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
         </header>
         <ArtistAccounts key={artist.id} artistId={artist.id} accounts={data.accounts}
           path={path} view={view} loading={!current} />
+        <ArtistPageTags artistId={artist.id} artistName={artist.name} artistTags={data.artist_tags}
+          canEditTags={data.can_edit_tags} mobile={mobile} />
+        <ArtistWatchSources artistId={artist.id} watches={data.watches} view={view} mobile={mobile}
+          reload={reload} />
         <nav className="artist-archive-tabs" aria-label="Artist archive views">
           <ArchiveLink mobile={mobile} href={archiveHref('saved')}
             aria-current={view === 'saved' ? 'page' : undefined}>Saved posts</ArchiveLink>
@@ -73,7 +83,7 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
               href={archiveHref(view, data.next_cursor)} rel="next">Next page</ArchiveLink>}
           </nav>}
         </>}
-      </>
+      </Actions.Provider>
     }}</Resource>
   </div>
 }

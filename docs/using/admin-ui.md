@@ -8,7 +8,7 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). On s
 
 ## Pages
 
-Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve, reject, mark NSFW/SFW, add to queue and delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters, a job-type reference and a new-jobs probe · **watched sources** as a dense table with a colour-coded provider label, last and next check, latest result and check/pause/remove actions · **users** with today's guest quotas and search · **settings** grouped into defaults, browser preferences, storage usage, maintenance and system status.
+Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve, reject, mark NSFW/SFW, add to queue and delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters, a job-type reference and a new-jobs probe · **artists** with a searchable index of archived artist accounts showing saved posts, source records and watched feeds per account, plus a sources-without-an-artist panel · **users** with today's guest quotas and search · **settings** grouped into defaults, browser preferences, storage usage, maintenance and system status.
 
 ## Settings
 
@@ -52,9 +52,15 @@ The import box accepts one URL or server folder per line. By default it creates 
 
 When `[import] create_saved_post = false`, the queue options disappear. An import then archives the source and its media without changing the Posts list. The job result confirms the archive; find captured sources under **Source archive** for an existing artist account, or use the [Admin API](admin-api.md) for all source records.
 
-## Watching sources and jobs
+## Artists
 
-**Watched sources** show their last run, the next automatic check, and **checking now** while a check is active. A paused watch has no next run. **Jobs** can be filtered by kind and state; a lightweight probe shows jobs started elsewhere, with a **Show new jobs** action. The dashboard polls its own resource every 30 seconds while visible.
+**Artists** lists one row per archived source account — search by name, handle, platform, account id or profile URL. Each row shows how many saved posts and source records the account has, how many feeds watch it, and whether those feeds are watching, paused or mixed. Open a row for the artist's [archive page](#link-artist-accounts) with their saved posts, source records, linked accounts, artist tags and watched feeds.
+
+Feeds that cannot be tied to an account automatically (X and Bluesky timelines, Danbooru or Gelbooru tag searches) appear under **Sources without an artist**. Use **Attach** to place one on any archived artist, or **Check now**, **Pause**/**Resume** and **Remove** directly from the panel. On an artist's page, each feed shows its last run, the next automatic check, and **checking now** while a check is active; **Pause all** and **Resume all** switch every feed on that page at once. A paused feed has no next run. See [Artist sources](../importing/watches.md) for per-platform URLs and cookies.
+
+## Jobs
+
+**Jobs** can be filtered by kind and state; a lightweight probe shows jobs started elsewhere, with a **Show new jobs** action. The dashboard polls its own resource every 30 seconds while visible.
 
 **Jobs** has a collapsed **Job types** reference. Expand it for each kind's label, a one-line description, and what its target identifies and scopes, such as an import URL or server folder, a channel, a post, a watched source, or a storage plan. It is reference only and does not filter the list.
 

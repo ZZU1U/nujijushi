@@ -2,6 +2,7 @@
 
 mod artist_groups;
 mod artist_tags;
+mod artist_watches;
 mod server_lock;
 mod source_posts;
 
@@ -45,6 +46,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0032_artist_tags.sql"),
     include_str!("../../migrations/0033_source_posts.sql"),
     include_str!("../../migrations/0034_artist_groups.sql"),
+    include_str!("../../migrations/0035_artist_watches.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -59,12 +61,14 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0002_artist_tags.sql"),
     include_str!("../../migrations/postgres/0003_source_posts.sql"),
     include_str!("../../migrations/postgres/0004_artist_groups.sql"),
+    include_str!("../../migrations/postgres/0005_artist_watches.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
     include_str!("../../migrations/mysql/0002_artist_tags.sql"),
     include_str!("../../migrations/mysql/0003_source_posts.sql"),
     include_str!("../../migrations/mysql/0004_artist_groups.sql"),
+    include_str!("../../migrations/mysql/0005_artist_watches.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -167,6 +171,9 @@ fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
             if version == 4 {
                 artist_groups::ensure_mysql_source_index(&backend.conn())?;
             }
+            if version == 5 {
+                artist_watches::ensure_mysql_watches_column(&backend.conn())?;
+            }
         }
         let mut conn = backend.conn();
         super::transaction(&mut conn, |tx| {
@@ -181,6 +188,9 @@ fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
             }
             if version == 4 {
                 tx.execute(&artist_groups::backfill_sql(dialect), [])?;
+            }
+            if version == 5 {
+                artist_watches::backfill(tx)?;
             }
             tx.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
@@ -228,6 +238,9 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
                 if version == 34 {
                     tx.execute(&artist_groups::backfill_sql(Dialect::Sqlite), [])?;
                 }
+                if version == 35 {
+                    artist_watches::backfill_sqlite(&tx)?;
+                }
             }
             tx.pragma_update(None, "user_version", version.max(current))?;
             tx.commit()?;
@@ -264,19 +277,80 @@ pub(super) mod tests {
             Dialect::Sqlite => unreachable!("server fixture"),
         };
         backend.execute_batch(baseline)?;
-        let (ai_ids, source_ids) = {
+        let (ai_ids, source_ids, watch_ids) = {
             let conn = backend.conn();
             conn.execute_batch(
                 "CREATE TABLE schema_migrations (version BIGINT NOT NULL PRIMARY KEY)",
             )?;
             conn.execute("INSERT INTO schema_migrations (version) VALUES (1)", [])?;
-            (seed_ai_backfill(&conn)?, seed_source_backfill(&conn)?)
+            (
+                seed_ai_backfill(&conn)?,
+                seed_source_backfill(&conn)?,
+                seed_watch_backfill(&conn)?,
+            )
         };
         let head = migrate_server(backend)?;
-        assert!(head >= 4, "server schema reached {head}");
+        assert!(head >= 5, "server schema reached {head}");
         assert_ai_backfill(&backend.conn(), ai_ids)?;
         assert_source_backfill(&backend.conn(), Some(source_ids))?;
-        assert_artist_group_backfill(&backend.conn())
+        assert_artist_group_backfill(&backend.conn())?;
+        assert_watch_backfill(&backend.conn(), watch_ids)
+    }
+
+    /// Seed watches whose canonical feed URLs name zero or one native account,
+    /// plus the two accounts the version-5 backfill must find.
+    fn seed_watch_backfill(conn: &sql::Connection<'_>) -> Result<(i64, i64)> {
+        let stamp = "2026-01-01T00:00:00Z";
+        let pixiv = conn.insert_returning_id(
+            "INSERT INTO authors (source, source_id, name, created_at)
+             VALUES ('pixiv', '4242', 'Watched Pixiv', ?1) RETURNING id",
+            [stamp],
+        )?;
+        let fanbox = conn.insert_returning_id(
+            "INSERT INTO authors (source, source_id, name, created_at)
+             VALUES ('fanbox', 'gallery', 'Watched FANBOX', ?1) RETURNING id",
+            [stamp],
+        )?;
+        for (name, url) in [
+            ("Pixiv feed", "https://www.pixiv.net/users/4242/artworks"),
+            ("FANBOX feed", "https://gallery.fanbox.cc/posts"),
+            ("X feed", "https://x.com/artist/media"),
+            (
+                "Unknown Pixiv feed",
+                "https://www.pixiv.net/users/999/artworks",
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO watched_sources (name, url, initial_batch) VALUES (?1, ?2, 10)",
+                params![name, url],
+            )?;
+        }
+        Ok((pixiv, fanbox))
+    }
+
+    fn assert_watch_backfill(conn: &sql::Connection<'_>, expected: (i64, i64)) -> Result<()> {
+        let (pixiv, fanbox) = expected;
+        let assigned: [i64; 2] = conn.query_row(
+            "SELECT (SELECT author_id FROM watched_sources WHERE url LIKE '%pixiv.net/users/4242%'),
+                    (SELECT author_id FROM watched_sources WHERE url LIKE '%fanbox.cc%')",
+            [],
+            |row| Ok([row.get(0)?, row.get(1)?]),
+        )?;
+        assert_eq!(
+            assigned,
+            [pixiv, fanbox],
+            "native feeds found their account"
+        );
+        let unassigned: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM watched_sources WHERE author_id IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            unassigned, 2,
+            "ambiguous and unmatched feeds stay unassigned"
+        );
+        Ok(())
     }
 
     /// The seeded posts only produce `owns_media = 0` compatibility sources.

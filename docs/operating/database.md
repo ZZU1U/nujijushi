@@ -111,7 +111,9 @@ Server schema version 2 adds artist tags and backfills the canonical AI-generate
 tag, like SQLite migration 0032. Version 3 adds source records and links them to
 existing saved posts, like SQLite migration 0033. Version 4 adds manually linked
 artist accounts and makes identified archive-only accounts available for linking,
-like SQLite migration 0034. A schema change that
+like SQLite migration 0034. Version 5 attaches watched feeds to artist
+accounts and backfills the deterministic creator URLs, like SQLite migration
+0035. A schema change that
 must also apply to server databases adds a new numbered
 file to each directory. Renaming or editing an applied migration is not an
 option for any backend.
