@@ -139,6 +139,10 @@ fn smoke(db: &Db, backend: &str) {
         let item = candidates
             .first()
             .ok_or_else(|| Error::other("the queued post is not a candidate"))?;
+        let keyed = queue::candidates_by_artist(conn, channel_id)?;
+        assert_eq!(keyed[0].0.id, item.id);
+        assert_eq!(keyed[0].1, stored.author.as_ref().map(|author| author.id));
+        assert_eq!(queue::last_sent_artist(conn, channel_id)?, None);
         queue::log_send(
             conn,
             queue::SendRecord {

@@ -1,10 +1,67 @@
 //! Which queued post goes out next: pinned/priority first, then weighted random
-//! with an artist cooldown so the feed does not repeat the same author.
+//! with an artist cooldown, or artist interleaving when shuffle is enabled.
 
+use std::collections::{BTreeSet, HashMap, VecDeque};
+
+use crate::model::QueueItem;
 use chrono::{DateTime, Utc};
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
+
+type ArtistKey = Option<i64>;
+
+/// Interleave artists without randomizing pins or the order within each artist.
+/// The caller supplies the last artist that actually sent; unavailable items
+/// don't change it. Queue positions are in the usual priority/age order.
+#[derive(Default)]
+pub(crate) struct ArtistMix {
+    pinned: VecDeque<(QueueItem, ArtistKey)>,
+    heads: BTreeSet<(usize, ArtistKey)>,
+    by_artist: HashMap<ArtistKey, VecDeque<(usize, QueueItem)>>,
+}
+
+impl ArtistMix {
+    pub(crate) fn new(items: Vec<(QueueItem, ArtistKey)>) -> Self {
+        let mut mix = Self::default();
+        for (index, (item, artist)) in items.into_iter().enumerate() {
+            if item.pinned {
+                mix.pinned.push_back((item, artist));
+            } else {
+                let queue = mix.by_artist.entry(artist).or_default();
+                if queue.is_empty() {
+                    mix.heads.insert((index, artist));
+                }
+                queue.push_back((index, item));
+            }
+        }
+        mix
+    }
+
+    pub(crate) fn next(&mut self, last: ArtistKey) -> Option<(QueueItem, ArtistKey)> {
+        if let Some(item) = self.pinned.pop_front() {
+            return Some(item);
+        }
+        let mut heads = self.heads.iter().copied().peekable();
+        let first = *heads.peek()?;
+        let head = if last.is_some() {
+            // At most the previous artist and the anonymous bucket are excluded.
+            heads
+                .find(|&(_, artist)| artist.is_some() && artist != last)
+                .unwrap_or(first)
+        } else {
+            first
+        };
+        self.heads.remove(&head);
+        let artist = head.1;
+        let queue = self.by_artist.get_mut(&artist)?;
+        let (_, item) = queue.pop_front()?;
+        if let Some(&(index, _)) = queue.front() {
+            self.heads.insert((index, artist));
+        }
+        Some((item, artist))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {

@@ -105,6 +105,7 @@ pub(super) fn snapshot(conn: &Connection, channel: &Channel) -> Result<QueueActi
         &channel.tz,
         channel.daily_cap,
         channel.posts_per_slot,
+        channel.shuffle_queue,
     ))?;
     Ok(QueueActivity {
         revision: blake3::hash(&inputs).to_hex().to_string(),

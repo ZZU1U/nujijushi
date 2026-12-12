@@ -104,12 +104,16 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
               </SelectField>
             </label>
           </div>
+          <SwitchField name="shuffle_queue" label="Shuffle queue by artist" defaultChecked={channel.shuffle_queue}
+            hint="Prefer a different artist after each send. Pinned posts still go first." />
           <details className="panel inset">
             <summary>Advanced channel settings</summary>
             <div className="grid-form">
               <label>daily cap (0 = off)<TextField name="daily_cap" type="number" min="0" defaultValue={channel.daily_cap} /></label>
               <label>jitter (seconds)<TextField name="jitter_secs" type="number" min="0" defaultValue={channel.jitter_secs ?? undefined} /></label>
-              <label>artist cooldown<TextField name="artist_cooldown" type="number" min="0" defaultValue={channel.artist_cooldown ?? undefined} /></label>
+              <label>artist cooldown<TextField name="artist_cooldown" type="number" min="0" defaultValue={channel.artist_cooldown ?? undefined} />
+                <span className="field-hint">Used when shuffle is off.</span>
+              </label>
               <label>min media<TextField name="min_media" type="number" min="0" defaultValue={channel.min_media} /></label>
               <label>tag style
                 <SelectField defaultValue={channel.tag_style} name="tag_style">

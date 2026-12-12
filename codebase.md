@@ -64,7 +64,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v36 via `PRAGMA user_version`)
+## Data model (SQLite, schema v37 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -98,11 +98,13 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0034_artist_groups.sql` | `artist_groups`, `artist_group_members`, `artist_group_lock`, `authors` | manually group distinct source accounts for browsing and register identifiable artists from source-only imports |
 | `0035_artist_watches.sql` | `watched_sources` | attach each watched feed to the archived artist account it follows, backfilled from deterministic creator URLs |
 | `0036_jobs_post_state.sql` | `jobs` | index active-job lookups by post during storage reclamation |
+| `0037_shuffle_queue.sql` | `channels` | optional artist-interleaved queue ordering |
 
-An `authors` row still represents one `(source, source_id)` account. A group
-adds a browsing relationship only: saved posts and source snapshots keep their
-existing identities, and artist tags and recurring rules stay attached to their
-original accounts. Group membership changes are serialized and committed together.
+An `authors` row still represents one `(source, source_id)` account. Grouping
+lets you browse the accounts together and treats them as one artist for the
+optional queue shuffle. Saved posts, source snapshots, artist tags and recurring
+rules keep their original accounts. Group membership changes are serialized and
+committed together.
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. The metadata database
@@ -223,11 +225,11 @@ to compose an outgoing post from multiple sources.
 scheduler (15 s tick)
   └─ channels: enabled && !paused && is_due && within active hours && under daily cap
        └─ publish_channel(state, channel, dry_run=false, force=false)
-            1. queue_db::list(channel, state=queued, page size 60)
+             1. read queued rows by priority (or interleave eligible artists if shuffle is on)
             2. load the outgoing gallery and its revision for each candidate
                  rejected post or policy veto → queue_db::skip_with_reason
-            3. history: recent authors + recent tags → queue::selection::Selection
-                 pinned first, else weighted random with artist cooldown and tag penalty
+             3. pinned first; with shuffle use the first eligible item from the mixed order
+                  otherwise consider recent authors and tags with weighted selection
             4. build_plan: render caption (minijinja + 1024 clipping) and plan messages
                  (media::plan_messages: ≤10 per album, videos separate, caption on the first item)
             5. execute_plan:

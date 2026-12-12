@@ -1446,6 +1446,79 @@ async fn a_slot_reaches_past_a_full_page_of_vetoed_posts() {
     assert_eq!(harness.mock.send_count(), 1);
 }
 
+#[tokio::test]
+async fn shuffled_queue_mixes_linked_artists_in_projection_sends_and_flush() {
+    use nujijushi::db::{channels, posts, queue};
+    use nujijushi::tg::publish::{flush_channel, project_queue};
+
+    let h = harness(MockTransport::new());
+    let mut channel = h.add_channel(NsfwPolicy::Allow).await;
+    channel.shuffle_queue = true;
+    channel.artist_cooldown = 0;
+    let mut ids = Vec::new();
+    for label in ["pinned", "a1", "a2", "a3", "rejected", "b1", "b2"] {
+        let post = h.add_post(label, 1, false, &[], Rating::Sfw).await;
+        h.queue(post, &channel).await;
+        ids.push(post);
+    }
+    let [pinned, a1, a2, a3, rejected, b1, b2] = ids.try_into().unwrap();
+    let pinned_queue = queue_id_for(&h, &channel, pinned).await;
+    h.state
+        .db
+        .with(|conn| {
+            channels::update(conn, &channel)?;
+            queue::set_pinned(conn, pinned_queue, true)?;
+            posts::set_state(conn, rejected, PostState::Rejected)?;
+            let group = conn
+                .insert_returning_id("INSERT INTO artist_groups DEFAULT VALUES RETURNING id", [])?;
+            for post in [pinned, a1, a2, a3] {
+                conn.execute(
+                    "INSERT INTO artist_group_members (group_id, author_id)
+                     SELECT ?1, author_id FROM posts WHERE id = ?2",
+                    [group, post],
+                )?;
+            }
+            conn.execute(
+                "UPDATE posts SET author_id = (SELECT author_id FROM posts WHERE id = ?1)
+                 WHERE id = ?2",
+                [b1, b2],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let order: Vec<_> = project_queue(&h.state, &channel, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.post_id)
+        .collect();
+    assert_eq!(order, [pinned, b1, a1, b2, a2, a3]);
+    assert_eq!(h.mock.send_count(), 0);
+
+    for expected in [pinned, b1] {
+        let outcome = publish_channel(&h.state, &channel, false, true)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, PublishOutcome::Published { post_id, .. } if post_id == expected)
+        );
+    }
+    let result = flush_channel(&h.state, channel.id, None).await.unwrap();
+    assert_eq!(result.describe(), "4 published · 0 skipped");
+    let delivered: Vec<i64> = h
+        .state
+        .db
+        .with(|conn| {
+            conn.prepare("SELECT post_id FROM sends WHERE ok = 1 ORDER BY id")?
+                .query_map([], |row| row.get(0))?
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(delivered, order);
+    assert_eq!(h.queue_state(&channel).await[4].0, QueueState::Skipped);
+}
+
 /// The projection is the plan: order from the selection, times from the
 /// scheduler. A 30-minute channel with no jitter puts three posts exactly 30
 /// minutes apart, starting now — and reading it must not send or mark anything.

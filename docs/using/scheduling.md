@@ -1,6 +1,8 @@
 # Scheduling
 
-Set the interval, time zone, active hours, daily cap, jitter, and artist cooldown per channel. Active hours can span midnight. In the UI, scheduler times are shown in the channel's timezone on a 24-hour clock; queue/import timestamps that are not scheduler decisions are local to your browser. The scheduler picks pinned posts first and uses priority, recent tags, and artist history to choose among the rest.
+Set the interval, time zone, active hours, daily cap, jitter, and artist cooldown per channel. Active hours can span midnight. In the UI, scheduler times are shown in the channel's timezone on a 24-hour clock; queue/import timestamps that are not scheduler decisions are local to your browser.
+
+In **Channels**, open a channel's settings, turn on **Shuffle queue by artist**, and select **Save channel**. The setting is off by default. When on, pinned posts still go first. For the rest, the scheduler prefers an eligible post from a different identified artist than the last successful send, even if it has lower priority. It uses priority and queue age to break ties and will repeat an artist if there is no eligible alternative. Linked accounts count as the same artist. This replaces the regular priority, recent tags, and artist cooldown selection for that channel; **Publish now** still sends the exact post you choose.
 
 Use `nujijushi preview <alias>` or the channel's **Preview next slots** page to see what the scheduler is likely to send. Posts with missing local media or media over the upload limit remain queued but do not appear in the estimated slots. Queue, policy, or file changes can affect the result. `nujijushi run` starts the scheduler. `nujijushi serve` starts the admin UI and its background jobs.
 

@@ -230,6 +230,8 @@ pub struct ChannelForm {
     #[serde(default, deserialize_with = "empty_as_none")]
     pub artist_cooldown: Option<i64>,
     #[serde(default)]
+    pub shuffle_queue: Option<String>,
+    #[serde(default)]
     pub nsfw_policy: Option<String>,
     #[serde(default, deserialize_with = "empty_as_none")]
     pub min_media: Option<i64>,

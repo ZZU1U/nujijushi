@@ -48,6 +48,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0034_artist_groups.sql"),
     include_str!("../../migrations/0035_artist_watches.sql"),
     include_str!("../../migrations/0036_jobs_post_state.sql"),
+    include_str!("../../migrations/0037_shuffle_queue.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -64,6 +65,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0004_artist_groups.sql"),
     include_str!("../../migrations/postgres/0005_artist_watches.sql"),
     include_str!("../../migrations/postgres/0006_jobs_post_state.sql"),
+    include_str!("../../migrations/postgres/0007_shuffle_queue.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -72,6 +74,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0004_artist_groups.sql"),
     include_str!("../../migrations/mysql/0005_artist_watches.sql"),
     include_str!("../../migrations/mysql/0006_jobs_post_state.sql"),
+    include_str!("../../migrations/mysql/0007_shuffle_queue.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -177,7 +180,12 @@ fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
         // MySQL DDL commits implicitly. Keep its scripts safe to retry, then
         // write the backfill and version together. PostgreSQL can include DDL.
         if dialect == Dialect::MySql {
-            if version != 6 || !mysql_has_jobs_post_state_index(&backend.conn())? {
+            let installed = match version {
+                6 => mysql_has_jobs_post_state_index(&backend.conn())?,
+                7 => column_exists(&backend.conn(), "channels", "shuffle_queue")?,
+                _ => false,
+            };
+            if !installed {
                 backend.execute_batch(script)?;
             }
             if version == 3 {
@@ -305,6 +313,11 @@ pub(super) mod tests {
                   VALUES ('prune-index-fixture', 'pending', 42, ?1, ?1)",
                 ["2026-01-01T00:00:00Z"],
             )?;
+            conn.execute(
+                "INSERT INTO channels (alias, title, tg_id, created_at)
+                 VALUES ('migration-channel', 'Legacy channel', '@migration_channel', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
             (
                 seed_ai_backfill(&conn)?,
                 seed_source_backfill(&conn)?,
@@ -312,21 +325,33 @@ pub(super) mod tests {
             )
         };
         let head = migrate_server(backend)?;
-        assert!(head >= 6, "server schema reached {head}");
+        assert!(head >= 7, "server schema reached {head}");
         assert_ai_backfill(&backend.conn(), ai_ids)?;
         assert_source_backfill(&backend.conn(), Some(source_ids))?;
         assert_artist_group_backfill(&backend.conn())?;
         assert_watch_backfill(&backend.conn(), watch_ids)?;
         assert_server_jobs_post_state_index(&backend.conn())?;
-        if backend.dialect() == Dialect::MySql && head == 6 {
-            // Replay the migration as if interrupted after the DDL committed.
+        assert_shuffle_default(&backend.conn())?;
+        if backend.dialect() == Dialect::MySql && head == 7 {
+            // Replay both migrations as if interrupted after their DDL committed.
             backend
                 .conn()
-                .execute("DELETE FROM schema_migrations WHERE version = 6", [])?;
+                .execute("DELETE FROM schema_migrations WHERE version >= 6", [])?;
             assert_eq!(migrate_server(backend)?, head);
             assert_eq!(server_schema_version(&mut backend.conn())?, head);
             assert_server_jobs_post_state_index(&backend.conn())?;
+            assert_shuffle_default(&backend.conn())?;
         }
+        Ok(())
+    }
+
+    fn assert_shuffle_default(conn: &sql::Connection<'_>) -> Result<()> {
+        let value: i64 = conn.query_row(
+            "SELECT shuffle_queue FROM channels WHERE tg_id = '@migration_channel'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(value, 0, "existing channels keep their current order");
         Ok(())
     }
 
@@ -722,6 +747,23 @@ pub(super) mod tests {
             )
             .unwrap();
         assert_eq!(active, 1, "the migration preserved the existing job");
+    }
+
+    #[test]
+    fn old_channels_keep_their_order_on_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for script in &MIGRATIONS[..36] {
+            conn.execute_batch(script).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 36).unwrap();
+        conn.execute(
+            "INSERT INTO channels (alias, title, tg_id, created_at)
+             VALUES ('migration-channel', 'Legacy channel', '@migration_channel', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert!(migrate(&mut conn).unwrap() >= 37);
+        crate::db::with_conn(&mut conn, |conn| assert_shuffle_default(conn)).unwrap();
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::media::{MessageGroup, MessageShape, plan_messages};
 use crate::model::{Channel, Post, QueueItem, QueueState};
 use crate::nsfw::{self, Decision};
 use crate::queue::scheduler;
-use crate::queue::selection::{Candidate, Selection};
+use crate::queue::selection::{ArtistMix, Candidate, Selection};
 use crate::render::{CaptionContext, RenderedCaption, build_context};
 use crate::state::AppState;
 
@@ -392,6 +392,19 @@ async fn outgoing_snapshot(state: &AppState, post_id: i64) -> Result<Option<(Pos
     }
 }
 
+async fn mixed_queue(state: &AppState, channel_id: i64) -> Result<(ArtistMix, Option<i64>)> {
+    state
+        .db
+        .call(move |conn| {
+            let items = queue_db::candidates_by_artist(conn, channel_id)?;
+            Ok((
+                ArtistMix::new(items),
+                queue_db::last_sent_artist(conn, channel_id)?,
+            ))
+        })
+        .await
+}
+
 /// Publish the next post for a channel (dry run still selects and renders).
 pub async fn publish_channel(
     state: &AppState,
@@ -429,7 +442,16 @@ pub async fn publish_channel(
     };
 
     let rules = state.db.call(|conn| tag_db::TagRules::load(conn)).await?;
-    let want = channel.posts_per_slot.max(1) as usize;
+    let mut mixed = if channel.shuffle_queue {
+        Some(mixed_queue(state, channel.id).await?)
+    } else {
+        None
+    };
+    let want = if mixed.is_some() {
+        1
+    } else {
+        channel.posts_per_slot.max(1) as usize
+    };
     let mut candidates: Vec<(crate::model::QueueItem, Post, Decision, String)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut saw_queued = false;
@@ -441,11 +463,17 @@ pub async fn publish_channel(
     // Fill the slot across pages. Unready items remain queued, so a keyset
     // cursor must advance past them instead of repeatedly loading page one.
     while candidates.len() < want {
-        let channel_id = channel.id;
-        let page = state
-            .db
-            .call(move |conn| queue_db::queued_after(conn, channel_id, after, CANDIDATE_PAGE))
-            .await?;
+        let page = if let Some((mix, last)) = &mut mixed {
+            std::iter::from_fn(|| mix.next(*last).map(|(item, _)| item))
+                .take(CANDIDATE_PAGE as usize)
+                .collect()
+        } else {
+            let channel_id = channel.id;
+            state
+                .db
+                .call(move |conn| queue_db::queued_after(conn, channel_id, after, CANDIDATE_PAGE))
+                .await?
+        };
         if page.is_empty() {
             break;
         }
@@ -517,7 +545,7 @@ pub async fn publish_channel(
                 break;
             }
         }
-        if !progressed {
+        if !progressed && mixed.is_none() {
             break;
         }
     }
@@ -527,6 +555,12 @@ pub async fn publish_channel(
     }
     if candidates.is_empty() {
         return Ok(PublishOutcome::AllSkipped(skipped));
+    }
+    if mixed.is_some()
+        && let Some((item, post, decision, revision)) = candidates.pop()
+    {
+        let plan = build_plan(state, channel, &post, item.id, decision)?;
+        return execute_plan(state, plan, revision, dry_run).await;
     }
 
     let cooldown = channel.artist_cooldown.max(0) as usize;
@@ -663,7 +697,7 @@ impl FlushReport {
     }
 }
 
-/// Publish the queue as it stands at the start, in queue order, without slot checks.
+/// Publish the queue as it stands at the start, in channel order, without slot checks.
 pub async fn flush_channel(
     state: &AppState,
     channel_id: i64,
@@ -677,15 +711,28 @@ pub async fn flush_channel(
             "A publish is already in progress for this channel",
         ));
     };
-    let (target, items) = state
+    let (target, items, mut last) = state
         .db
         .call(move |conn| {
-            let target = crate::db::channels::get(conn, channel_id)?.tg_id;
-            let items = queue_db::candidates(conn, channel_id)?;
+            let channel = crate::db::channels::get(conn, channel_id)?;
+            let (items, last) = if channel.shuffle_queue {
+                (
+                    queue_db::candidates_by_artist(conn, channel_id)?,
+                    queue_db::last_sent_artist(conn, channel_id)?,
+                )
+            } else {
+                (
+                    queue_db::candidates(conn, channel_id)?
+                        .into_iter()
+                        .map(|item| (item, None))
+                        .collect(),
+                    None,
+                )
+            };
             if let Some(id) = job_id {
                 crate::db::jobs::progress(conn, id, 0, items.len() as i64)?;
             }
-            Ok((target, items))
+            Ok((channel.tg_id, items, last))
         })
         .await?;
     let mut report = FlushReport {
@@ -693,11 +740,15 @@ pub async fn flush_channel(
         published: 0,
         skipped: 0,
     };
-    for queued in items {
+    let mut items = ArtistMix::new(items);
+    while let Some((queued, artist)) = items.next(last) {
         let id = queued.id;
         let result = flush_item(state, &target, queued).await;
         match result {
-            Ok(true) => report.published += 1,
+            Ok(true) => {
+                report.published += 1;
+                last = artist;
+            }
             Ok(false) => report.skipped += 1,
             Err(error) => {
                 return Err(Error::other(format!(
@@ -945,7 +996,7 @@ pub struct Projected {
 
 /// What would go out, and when, if nobody interferes.
 ///
-/// The order is the same seeded `Selection::simulate` that `preview` shows; the
+/// The order is the same as `preview` (artist interleaving or seeded draw); the
 /// slots come from `scheduler::upcoming_slots` (interval, active window, daily
 /// cap). Posts vetoed by policy or blocked by media preflight never take a slot:
 /// an ETA is a plan, not a promise.
@@ -978,6 +1029,68 @@ async fn plan_ahead(
         chrono::DateTime<Utc>,
     )>,
 > {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let order = preview_order(state, channel, count).await?;
+    let now = Utc::now();
+    let sent_today = {
+        let since = scheduler::local_day_start(channel, now);
+        let channel_id = channel.id;
+        state
+            .db
+            .call(move |conn| queue_db::sends_since(conn, channel_id, since))
+            .await?
+    };
+    let slots = scheduler::upcoming_slots(channel, now, sent_today, order.len());
+    Ok(order
+        .into_iter()
+        .zip(slots)
+        .map(|((item, post, decision), slot)| (item, post, decision, slot))
+        .collect())
+}
+
+async fn preview_order(
+    state: &AppState,
+    channel: &Channel,
+    count: usize,
+) -> Result<Vec<(QueueItem, Post, Decision)>> {
+    let rules = state.db.call(|conn| tag_db::TagRules::load(conn)).await?;
+    let mut candidates = Vec::new();
+    if channel.shuffle_queue {
+        let (mut mix, mut last) = mixed_queue(state, channel.id).await?;
+        while candidates.len() < count {
+            let Some((item, artist)) = mix.next(last) else {
+                break;
+            };
+            let post_id = item.post_id;
+            let post = state
+                .db
+                .call(move |conn| {
+                    use crate::db::media_merges::{active_gallery_edit, outgoing_post};
+                    if active_gallery_edit(conn, post_id)? {
+                        return Ok(None);
+                    }
+                    outgoing_post(conn, post_id).map(Some)
+                })
+                .await;
+            let post = match post {
+                Ok(Some(post)) => post,
+                Ok(None) | Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            if post.state == crate::model::PostState::Rejected {
+                continue;
+            }
+            let decision = nsfw::evaluate(&post, channel, &rules);
+            if decision.is_allowed() && media_blocker(state, &post).is_none() {
+                candidates.push((item, post, decision));
+                last = artist;
+            }
+        }
+        return Ok(candidates);
+    }
+
     let items = {
         let channel_id = channel.id;
         state
@@ -985,14 +1098,12 @@ async fn plan_ahead(
             .call(move |conn| queue_db::list(conn, channel_id, &[QueueState::Queued], 200))
             .await?
     };
-    let rules = state.db.call(|conn| tag_db::TagRules::load(conn)).await?;
     let post_ids: Vec<i64> = items.iter().map(|item| item.post_id).collect();
     let posts = state
         .db
         .call(move |conn| crate::db::media_merges::outgoing_posts(conn, &post_ids))
         .await?;
 
-    let mut candidates: Vec<(crate::model::QueueItem, Post, Decision)> = Vec::new();
     for item in items {
         let Some(post) = posts.get(&item.post_id) else {
             continue;
@@ -1036,30 +1147,14 @@ async fn plan_ahead(
 
     let seed = channel.id as u64 ^ 0x5eed;
     let order = selection.simulate(&snapshot, seed, count.min(candidates.len()));
-
-    let now = Utc::now();
-    let sent_today = {
-        let since = scheduler::local_day_start(channel, now);
-        let channel_id = channel.id;
-        state
-            .db
-            .call(move |conn| queue_db::sends_since(conn, channel_id, since))
-            .await?
-    };
-    let slots = scheduler::upcoming_slots(channel, now, sent_today, order.len());
-
-    let mut out = Vec::new();
-    for (index, queue_id) in order.iter().enumerate() {
-        // fewer slots than items (cap reached, window closed): stop there
-        let Some(slot) = slots.get(index) else {
-            break;
-        };
-        if let Some((item, post, decision)) = candidates.iter().find(|(i, _, _)| i.id == *queue_id)
-        {
-            out.push((item.clone(), post.clone(), decision.clone(), *slot));
-        }
-    }
-    Ok(out)
+    let mut candidates: std::collections::HashMap<_, _> = candidates
+        .into_iter()
+        .map(|candidate| (candidate.0.id, candidate))
+        .collect();
+    Ok(order
+        .into_iter()
+        .filter_map(|id| candidates.remove(&id))
+        .collect())
 }
 
 /// Render what the next `count` slots would publish (deterministic per channel).

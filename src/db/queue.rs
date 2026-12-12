@@ -227,6 +227,13 @@ pub fn entries(
     limit: i64,
 ) -> Result<Vec<QueueEntry>> {
     let items = list(conn, channel_id, states, limit)?;
+    entries_for_items(conn, items)
+}
+
+pub(crate) fn entries_for_items(
+    conn: &Connection,
+    items: Vec<QueueItem>,
+) -> Result<Vec<QueueEntry>> {
     let ids: Vec<i64> = items.iter().map(|i| i.post_id).collect();
     let cards = posts::cards_by_ids(conn, &ids)?;
     let mut out = Vec::with_capacity(items.len());
@@ -244,6 +251,50 @@ pub fn entries(
 /// Candidates for the next publish, in priority order.
 pub fn candidates(conn: &Connection, channel_id: i64) -> Result<Vec<QueueItem>> {
     list(conn, channel_id, &[QueueState::Queued], 0)
+}
+
+/// A grouped artist uses the negative group ID; an ungrouped account uses its
+/// own positive ID. Anonymous and missing authors don't identify an artist.
+fn artist_key(conn: &Connection) -> String {
+    let identified = super::artists::identified_sql(conn.dialect(), "a.source", "a.source_id");
+    format!("CASE WHEN {identified} THEN COALESCE(-agm.group_id, a.id) END")
+}
+
+/// Queue rows and artist keys in normal priority order, without loading media.
+pub(crate) fn candidates_by_artist(
+    conn: &Connection,
+    channel_id: i64,
+) -> Result<Vec<(QueueItem, Option<i64>)>> {
+    let artist = artist_key(conn);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT q.*, {artist} AS artist_key FROM queue q JOIN posts p ON p.id = q.post_id
+         LEFT JOIN authors a ON a.id = p.author_id
+         LEFT JOIN artist_group_members agm ON agm.author_id = a.id
+         WHERE q.channel_id = ?1 AND q.state = 'queued'
+         ORDER BY q.pinned DESC, q.priority DESC, q.added_at ASC, q.id ASC"
+    ))?;
+    stmt.query_map([channel_id], |row| {
+        Ok((from_row(row)?, row.get("artist_key")?))
+    })?
+    .collect()
+}
+
+pub(crate) fn last_sent_artist(conn: &Connection, channel_id: i64) -> Result<Option<i64>> {
+    let artist = artist_key(conn);
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {artist} FROM queue q JOIN posts p ON p.id = q.post_id
+                 LEFT JOIN authors a ON a.id = p.author_id
+                 LEFT JOIN artist_group_members agm ON agm.author_id = a.id
+                 WHERE q.channel_id = ?1 AND q.state = 'sent' AND q.sent_at IS NOT NULL
+                 ORDER BY q.sent_at DESC, q.id DESC LIMIT 1"
+            ),
+            [channel_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// Queue rows for one post: `(queue_id, channel_id, state)`.

@@ -1,7 +1,10 @@
 //! HTTP handlers.
 use crate::db::sql::{Connection, TransactionBehavior};
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -2634,6 +2637,9 @@ fn channel_from_form(mut channel: Channel, form: &ChannelForm) -> Result<Channel
     if let Some(cooldown) = form.artist_cooldown {
         channel.artist_cooldown = cooldown.max(0);
     }
+    if form.shuffle_queue.is_some() {
+        channel.shuffle_queue = ChannelForm::flag(&form.shuffle_queue);
+    }
     if let Some(policy) = form.nsfw_policy.as_deref().filter(|s| !s.is_empty()) {
         channel.nsfw_policy = policy.parse::<NsfwPolicy>()?;
     }
@@ -2802,6 +2808,7 @@ async fn channel_edit_page(
             daily_cap: channel.daily_cap,
             jitter_secs: channel.jitter_secs,
             artist_cooldown: channel.artist_cooldown,
+            shuffle_queue: channel.shuffle_queue,
             nsfw_policy: channel.nsfw_policy.as_str(),
             min_media: channel.min_media,
             blocked_tags: channel.blocked_tags,
@@ -2975,7 +2982,7 @@ async fn queue_page(
 ) -> WebResult<Json<QueuePage>> {
     let app = &ws.app;
     use super::queue_status::{PAGE_LIMIT, VISIBLE_STATES, snapshot};
-    let (channel, activity, entries, mut unresolved) = app
+    let (channel, activity, mut entries, mut unresolved) = app
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -3007,6 +3014,42 @@ async fn queue_page(
         .enumerate()
         .map(|(index, projected)| (projected.queue_id, index + 1))
         .collect();
+    if channel.shuffle_queue {
+        // A different artist can be picked from beyond the normal first page.
+        let visible: HashSet<_> = entries.iter().map(|entry| entry.item.id).collect();
+        let missing: Vec<_> = projection
+            .iter()
+            .map(|item| item.queue_id)
+            .filter(|id| !visible.contains(id))
+            .collect();
+        if !missing.is_empty() {
+            let extra = app
+                .db
+                .call(move |conn| {
+                    let mut items = Vec::new();
+                    for queue_id in missing {
+                        match queue_db::get(conn, queue_id) {
+                            Ok(item)
+                                if item.channel_id == id && item.state == QueueState::Queued =>
+                            {
+                                items.push(item);
+                            }
+                            Ok(_) | Err(Error::NotFound(_)) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    queue_db::entries_for_items(conn, items)
+                })
+                .await?;
+            entries.extend(extra);
+        }
+        entries.sort_by_key(|entry| {
+            projected_order
+                .get(&entry.item.id)
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+    }
 
     let items: Vec<QueueRow> = entries
         .iter()
@@ -3062,6 +3105,7 @@ async fn queue_page(
             tz: channel.tz.clone(),
             enabled: channel.enabled,
             paused: channel.paused,
+            shuffle_queue: channel.shuffle_queue,
         },
         activity,
         items,

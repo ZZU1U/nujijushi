@@ -606,6 +606,7 @@ pub(super) struct ChannelSettings {
     pub daily_cap: i64,
     pub jitter_secs: i64,
     pub artist_cooldown: i64,
+    pub shuffle_queue: bool,
     pub nsfw_policy: &'static str,
     pub min_media: i64,
     pub blocked_tags: String,
@@ -667,6 +668,7 @@ pub(super) struct QueueChannel {
     pub tz: String,
     pub enabled: bool,
     pub paused: bool,
+    pub shuffle_queue: bool,
 }
 
 #[derive(Serialize)]

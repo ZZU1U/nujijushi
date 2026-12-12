@@ -47,7 +47,7 @@ Tap **Artist archive** on a post with an identified artist to see their **Saved 
 
 The **Artists** tab also has **Create artist** for a name-only manual artist. Its page then adds watched sources; imported accounts can be linked later without moving posts, queues, or tags. All watched sources on the page check independently. A source only imports posts: each post keeps its own source account, so link that account to browse it under the manual artist. Artist tags stay on imported accounts; a manual artist has no tag editor.
 
-In **Queue**, tap the channel name to open its queue. **Open message** is a separate link to the Telegram delivery when available.
+In **Queue**, tap the channel name to open its queue. **Shuffling by artist** indicates that [**Shuffle queue by artist**](scheduling.md) is enabled in the desktop channel settings. **Open message** is a separate link to the Telegram delivery when available.
 
 The artwork strip shows all archived items, including those marked **Hidden from outgoing copies**. Tap an image or video thumbnail to open it at full size. **Remote only** items use local thumbnails; their full-size files open from a configured mirror when a copy is on record, without restoring it to local storage. To change visibility, fit a video to Telegram, or undo compression, use the desktop post gallery.
 

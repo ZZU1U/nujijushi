@@ -426,12 +426,12 @@ fn merge_tables(tx: &Connection) -> Result<MergeReport> {
               tz, daily_cap, jitter_secs, artist_cooldown, nsfw_policy, min_media, blocked_tags,
               required_tags, parse_mode, template_name, template, attribution, tag_style, max_tags,
               silent, protect, include_source_tag, last_sent_at, next_due_at, consecutive_failures,
-              created_at, alias, discovered, empty_alert_handled)
+               created_at, alias, discovered, empty_alert_handled, shuffle_queue)
          SELECT title, tg_id, enabled, paused, interval_minutes, posts_per_slot, active_from, active_to,
                 tz, daily_cap, jitter_secs, artist_cooldown, nsfw_policy, min_media, blocked_tags,
                 required_tags, parse_mode, template_name, template, attribution, tag_style, max_tags,
                 silent, protect, include_source_tag, last_sent_at, next_due_at, consecutive_failures,
-                created_at, alias, discovered, empty_alert_handled
+                 created_at, alias, discovered, empty_alert_handled, shuffle_queue
          FROM src.channels"
     )?;
     // The channel is the same Telegram chat on both machines, so schedule state

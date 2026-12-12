@@ -25,6 +25,7 @@ export function Queue({ data }: { data: QueuePage }) {
     <h2>Queue · {channel.title} <span className="hint">{channel.tg_id}</span></h2>
     <p className="hint">
       <PageLink href="/channels">All channels</PageLink> · <PageLink href={channelRoot + '/edit'}>Settings</PageLink> · <PageLink href={channelRoot + '/preview'}>Preview next slots</PageLink>
+      {channel.shuffle_queue && <> · <Badge>Shuffling by artist</Badge></>}
     </p>
     {channel.enabled
       ? <ActionForm action={channelRoot + '/schedule'} className="inline">
@@ -42,8 +43,8 @@ export function Queue({ data }: { data: QueuePage }) {
     <QueueTable channel={channel} activity={activity} items={items} now={now} />
     {items.length > 0 && <p className="hint">
       <b>Order</b> is the scheduler's projected pick order; <b>Est.</b> is when that post would
-      go out if nobody interferes, in {channel.tz}. <b>Added</b> is your local time. The actual
-      draw is fresh at send time; times come from the interval, the active hours and the daily
+      go out if nobody interferes, in {channel.tz}. <b>Added</b> is your local time. The order can
+      change at send time; times come from the interval, the active hours and the daily
       cap{eta_hint && <> — {eta_hint}</>}.
     </p>}
   </section>

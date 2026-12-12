@@ -86,6 +86,7 @@ function LiveQueue({ data, reload }: {
         <span className="hint">{channel.tg_id}</span>
         {channel.paused && <Badge tone="red">Paused</Badge>}
         {!channel.enabled && <Badge>Scheduling off</Badge>}
+        {channel.shuffle_queue && <Badge>Shuffling by artist</Badge>}
         <Badge tone="accent">{activity.queued} queued</Badge>
       </div>
     </header>

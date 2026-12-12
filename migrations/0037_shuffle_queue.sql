@@ -1,0 +1,1 @@
+ALTER TABLE channels ADD COLUMN shuffle_queue INTEGER NOT NULL DEFAULT 0;
