@@ -473,7 +473,9 @@ future layout changes stay detectable.
 With `[storage] prune_sent_after_days` (0 by default), the worker also runs a
 retention sweep every 6 hours (`storage::prune`), retrying a busy archive after
 30 seconds. The same pass is available as Settings → Reclaim mirrored media and
-`storage prune`. Planning scans every eligible sent post, but bounds the posts
+`storage prune`. Explicit manual age 0 uses the current time as the cutoff;
+automatic retention is still disabled when configured to 0.
+Planning scans every eligible sent post, but bounds the posts
 that actually have reclaimable work, so already-remote or still-mirroring old
 rows cannot starve newer ones. A file loses its local copy only when every
 configured restorable sink's `mirror_files` ledger holds exactly that role, hash

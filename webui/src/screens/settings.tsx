@@ -206,11 +206,13 @@ function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system:
     <form className="post-tool-row" onSubmit={check}>
       <label htmlFor="settings-prune-days">Days since latest confirmed send to reclaim</label>
       <div className="settings-control-row">
-        <input id="settings-prune-days" type="number" min="1" step="1" required value={days}
+        <input id="settings-prune-days" type="number" min="0" step="1" required value={days}
+          aria-describedby="settings-prune-days-hint"
           disabled={loading || active}
           onChange={(event) => { setDays(event.target.value); setPreview(undefined) }} />
         <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview reclamation'}</button>
       </div>
+      <p className="hint" id="settings-prune-days-hint">Use 0 to include recent confirmed sends. This does not change automatic reclamation.</p>
     </form>
     {error && <p role="alert" className="action-error">{error}</p>}
     {preview && report && <div aria-live="polite">

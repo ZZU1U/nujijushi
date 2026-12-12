@@ -422,7 +422,7 @@ pub enum StorageCmd {
     },
     /// Preview or apply local media reclamation for confirmed sent posts
     Prune {
-        /// Age of the latest confirmed send (default: [storage] prune_sent_after_days)
+        /// Age of the latest confirmed send; 0 means no wait (default: configured retention)
         #[arg(long)]
         older_than_days: Option<u32>,
         /// How many posts to consider
@@ -3479,16 +3479,13 @@ async fn cmd_storage(state: &AppState, cmd: StorageCmd) -> Result<()> {
             limit,
             yes,
         } => {
-            let days = match older_than_days {
-                Some(days) => days,
-                // zero means "not configured": there is nothing to preview
-                None => state.cfg.storage.prune_sent_after_days,
-            };
-            if days == 0 {
+            let configured = state.cfg.storage.prune_sent_after_days;
+            if older_than_days.is_none() && configured == 0 {
                 println!("no retention configured - set [storage] prune_sent_after_days");
                 println!("or pass --older-than-days to preview a reclamation");
                 return Ok(());
             }
+            let days = older_than_days.unwrap_or(configured);
             if !yes {
                 let report = crate::storage::prune::preview(state, days, limit).await?;
                 println!("{}", report.describe());
@@ -3902,7 +3899,7 @@ mod parse_tests {
             "storage",
             "prune",
             "--older-than-days",
-            "1",
+            "0",
             "--limit",
             "9",
             "--yes",
@@ -3917,7 +3914,7 @@ mod parse_tests {
                         yes,
                     },
             } => {
-                assert_eq!(older_than_days, Some(1));
+                assert_eq!(older_than_days, Some(0));
                 assert_eq!(limit, 9);
                 assert!(yes);
             }

@@ -151,7 +151,7 @@ The flush stops on a send failure after the usual Telegram retries. The queue re
 
 Local media retention ([`prune_sent_after_days`](../operating/storage.md#local-media-retention)) is off by default. Uploading a file to S3, WebDAV, or a local folder mirrors it; it does not delete the local copy by itself. **Settings → Maintenance → Reclaim mirrored media** shows the automatic status and runs one manual pass. This page never enables automatic deletion: set `[storage] prune_sent_after_days` in `config.toml` to opt in, and the background worker then sweeps every 6 hours.
 
-**Preview reclamation** uses the configured age, or 1 day when the setting is off, and lists the eligible posts, files, and estimated bytes. A local file qualifies only when every enabled restorable sink's ledger records exactly that file (same role, hash, and key), so a post with an unmirrored edit keeps the files its sinks do not have yet. The preview also counts files still mirroring and files shared with posts that still need them locally.
+Set **Days since latest confirmed send to reclaim** to `0` to include recently sent posts, then select **Preview reclamation**. The field starts at the configured automatic age, or 1 day when automatic reclamation is off. Entering `0` here does not turn it on. The preview lists the eligible posts, files, and estimated bytes. A local file qualifies only when every enabled restorable sink's ledger records exactly that file (same role, hash, and key), so a post with an unmirrored edit keeps the files its sinks do not have yet. The preview also counts files still mirroring and files shared with posts that still need them locally.
 
 An older completed mirror may predate the per-file ledger. The preview counts those posts separately instead of assuming the files are safely remote; run `nujijushi storage sync --refresh` to rebuild the ledger, then preview again.
 
@@ -159,7 +159,7 @@ An older completed mirror may predate the per-file ledger. The preview counts th
 
 When nothing is eligible, check that the post's latest confirmed send is old enough, that no delivery or job for the post is in flight, that every enabled restorable sink has completed the upload, and that a restore is not inside its keep window. Without a restorable sink the action stays disabled: enable local, WebDAV, or S3 and run `nujijushi storage sync --refresh` first.
 
-The CLI equivalents are `nujijushi storage prune --older-than-days 1` to preview and `nujijushi storage prune --older-than-days 1 --yes` to apply.
+The CLI equivalents are `nujijushi storage prune --older-than-days 0` to preview without waiting and `nujijushi storage prune --older-than-days 0 --yes` to apply.
 
 ## Undo-history cleanup
 

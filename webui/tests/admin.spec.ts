@@ -838,7 +838,7 @@ test('manual mirror uploads moved from the dashboard to Settings', async ({ page
   await expect(page).toHaveURL(base + '/settings')
 })
 
-test('reclaim mirrored media previews, confirms, and follows a separate job', async ({ page }) => {
+test('reclaim mirrored media previews at zero days, confirms, and follows a separate job', async ({ page }) => {
   const settings = settingsFixture({
     storage_sinks: ['s3', 'local'], storage_restorable_sinks: ['s3', 'local'],
   })
@@ -855,6 +855,7 @@ test('reclaim mirrored media previews, confirms, and follows a separate job', as
     message: '2 posts · 3 files · 12 MiB reclaimed', progress: 2, total: 2, percent: 100,
   })
   let posted: URLSearchParams | undefined
+  let previewDays: string | null = null
   let jobState = running
   let cleanupPosts = 0
   page.on('request', (request) => {
@@ -871,6 +872,7 @@ test('reclaim mirrored media previews, confirms, and follows a separate job', as
       })
       return
     }
+    previewDays = new URL(route.request().url()).searchParams.get('older_than_days')
     await route.fulfill({ json: preview })
   })
   await page.route(/\/api\/v1\/jobs\/8100\/status$/, (route) => route.fulfill({ json: jobState }))
@@ -889,8 +891,11 @@ test('reclaim mirrored media previews, confirms, and follows a separate job', as
   await expect(section.getByLabel('Days since latest confirmed send to reclaim')).toHaveValue('1')
   await expect(page.getByRole('button', { name: 'Preview cleanup' })).toBeVisible()
 
+  await section.getByLabel('Days since latest confirmed send to reclaim').fill('0')
   await section.getByRole('button', { name: 'Preview reclamation' }).click()
   await expect(section.getByText(/2 eligible posts · 4 files ·/)).toBeVisible()
+  expect(previewDays).toBe('0')
+  await expect(section.getByText('Off', { exact: true })).toBeVisible()
   await expect(section.getByText(/4 files still mirroring · 2 files shared with posts that still need them locally/)).toBeVisible()
 
   let confirmation = ''

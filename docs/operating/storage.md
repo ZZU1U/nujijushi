@@ -134,7 +134,10 @@ prune_sent_after_days = 1
 
 The worker sweeps every 6 hours (a busy archive retries after 30 seconds).
 Settings → Maintenance → **Reclaim mirrored media** and `storage prune` run the
-same check as a preview-confirmed manual pass. A file's local copy is removed
+same check as a manual pass. Enter `0` days in Settings or explicitly pass
+`--older-than-days 0` to include recent confirmed sends, without enabling automatic
+reclamation. In the config, `prune_sent_after_days = 0` still means off.
+A file's local copy is removed
 only when all of the following hold:
 
 * the post's latest confirmed send is at least that many days old;
@@ -165,8 +168,8 @@ revision of the exact plan; applying rechecks that revision under the exclusive
 storage lock and refuses a plan that changed in between.
 
 ```
-nujijushi storage prune --older-than-days 1            # preview
-nujijushi storage prune --older-than-days 1 --yes     # apply
+nujijushi storage prune --older-than-days 0            # preview without waiting
+nujijushi storage prune --older-than-days 0 --yes      # apply
 nujijushi storage restore --post 123                  # bring the files back
 ```
 

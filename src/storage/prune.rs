@@ -205,11 +205,6 @@ struct Plan {
 }
 
 fn cutoff_for_days(days: u32) -> Result<DateTime<Utc>> {
-    if days == 0 {
-        return Err(Error::invalid(
-            "Reclamation age must be at least 1 day; automatic retention uses 0 for off",
-        ));
-    }
     Utc::now()
         .checked_sub_signed(Duration::days(i64::from(days)))
         .ok_or_else(|| Error::invalid("This reclamation age is out of range"))
@@ -534,9 +529,15 @@ pub async fn run(state: &AppState, days: u32, limit: i64) -> Result<Report> {
     run_plan(state, planned).await
 }
 
-/// The background sweep: skip the pass when the archive is busy.
+/// The background sweep: zero disables it, and a busy archive skips the pass.
 pub async fn run_pass(state: &AppState, days: u32, limit: i64) -> Result<Report> {
     let sinks = restorable_sinks(state);
+    if days == 0 {
+        return Ok(Report {
+            enabled_sinks: sinks.len(),
+            ..Report::default()
+        });
+    }
     let Some(_lock) = state.try_storage_exclusive().await? else {
         tracing::debug!("storage prune skipped: archive busy");
         return Ok(Report {
@@ -891,12 +892,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_zero_day_reclamation_age_is_off_not_a_preview() {
-        let error = cutoff_for_days(0).unwrap_err().to_string();
-        assert!(
-            error.contains("at least 1 day"),
-            "the CLI and web preview agree that 0 means retention is off: {error}"
-        );
+    fn a_zero_day_manual_reclamation_has_no_waiting_period() {
+        let before = Utc::now();
+        let cutoff = cutoff_for_days(0).unwrap();
+        assert!(cutoff >= before && cutoff <= Utc::now());
     }
 
     #[test]

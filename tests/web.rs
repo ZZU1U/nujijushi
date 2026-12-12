@@ -2913,14 +2913,14 @@ async fn batch_compression_preserves_the_gallery_on_encode_failure() {
     );
 }
 
-async fn mirrored_sent_post(h: &mut Harness, label: &str) -> i64 {
+async fn mirrored_sent_post(h: &mut Harness, label: &str, age: chrono::Duration) -> i64 {
     let path = h._dir.path().join("restorable-mirror");
     Arc::make_mut(&mut h.state.cfg).storage.local =
         Some(nujijushi::config::LocalSinkConfig { path });
     h.ws = WebState::new(h.state.clone()).unwrap();
     let channel = h.add_channel().await;
     let post_id = h.post_only(label).await;
-    let sent = chrono::Utc::now() - chrono::Duration::days(3);
+    let sent = chrono::Utc::now() - age;
     h.state
         .db
         .with(|conn| {
@@ -2956,9 +2956,23 @@ fn reclamation_form(preview: &serde_json::Value, csrf: &str) -> String {
 }
 
 #[tokio::test]
-async fn mirrored_media_reclamation_is_a_confirmed_restorable_background_job() {
+async fn mirrored_media_reclamation_at_zero_days_is_a_confirmed_restorable_background_job() {
     let mut h = harness();
-    let post_id = mirrored_sent_post(&mut h, "reclaim-me").await;
+    let post_id = mirrored_sent_post(&mut h, "reclaim-me", chrono::Duration::minutes(1)).await;
+    let unsent_id = h.post_only("mirrored-but-unsent").await;
+    nujijushi::storage::enqueue(&h.state, &[unsent_id])
+        .await
+        .unwrap();
+    assert_eq!(nujijushi::storage::drain(&h.state, 10).await.unwrap(), 1);
+    let unsent = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, unsent_id))
+        .unwrap();
+    let unsent_path = h
+        .state
+        .blobs
+        .path_for(&unsent.media[0].blob_hash, &unsent.media[0].ext);
     let original = h
         .state
         .db
@@ -2973,7 +2987,24 @@ async fn mirrored_media_reclamation_is_a_confirmed_restorable_background_job() {
         settings["system"]["storage_restorable_sinks"],
         serde_json::json!(["local"])
     );
-    let preview = h.page("/storage/prune?older_than_days=1&limit=500").await;
+    let automatic = nujijushi::storage::prune::run_pass(&h.state, 0, 500)
+        .await
+        .unwrap();
+    assert!(
+        !automatic.applied,
+        "zero still disables the automatic sweep"
+    );
+    assert!(path.is_file());
+    let one_day = h.page("/storage/prune?older_than_days=1").await;
+    assert_eq!(
+        one_day["report"]["posts"], 0,
+        "the latest send was only a minute ago"
+    );
+    let preview = h.page("/storage/prune?older_than_days=0&limit=500").await;
+    assert_eq!(
+        preview["report"]["posts"], 1,
+        "the mirrored unsent post is not eligible"
+    );
     assert_eq!(preview["report"]["files"], 1);
     assert!(preview["report"]["bytes"].as_u64().unwrap() > 0);
     assert!(path.is_file(), "preview must never remove media");
@@ -3024,6 +3055,10 @@ async fn mirrored_media_reclamation_is_a_confirmed_restorable_background_job() {
         .unwrap();
     assert_eq!(job.state, "done", "{:?}", job.message);
     assert!(!path.is_file());
+    assert!(
+        unsent_path.is_file(),
+        "mirrored but unsent media stays local"
+    );
     let current = h
         .state
         .db
@@ -3057,7 +3092,7 @@ async fn mirrored_media_reclamation_is_a_confirmed_restorable_background_job() {
 #[tokio::test]
 async fn mirrored_media_reclamation_rechecks_a_stale_confirmation() {
     let mut h = harness();
-    let post_id = mirrored_sent_post(&mut h, "keep-me-local").await;
+    let post_id = mirrored_sent_post(&mut h, "keep-me-local", chrono::Duration::days(3)).await;
     let preview = h.page("/storage/prune?older_than_days=1").await;
     let original = h
         .state
@@ -3120,7 +3155,7 @@ async fn mirrored_media_reclamation_rejects_invalid_limits_and_missing_sinks() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        h.send(h.get("/storage/prune?older_than_days=0"))
+        h.send(h.get("/storage/prune?older_than_days=-1"))
             .await
             .status(),
         StatusCode::BAD_REQUEST
@@ -3131,7 +3166,7 @@ async fn mirrored_media_reclamation_rejects_invalid_limits_and_missing_sinks() {
             .status(),
         StatusCode::BAD_REQUEST
     );
-    let preview = h.page("/storage/prune?older_than_days=1").await;
+    let preview = h.page("/storage/prune?older_than_days=0").await;
     assert_eq!(preview["restorable_sinks"], serde_json::json!([]));
     assert_eq!(preview["report"]["files"], 0);
     let form = reclamation_form(&preview, &h.ws.csrf);
