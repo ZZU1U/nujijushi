@@ -82,6 +82,25 @@ pub async fn plan(state: &AppState, post: &Post) -> Result<MirrorPost> {
     plan_with_archive(state, post, &archive)
 }
 
+/// Shared by uploads and reclamation so both use the same ledger keys.
+fn archive_dir(post: &Post) -> String {
+    let artist = post
+        .author
+        .as_ref()
+        .map(|author| author.display())
+        .unwrap_or_else(|| "unknown".to_string());
+    format!(
+        "{}/{}/{}",
+        path_slug(&post.source),
+        path_slug(&artist),
+        path_slug(&post.source_id)
+    )
+}
+
+fn archive_key(dir: &str, blob: &ArchivedBlob) -> String {
+    format!("{}/{}", dir, blob.file_name())
+}
+
 /// Build the mirror payload from an already classified archive. The plan is
 /// deterministic, so a re-upload overwrites the same keys with the same
 /// content.
@@ -93,25 +112,14 @@ pub fn plan_with_archive(
     if post.media.is_empty() {
         return Err(Error::invalid(format!("post #{} has no media", post.id)));
     }
-    let artist = post
-        .author
-        .as_ref()
-        .map(|author| author.display())
-        .unwrap_or_else(|| "unknown".to_string());
-    let dir = format!(
-        "{}/{}/{}",
-        path_slug(&post.source),
-        path_slug(&artist),
-        path_slug(&post.source_id)
-    );
-
+    let dir = archive_dir(post);
     let mut files = Vec::with_capacity(archive.len());
     for blob in archive {
         let path = state.blobs.path_for(&blob.hash, &blob.ext);
         let missing = !path.is_file();
         files.push(MirrorFile {
             path,
-            relative: format!("{}/{}", dir, blob.file_name()),
+            relative: archive_key(&dir, blob),
             hash: blob.hash.clone(),
             role: blob.role,
             is_video: crate::blob::is_video_ext(&blob.ext),

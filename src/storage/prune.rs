@@ -32,12 +32,15 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::db::mirrors as mirror_db;
-use crate::db::{archive, prune as prune_db};
+use crate::db::{prune as prune_db, prune_batch};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
-/// How many posts one background pass considers.
+/// How many posts one background pass may select for reclamation.
 pub const PASS_LIMIT: i64 = 200;
+
+/// Keep individual metadata reads and time on the shared DB connection bounded.
+const READ_BATCH_SIZE: usize = 256;
 
 /// Upper bound the preview/apply API accepts for an explicit limit.
 pub const MAX_CONFIRMED_LIMIT: i64 = 5000;
@@ -53,6 +56,7 @@ struct Planned {
     file: prune_db::FileKey,
     path: std::path::PathBuf,
     bytes: i64,
+    size: u64,
     /// Marked archived by an earlier pass (a retry, or a re-import that
     /// brought the file back).
     already_archived: bool,
@@ -182,6 +186,15 @@ struct PostEval {
     ready: Vec<Planned>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Coverage {
+    /// One bit per configured restorable sink that has this exact file.
+    sinks: usize,
+    archived: bool,
+    /// A matching row in any sink still needs its remote-only mark.
+    unmarked: bool,
+}
+
 /// One ledger row that must be marked when its blob leaves the local store,
 /// including rows of posts that are not part of this batch's limit.
 #[derive(Debug, Clone)]
@@ -255,9 +268,7 @@ fn revision_digest(
             key: &planned.file.key,
             bytes: planned.bytes,
             archived: planned.already_archived,
-            size: std::fs::metadata(&planned.path)
-                .map(|meta| meta.len())
-                .unwrap_or(u64::MAX),
+            size: planned.size,
         })
         .collect();
     let reconciled: Vec<RevisionFile<'_>> = reconcile
@@ -354,84 +365,93 @@ async fn plan(state: &AppState, cutoff: DateTime<Utc>, limit: i64) -> Result<Pla
     let mut owners: HashMap<String, Vec<OwnerRef>> = HashMap::new();
     let mut reconcile: Vec<OwnerRef> = Vec::new();
     let mut evals: Vec<PostEval> = Vec::with_capacity(candidates.len());
-    for post_id in &candidates {
-        let names = sink_names.clone();
-        let post_id = *post_id;
-        let (post, archived, ledgers) = state
+    let all_sinks = (1 << sink_names.len()) - 1;
+    for chunk in candidates.chunks(READ_BATCH_SIZE) {
+        let ids = chunk.to_vec();
+        let (inputs, empty_gallery_hashes) = state
             .db
             .call(move |conn| {
-                let post = crate::db::media_merges::outgoing_post(conn, post_id)?;
-                let archived = archive::blobs(conn, post_id, &post.media)?;
-                let mut ledgers = Vec::with_capacity(names.len());
-                for name in &names {
-                    ledgers.push((name.clone(), mirror_db::files(conn, post_id, name)?));
+                let mut found = prune_batch::load(conn, &ids)?;
+                let mut ordered = Vec::with_capacity(ids.len());
+                let mut empty_ids = Vec::new();
+                for id in ids {
+                    let input = found
+                        .remove(&id)
+                        .ok_or_else(|| Error::NotFound(format!("post {id}")))?;
+                    if input.post.media.is_empty() {
+                        // An empty outgoing gallery still owns its originals.
+                        empty_ids.push(id);
+                    } else {
+                        ordered.push(input);
+                    }
                 }
-                Ok((post, archived, ledgers))
+                Ok((ordered, prune_db::owned_hashes_for_posts(conn, &empty_ids)?))
             })
             .await?;
-        if post.media.is_empty() {
-            // Nothing planable, but the post still owns blobs: protect every
-            // hash it references rather than treating it as unowned.
-            let hashes = state
-                .db
-                .call(move |conn| prune_db::owned_hashes(conn, post_id))
-                .await?;
-            needed.extend(hashes);
-            continue;
-        }
-        let item = super::plan_with_archive(state, &post, &archived)?;
-        let mut ready = Vec::new();
-        for file in &item.files {
-            let held_everywhere = ledgers.iter().all(|(_, rows)| {
-                rows.iter().any(|row| {
-                    row.role == file.role
-                        && row.blob_hash == file.hash
-                        && row.object_key == file.relative
-                })
-            });
-            let key = prune_db::FileKey {
-                role: file.role.to_string(),
-                hash: file.hash.clone(),
-                key: file.relative.clone(),
-            };
-            if !held_everywhere {
-                report.kept_mirroring += 1;
-                needed.insert(file.hash.clone());
-                continue;
+        needed.extend(empty_gallery_hashes);
+        for input in inputs {
+            let post_id = input.post.id;
+            let dir = super::archive_dir(&input.post);
+            let mut proof: HashMap<(&str, &str, &str), Coverage> = HashMap::new();
+            for (sink, row) in &input.ledgers {
+                let coverage = proof
+                    .entry((&row.role, &row.blob_hash, &row.object_key))
+                    .or_default();
+                coverage.unmarked |= row.archived_at.is_none();
+                if let Some(index) = sink_names.iter().position(|name| name == sink) {
+                    coverage.sinks |= 1 << index;
+                    coverage.archived |= row.archived_at.is_some();
+                }
             }
-            // Complete ledger coverage: this owner's row can be marked even
-            // when it is not part of the reclaimed batch.
-            owners.entry(file.hash.clone()).or_default().push(OwnerRef {
-                post_id,
-                file: key.clone(),
-            });
-            if file.missing {
-                // Already gone locally; nothing to reclaim, so it must not
-                // consume one of the batch's limited groups.
-                report.already_remote += 1;
-                // The sink holds the only copy even though this pass did not
-                // remove the file. Mark the row so a later key reuse cannot
-                // overwrite the remote object unguarded.
-                reconcile.push(OwnerRef { post_id, file: key });
-                continue;
+            let mut ready = Vec::new();
+            for blob in input.archive {
+                let relative = super::archive_key(&dir, &blob);
+                let Some(coverage) = proof
+                    .get(&(blob.role, blob.hash.as_str(), relative.as_str()))
+                    .copied()
+                    .filter(|coverage| coverage.sinks == all_sinks)
+                else {
+                    report.kept_mirroring += 1;
+                    needed.insert(blob.hash);
+                    continue;
+                };
+                // Complete ledger coverage: record this owner even when it
+                // falls outside the set of posts selected for reclamation.
+                let path = state.blobs.path_for(&blob.hash, &blob.ext);
+                let key = prune_db::FileKey {
+                    role: blob.role.to_string(),
+                    hash: blob.hash.clone(),
+                    key: relative,
+                };
+                owners.entry(blob.hash).or_default().push(OwnerRef {
+                    post_id,
+                    file: key.clone(),
+                });
+                let size = path
+                    .metadata()
+                    .ok()
+                    .filter(std::fs::Metadata::is_file)
+                    .map(|meta| meta.len());
+                let Some(size) = size else {
+                    // Already missing: fix an unmarked remote-only copy, but
+                    // do not rewrite marks that already protect the object.
+                    report.already_remote += 1;
+                    if coverage.unmarked {
+                        reconcile.push(OwnerRef { post_id, file: key });
+                    }
+                    continue;
+                };
+                ready.push(Planned {
+                    post_id,
+                    file: key,
+                    path,
+                    bytes: blob.bytes.max(0),
+                    size,
+                    already_archived: coverage.archived,
+                });
             }
-            let already_archived = ledgers.iter().any(|(_, rows)| {
-                rows.iter().any(|row| {
-                    row.role == file.role
-                        && row.blob_hash == file.hash
-                        && row.object_key == file.relative
-                        && row.archived_at.is_some()
-                })
-            });
-            ready.push(Planned {
-                post_id,
-                file: key,
-                path: file.path.clone(),
-                bytes: file.bytes.max(0),
-                already_archived,
-            });
+            evals.push(PostEval { ready });
         }
-        evals.push(PostEval { ready });
     }
 
     // Shared protection: a hash stays when a non-candidate post or a poster

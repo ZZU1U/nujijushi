@@ -47,6 +47,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0033_source_posts.sql"),
     include_str!("../../migrations/0034_artist_groups.sql"),
     include_str!("../../migrations/0035_artist_watches.sql"),
+    include_str!("../../migrations/0036_jobs_post_state.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -62,6 +63,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0003_source_posts.sql"),
     include_str!("../../migrations/postgres/0004_artist_groups.sql"),
     include_str!("../../migrations/postgres/0005_artist_watches.sql"),
+    include_str!("../../migrations/postgres/0006_jobs_post_state.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -69,6 +71,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0003_source_posts.sql"),
     include_str!("../../migrations/mysql/0004_artist_groups.sql"),
     include_str!("../../migrations/mysql/0005_artist_watches.sql"),
+    include_str!("../../migrations/mysql/0006_jobs_post_state.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -134,6 +137,18 @@ fn column_exists(conn: &sql::Connection<'_>, table: &str, column: &str) -> Resul
     Ok(count != 0)
 }
 
+/// MySQL has no `CREATE INDEX IF NOT EXISTS`. Check under the migration lock
+/// so a retry after DDL committed but before the version was recorded can finish.
+fn mysql_has_jobs_post_state_index(conn: &sql::Connection<'_>) -> Result<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM information_schema.statistics
+         WHERE table_schema = DATABASE() AND table_name = 'jobs'
+           AND index_name = 'idx_jobs_post_state'",
+        [],
+        |row| row.get::<_, i64>(0).map(|count| count != 0),
+    )
+}
+
 /// Apply pending PostgreSQL/MySQL migrations, starting from the baseline.
 pub fn migrate_server(backend: &mut sql::Backend) -> Result<i64> {
     server_lock::with_lock(backend, migrate_server_locked)
@@ -162,7 +177,9 @@ fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
         // MySQL DDL commits implicitly. Keep its scripts safe to retry, then
         // write the backfill and version together. PostgreSQL can include DDL.
         if dialect == Dialect::MySql {
-            backend.execute_batch(script)?;
+            if version != 6 || !mysql_has_jobs_post_state_index(&backend.conn())? {
+                backend.execute_batch(script)?;
+            }
             if version == 3 {
                 // `ALTER TABLE ... ADD COLUMN` cannot be repeated, so the jobs
                 // column is added here instead of in the retried script.
@@ -265,8 +282,8 @@ pub(super) mod tests {
     /// whole upgrade chain once, then check every backfill. Never insert
     /// migration fixtures into an existing schema.
     ///
-    /// The live smoke test calls this before opening the database, so versions
-    /// 2 and 3 upgrade a populated version-1 database instead of the baseline.
+    /// The live smoke test calls this before opening the database, so the
+    /// numbered upgrades run against a populated version-1 database.
     pub(in crate::db) fn check_server_migrations(backend: &mut sql::Backend) -> Result<()> {
         if server_schema_version(&mut backend.conn())? != 0 {
             return Ok(());
@@ -283,6 +300,11 @@ pub(super) mod tests {
                 "CREATE TABLE schema_migrations (version BIGINT NOT NULL PRIMARY KEY)",
             )?;
             conn.execute("INSERT INTO schema_migrations (version) VALUES (1)", [])?;
+            conn.execute(
+                "INSERT INTO jobs (kind, state, post_id, created_at, updated_at)
+                  VALUES ('prune-index-fixture', 'pending', 42, ?1, ?1)",
+                ["2026-01-01T00:00:00Z"],
+            )?;
             (
                 seed_ai_backfill(&conn)?,
                 seed_source_backfill(&conn)?,
@@ -290,11 +312,55 @@ pub(super) mod tests {
             )
         };
         let head = migrate_server(backend)?;
-        assert!(head >= 5, "server schema reached {head}");
+        assert!(head >= 6, "server schema reached {head}");
         assert_ai_backfill(&backend.conn(), ai_ids)?;
         assert_source_backfill(&backend.conn(), Some(source_ids))?;
         assert_artist_group_backfill(&backend.conn())?;
-        assert_watch_backfill(&backend.conn(), watch_ids)
+        assert_watch_backfill(&backend.conn(), watch_ids)?;
+        assert_server_jobs_post_state_index(&backend.conn())?;
+        if backend.dialect() == Dialect::MySql && head == 6 {
+            // Replay the migration as if interrupted after the DDL committed.
+            backend
+                .conn()
+                .execute("DELETE FROM schema_migrations WHERE version = 6", [])?;
+            assert_eq!(migrate_server(backend)?, head);
+            assert_eq!(server_schema_version(&mut backend.conn())?, head);
+            assert_server_jobs_post_state_index(&backend.conn())?;
+        }
+        Ok(())
+    }
+
+    fn assert_server_jobs_post_state_index(conn: &sql::Connection<'_>) -> Result<()> {
+        let columns = match conn.dialect() {
+            Dialect::Postgres => {
+                let columns: (String, String) = conn.query_row(
+                    "SELECT pg_get_indexdef(indexrelid, 1, true), pg_get_indexdef(indexrelid, 2, true)
+                     FROM pg_index WHERE indrelid = to_regclass('jobs')
+                       AND indexrelid = to_regclass('idx_jobs_post_state') AND indnatts = 2",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                vec![columns.0, columns.1]
+            }
+            Dialect::MySql => conn
+                .prepare(
+                    "SELECT column_name FROM information_schema.statistics
+                     WHERE table_schema = DATABASE() AND table_name = 'jobs'
+                       AND index_name = 'idx_jobs_post_state' ORDER BY seq_in_index",
+                )?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>>>()?,
+            Dialect::Sqlite => unreachable!("server fixture"),
+        };
+        assert_eq!(columns, ["post_id", "state"]);
+        let jobs: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE post_id = 42 AND state IN ('pending', 'running')
+               AND kind = 'prune-index-fixture'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(jobs, 1, "the migration preserved existing jobs");
+        Ok(())
     }
 
     /// Seed watches whose canonical feed URLs name zero or one native account,
@@ -613,6 +679,49 @@ pub(super) mod tests {
             )
             .unwrap();
         assert_eq!(poster_column, ("TEXT".into(), 0));
+        assert_eq!(
+            sqlite_jobs_post_state_index_columns(&conn),
+            ["post_id", "state"]
+        );
+    }
+
+    fn sqlite_jobs_post_state_index_columns(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT name FROM pragma_index_info('idx_jobs_post_state') ORDER BY seqno")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn jobs_post_state_index_is_added_to_existing_archives() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for script in &MIGRATIONS[..35] {
+            conn.execute_batch(script).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 35).unwrap();
+        assert!(sqlite_jobs_post_state_index_columns(&conn).is_empty());
+        conn.execute(
+            "INSERT INTO jobs (kind, state, post_id, created_at, updated_at)
+             VALUES ('import', 'pending', 42, '2026-01-01', '2026-01-01')",
+            [],
+        )
+        .unwrap();
+
+        assert!(migrate(&mut conn).unwrap() >= 36);
+        assert_eq!(
+            sqlite_jobs_post_state_index_columns(&conn),
+            ["post_id", "state"]
+        );
+        let active: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE post_id = 42 AND state IN ('pending', 'running')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(active, 1, "the migration preserved the existing job");
     }
 
     #[test]

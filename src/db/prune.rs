@@ -7,10 +7,14 @@
 //! [`crate::storage::prune`] against the mirror ledger; this module only
 //! narrows the search and protects shared blobs.
 
-use crate::db::sql::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 
 use super::fmt_ts;
+use crate::db::sql::{
+    Connection, OptionalExtension, Value, and_not_in, in_list, params, params_from_iter,
+};
 use crate::error::Result;
 
 /// One file of a post's archive, identified the way the mirror ledger stores it.
@@ -42,7 +46,7 @@ const CANDIDATE_SQL: &str = "WITH delivered AS (
                 AND q.state NOT IN ('sent', 'skipped'))
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.post_id = p.id
                 AND j.state IN ('pending', 'running'))
-          ORDER BY d.latest";
+          ORDER BY d.latest, p.id";
 
 pub fn candidates(conn: &Connection, cutoff: DateTime<Utc>, limit: i64) -> Result<Vec<i64>> {
     let sql = format!("{CANDIDATE_SQL} LIMIT ?3");
@@ -67,6 +71,17 @@ pub fn candidates_all(conn: &Connection, cutoff: DateTime<Utc>) -> Result<Vec<i6
     rows.collect::<Result<Vec<_>>>()
 }
 
+// Keep SQL and bind lists bounded, including on MySQL where repeating a list
+// in the UNION binds every occurrence again.
+const ID_BATCH: usize = 512;
+
+fn sorted_ids(ids: &[i64]) -> Vec<i64> {
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// Blobs that must keep their local file even though the given posts are being
 /// pruned: everything another (non-pruned) post still references, every poster
 /// hash (posters are derived locally and are never archived), and every
@@ -75,82 +90,101 @@ pub fn candidates_all(conn: &Connection, cutoff: DateTime<Utc>) -> Result<Vec<i6
 /// Source snapshots are checked without regard to `pruning`: `source_media`
 /// only exists for archive-only captures whose files are the only copy the
 /// archive has, so they always stay local.
-pub fn protected_hashes(
-    conn: &Connection,
-    pruning: &[i64],
-) -> Result<std::collections::HashSet<String>> {
-    let mut out = std::collections::HashSet::new();
-    // No posts are being pruned: every reference is a protected one.
-    let exclusion = |column: &str| -> String {
-        if pruning.is_empty() {
-            "1 = 1".to_string()
-        } else {
-            format!(
-                "{column} NOT IN ({})",
-                crate::db::sql::placeholders(1, pruning.len())
-            )
-        }
-    };
-    let union = format!(
-        "SELECT DISTINCT m.blob_hash FROM media m
-                    WHERE {m}
-                 UNION SELECT DISTINCT s.blob_hash FROM media_merge_sources s
-                    WHERE {s}
-                 UNION SELECT DISTINCT g.blob_hash FROM media_merges g
-                    WHERE {g}
-                 UNION SELECT DISTINCT c.blob_hash FROM media_compressions c
-                    WHERE {c}
-                 UNION SELECT DISTINCT c.poster_hash FROM media_compressions c
-                    WHERE c.poster_hash IS NOT NULL
-                  UNION SELECT DISTINCT m.poster_hash FROM media m WHERE m.poster_hash IS NOT NULL
-                  UNION SELECT DISTINCT s.poster_hash FROM media_merge_sources s
-                     WHERE s.poster_hash IS NOT NULL
-                  UNION SELECT DISTINCT sm.blob_hash FROM source_media sm
-                  UNION SELECT DISTINCT sm.poster_hash FROM source_media sm
-                     WHERE sm.poster_hash IS NOT NULL",
-        m = exclusion("m.post_id"),
-        s = exclusion("s.post_id"),
-        g = exclusion("g.post_id"),
-        c = exclusion("c.post_id"),
-    );
-    let values: Vec<crate::db::sql::Value> = pruning
-        .iter()
-        .map(|id| crate::db::sql::Value::Integer(*id))
-        .collect();
-    let mut stmt = conn.prepare(&union)?;
-    let rows = stmt.query_map(values, |row| row.get::<_, String>(0))?;
-    for hash in rows {
+pub fn protected_hashes(conn: &Connection, pruning: &[i64]) -> Result<HashSet<String>> {
+    let mut out = HashSet::new();
+    let mut stmt = conn.prepare(
+        "SELECT poster_hash FROM media_compressions WHERE poster_hash IS NOT NULL
+         UNION SELECT poster_hash FROM media WHERE poster_hash IS NOT NULL
+         UNION SELECT poster_hash FROM media_merge_sources WHERE poster_hash IS NOT NULL
+         UNION SELECT blob_hash FROM source_media
+         UNION SELECT poster_hash FROM source_media WHERE poster_hash IS NOT NULL",
+    )?;
+    for hash in stmt.query_map([], |row| row.get(0))? {
         out.insert(hash?);
     }
+
+    // Partition the owner ID domain into disjoint bands. Each band excludes
+    // *all* candidate IDs within its bounds; a bare chunked NOT IN would
+    // wrongly protect blobs belonging to candidates in other chunks.
+    let pruning = sorted_ids(pruning);
+    let mut start = i64::MIN;
+    for batch in pruning.chunks(ID_BATCH) {
+        let end = batch[batch.len() - 1];
+        // A densely packed band can contain no non-candidate owner at all.
+        if end
+            .checked_sub(start)
+            .and_then(|span| usize::try_from(span).ok())
+            != Some(batch.len() - 1)
+        {
+            protected_in_band(conn, &mut out, start, end, batch)?;
+        }
+        let Some(next) = end.checked_add(1) else {
+            return Ok(out);
+        };
+        start = next;
+    }
+    protected_in_band(conn, &mut out, start, i64::MAX, &[])?;
     Ok(out)
 }
 
-/// Every blob hash one post references, including hidden archive roles,
-/// locally derived posters, and the media of its independent source snapshots.
+fn protected_in_band(
+    conn: &Connection,
+    out: &mut HashSet<String>,
+    start: i64,
+    end: i64,
+    excluded: &[i64],
+) -> Result<()> {
+    // The owner key starts an index on each table, so each band can be
+    // restricted at the index before testing this small list of exclusions.
+    let owners = format!(
+        "post_id BETWEEN ?1 AND ?2{}",
+        and_not_in("post_id", 3, excluded.len())
+    );
+    let mut stmt = conn.prepare(&format!(
+        "SELECT blob_hash FROM media WHERE {owners}
+         UNION SELECT blob_hash FROM media_merge_sources WHERE {owners}
+         UNION SELECT blob_hash FROM media_merges WHERE {owners}
+         UNION SELECT blob_hash FROM media_compressions WHERE {owners}",
+    ))?;
+    let ids = [start, end].into_iter().chain(excluded.iter().copied());
+    for hash in stmt.query_map(params_from_iter(ids), |row| row.get(0))? {
+        out.insert(hash?);
+    }
+    Ok(())
+}
+
+/// Every blob hash the given posts reference, including hidden archive roles,
+/// locally derived posters, and the media of their independent source snapshots.
 ///
 /// A candidate whose outgoing gallery is empty cannot be planned against the
 /// mirror ledger, so the caller protects all of these hashes instead.
-pub fn owned_hashes(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT blob_hash FROM media WHERE post_id = ?1
-         UNION SELECT blob_hash FROM media_merge_sources WHERE post_id = ?1
-         UNION SELECT blob_hash FROM media_merges WHERE post_id = ?1
-         UNION SELECT blob_hash FROM media_compressions WHERE post_id = ?1
-         UNION SELECT poster_hash FROM media
-              WHERE post_id = ?1 AND poster_hash IS NOT NULL
-         UNION SELECT poster_hash FROM media_merge_sources
-              WHERE post_id = ?1 AND poster_hash IS NOT NULL
-         UNION SELECT poster_hash FROM media_compressions
-              WHERE post_id = ?1 AND poster_hash IS NOT NULL
-         UNION SELECT sm.blob_hash FROM source_media sm
-              JOIN saved_post_sources link ON link.source_post_id = sm.source_post_id
-              WHERE link.post_id = ?1
-         UNION SELECT sm.poster_hash FROM source_media sm
-              JOIN saved_post_sources link ON link.source_post_id = sm.source_post_id
-              WHERE link.post_id = ?1 AND sm.poster_hash IS NOT NULL",
-    )?;
-    let rows = stmt.query_map([post_id], |row| row.get(0))?;
-    rows.collect::<Result<Vec<_>>>()
+pub(crate) fn owned_hashes_for_posts(conn: &Connection, ids: &[i64]) -> Result<Vec<String>> {
+    let mut out = HashSet::new();
+    for batch in ids.chunks(ID_BATCH) {
+        let slots = in_list(1, batch.len());
+        let mut stmt = conn.prepare(&format!(
+            "SELECT blob_hash FROM media WHERE post_id IN {slots}
+             UNION SELECT blob_hash FROM media_merge_sources WHERE post_id IN {slots}
+             UNION SELECT blob_hash FROM media_merges WHERE post_id IN {slots}
+             UNION SELECT blob_hash FROM media_compressions WHERE post_id IN {slots}
+             UNION SELECT poster_hash FROM media
+                  WHERE post_id IN {slots} AND poster_hash IS NOT NULL
+             UNION SELECT poster_hash FROM media_merge_sources
+                  WHERE post_id IN {slots} AND poster_hash IS NOT NULL
+             UNION SELECT poster_hash FROM media_compressions
+                  WHERE post_id IN {slots} AND poster_hash IS NOT NULL
+             UNION SELECT sm.blob_hash FROM source_media sm
+                  JOIN saved_post_sources link ON link.source_post_id = sm.source_post_id
+                  WHERE link.post_id IN {slots}
+             UNION SELECT sm.poster_hash FROM source_media sm
+                  JOIN saved_post_sources link ON link.source_post_id = sm.source_post_id
+                  WHERE link.post_id IN {slots} AND sm.poster_hash IS NOT NULL",
+        ))?;
+        for hash in stmt.query_map(params_from_iter(batch), |row| row.get(0))? {
+            out.insert(hash?);
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 /// Eligible posts whose completed mirror predates the file ledger: the mirror
@@ -160,32 +194,38 @@ pub fn owned_hashes(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
 /// local until `storage sync --refresh` rebuilds the ledger. The count is the
 /// actionable hint for that rebuild; it is never turned into coverage.
 pub fn done_without_ledger(conn: &Connection, pruning: &[i64], sinks: &[String]) -> Result<usize> {
-    let sink_start = 1 + pruning.len();
-    let mut values: Vec<crate::db::sql::Value> = pruning
-        .iter()
-        .map(|id| crate::db::sql::Value::Integer(*id))
-        .chain(
-            sinks
-                .iter()
-                .map(|sink| crate::db::sql::Value::Text(sink.clone())),
-        )
-        .collect();
-    values.reserve(0);
-    let count: i64 = conn.query_row(
-        &format!(
-            "SELECT COUNT(DISTINCT m.post_id) FROM mirrors m
+    if pruning.is_empty() || sinks.is_empty() {
+        return Ok(0);
+    }
+
+    // Counts may be summed because the chunks have no IDs in common. A post
+    // missing two sinks' ledgers must still count only once.
+    let pruning = sorted_ids(pruning);
+    let mut total = 0;
+    for batch in pruning.chunks(ID_BATCH) {
+        let values = batch
+            .iter()
+            .copied()
+            .map(Value::Integer)
+            .chain(sinks.iter().cloned().map(Value::Text))
+            .collect::<Vec<_>>();
+        let count: i64 = conn.query_row(
+            &format!(
+                "SELECT COUNT(DISTINCT m.post_id) FROM mirrors m
               WHERE m.state = 'done'
                 AND m.sink IN {}
                 AND m.post_id IN {}
                 AND NOT EXISTS (SELECT 1 FROM mirror_files f
                                  WHERE f.post_id = m.post_id AND f.sink = m.sink)",
-            crate::db::sql::in_list(sink_start, sinks.len()),
-            crate::db::sql::in_list(1, pruning.len())
-        ),
-        values,
-        |row| row.get(0),
-    )?;
-    Ok(count.max(0) as usize)
+                in_list(1 + batch.len(), sinks.len()),
+                in_list(1, batch.len()),
+            ),
+            values,
+            |row| row.get(0),
+        )?;
+        total += count.max(0) as usize;
+    }
+    Ok(total)
 }
 
 /// `<columns> IN ((…), …>` for the given files, starting at parameter `start`,
@@ -214,11 +254,11 @@ fn file_values(files: &[FileKey]) -> Vec<crate::db::sql::Value> {
 }
 
 /// Mark files as archived: the sinks now hold the only copy. Idempotent; the
-/// timestamp says when the local file was removed, not when it was planned.
+/// timestamp records the first mark, before unlinking, not a later retry.
 pub fn mark_archived(conn: &Connection, post_id: i64, files: &[FileKey]) -> Result<usize> {
     let sql = format!(
         "UPDATE mirror_files SET archived_at = ?2
-          WHERE post_id = ?1 AND {}",
+          WHERE post_id = ?1 AND archived_at IS NULL AND {}",
         file_filter(3, files)
     );
     let mut values = vec![
@@ -466,7 +506,7 @@ mod tests {
         })
         .unwrap();
 
-        let hashes = db.with(|conn| owned_hashes(conn, id)).unwrap();
+        let hashes = db.with(|conn| owned_hashes_for_posts(conn, &[id])).unwrap();
         for expected in ["shown", "hidden", "merged", "squeezed", "poster"] {
             assert!(
                 hashes.iter().any(|hash| hash == expected),
@@ -517,13 +557,74 @@ mod tests {
 
         // A post with an empty outgoing gallery protects everything it owns,
         // including the media of its snapshots.
-        let owned = db.with(|conn| owned_hashes(conn, pruned)).unwrap();
+        let owned = db
+            .with(|conn| owned_hashes_for_posts(conn, &[pruned]))
+            .unwrap();
         for hash in ["snapshot", "snapshot-poster"] {
             assert!(
                 owned.iter().any(|candidate| candidate == hash),
                 "{hash} is missing from {owned:?}"
             );
         }
+    }
+
+    #[test]
+    fn large_candidate_lists_keep_exact_owner_and_legacy_membership() {
+        let db = db();
+        db.with(|conn| {
+            let tx = conn.transaction()?;
+            for hash in ["candidate-only", "shared", "snapshot", "poster", "before", "after"] {
+                blob(&tx, hash);
+            }
+            tx.execute_batch(
+                "WITH RECURSIVE ids(id) AS (
+                     SELECT 1 UNION ALL SELECT id + 2 FROM ids WHERE id < 65999
+                 ), owners AS (
+                     SELECT id FROM ids UNION ALL SELECT -1
+                     UNION ALL SELECT 1024 UNION ALL SELECT 66000
+                 )
+                 INSERT INTO posts(id, source, source_id, imported_at, updated_at)
+                 SELECT id, 'pixiv', CAST(id AS TEXT), '2026-01-01', '2026-01-01' FROM owners;
+                 INSERT INTO media(post_id, ordinal, blob_hash, poster_hash) VALUES
+                     (-1, 0, 'before', NULL), (66000, 0, 'after', NULL),
+                     (1, 0, 'candidate-only', 'poster'), (65999, 0, 'candidate-only', NULL),
+                     (1, 1, 'shared', NULL), (1024, 0, 'shared', NULL), (1025, 0, 'snapshot', NULL);
+                 INSERT INTO source_posts(id, source, source_id, rating, imported_at, updated_at, owns_media)
+                 VALUES (1, 'pixiv', 'snapshot', 'sfw', '2026-01-01', '2026-01-01', 1);
+                 INSERT INTO source_media(source_post_id, ordinal, blob_hash, is_video, sensitive)
+                 VALUES (1, 0, 'snapshot', 0, 0);
+                 INSERT INTO saved_post_sources(post_id, source_post_id) VALUES (1025, 1);
+                 INSERT INTO mirrors(post_id, sink, state, updated_at) VALUES
+                     (1023, 's3', 'done', '2026-01-01'), (1023, 'webdav', 'done', '2026-01-01'),
+                     (65999, 'webdav', 'done', '2026-01-01'), (1025, 's3', 'done', '2026-01-01'),
+                     (1024, 's3', 'done', '2026-01-01'), (3, 'local', 'done', '2026-01-01'),
+                     (5, 's3', 'pending', '2026-01-01');
+                 INSERT INTO mirror_files(post_id, sink, role, blob_hash, object_key, bytes)
+                 VALUES (1025, 's3', 'published', 'snapshot', 'pixiv/1025/00.png', 10);",
+            )?;
+
+            // Unsorted IDs, with a duplicate and candidates on both sides of
+            // the first band boundary. This exceeds SQLite's bind ceiling.
+            let mut candidates: Vec<_> = (1..=65999).rev().step_by(2).collect();
+            candidates.push(1023);
+            let expected = ["before", "after", "shared", "snapshot", "poster"]
+                .map(str::to_string)
+                .into_iter()
+                .collect();
+            assert_eq!(protected_hashes(&tx, &candidates)?, expected);
+            assert_eq!(
+                done_without_ledger(&tx, &candidates, &["s3".into(), "webdav".into()])?,
+                2
+            );
+
+            // Both helpers are safe inside a caller-owned transaction and do
+            // not change its lifetime or leave connection-local state behind.
+            tx.rollback()?;
+            assert!(protected_hashes(conn, &candidates)?.is_empty());
+            assert_eq!(done_without_ledger(conn, &candidates, &["s3".into()])?, 0);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
@@ -550,6 +651,23 @@ mod tests {
             .with(|conn| mark_archived(conn, id, std::slice::from_ref(&file)))
             .unwrap();
         assert_eq!(set, 2, "both sinks' rows are marked");
+        db.with(|conn| {
+            // Deliberately older than now, so a rewrite cannot pass because
+            // both calls use the same second-resolution clock value.
+            conn.execute(
+                "UPDATE mirror_files SET archived_at = '2026-01-01T00:00:00Z' WHERE post_id = ?1",
+                [id],
+            )?;
+            assert_eq!(mark_archived(conn, id, std::slice::from_ref(&file))?, 0);
+            let preserved: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM mirror_files WHERE post_id = ?1 AND archived_at = '2026-01-01T00:00:00Z'",
+                [id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(preserved, 2, "an already marked row keeps its timestamp");
+            Ok(())
+        })
+        .unwrap();
         let cleared = db.with(|conn| clear_archived(conn, id, &[file])).unwrap();
         assert_eq!(cleared, 2);
     }

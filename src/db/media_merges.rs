@@ -131,22 +131,34 @@ fn layout(
     sources: &[NewMedia],
     merges: &[Merge],
 ) -> Result<Vec<Vec<usize>>> {
-    let mut covered = vec![None; sources.len()];
-    for merge in merges {
-        let [_, _, ..] = merge.members.as_slice() else {
+    slots(
+        &source_keys(sources),
+        &preferred_order(conn, post_id)?,
+        merges.iter().map(|merge| merge.members.as_slice()),
+    )
+}
+
+fn slots<'a>(
+    keys: &[(&str, i64)],
+    order: &[(String, i64)],
+    merges: impl IntoIterator<Item = &'a [usize]>,
+) -> Result<Vec<Vec<usize>>> {
+    let mut covered = vec![None; keys.len()];
+    for members in merges {
+        let [_, _, ..] = members else {
             return Err(Error::other("invalid gallery merge membership"));
         };
-        for &member in &merge.members {
-            if member >= sources.len() || covered[member].replace(&merge.members).is_some() {
+        for &member in members {
+            if member >= keys.len() || covered[member].replace(members).is_some() {
                 return Err(Error::other("overlapping or missing gallery merge member"));
             }
         }
     }
     let mut shown = HashSet::new();
-    Ok(ordered_sources(sources, &preferred_order(conn, post_id)?)
+    Ok(ordered_source_keys(keys, order)
         .into_iter()
         .filter_map(|index| match covered[index] {
-            Some(members) => shown.insert(members[0]).then(|| members.clone()),
+            Some(members) => shown.insert(members[0]).then(|| members.to_vec()),
             None => Some(vec![index]),
         })
         .collect())
@@ -377,11 +389,14 @@ pub fn undo_ids(conn: &Connection, post_id: i64) -> Result<Vec<(usize, i64)>> {
 }
 
 fn source_keys(sources: &[NewMedia]) -> Vec<(&str, i64)> {
+    source_keys_for_hashes(sources.iter().map(|item| item.blob_hash.as_str()))
+}
+
+fn source_keys_for_hashes<'a>(hashes: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, i64)> {
     let mut occurrences = HashMap::new();
-    sources
-        .iter()
-        .map(|item| {
-            let key = item.blob_hash.as_str();
+    hashes
+        .into_iter()
+        .map(|key| {
             let count = occurrences.entry(key).or_insert(0);
             let occurrence = *count;
             *count += 1;
@@ -399,14 +414,20 @@ fn preferred_order(conn: &Connection, post_id: i64) -> Result<Vec<(String, i64)>
 }
 
 fn ordered_sources(sources: &[NewMedia], order: &[(String, i64)]) -> Vec<usize> {
-    let mut ordinals: Vec<_> = (0..sources.len()).collect();
+    if order.is_empty() {
+        return (0..sources.len()).collect();
+    }
+    ordered_source_keys(&source_keys(sources), order)
+}
+
+fn ordered_source_keys(keys: &[(&str, i64)], order: &[(String, i64)]) -> Vec<usize> {
+    let mut ordinals: Vec<_> = (0..keys.len()).collect();
     if !order.is_empty() {
         let ranks: HashMap<_, _> = order
             .iter()
             .enumerate()
             .map(|(rank, (hash, occurrence))| ((hash.as_str(), *occurrence), rank))
             .collect();
-        let keys = source_keys(sources);
         ordinals.sort_by_key(|&index| ranks.get(&keys[index]).copied().unwrap_or(usize::MAX));
     }
     ordinals
@@ -469,12 +490,29 @@ pub fn hidden_positions(
         return Ok(Vec::new());
     }
     let original = gallery_sources(conn, post_id, media)?;
-    let keys = source_keys(&original);
+    hidden_positions_from(
+        original.iter().map(|item| item.blob_hash.as_str()),
+        merges(conn, post_id)?
+            .iter()
+            .map(|merge| merge.members.as_slice()),
+        &preferred_order(conn, post_id)?,
+        &hidden,
+    )
+}
+
+/// Apply the same visibility rules to a gallery loaded in a bulk read.
+pub(super) fn hidden_positions_from<'a, 'b>(
+    original_hashes: impl IntoIterator<Item = &'a str>,
+    merges: impl IntoIterator<Item = &'b [usize]>,
+    order: &[(String, i64)],
+    hidden: &HashSet<(String, i64)>,
+) -> Result<Vec<usize>> {
+    let keys = source_keys_for_hashes(original_hashes);
     let hidden: HashSet<(&str, i64)> = hidden
         .iter()
         .map(|(hash, count)| (hash.as_str(), *count))
         .collect();
-    let slots = layout(conn, post_id, &original, &merges(conn, post_id)?)?;
+    let slots = slots(&keys, order, merges)?;
     Ok(slots
         .iter()
         .enumerate()
@@ -489,13 +527,17 @@ pub fn hidden_positions(
 
 pub fn outgoing(conn: &Connection, mut post: crate::model::Post) -> Result<crate::model::Post> {
     let hidden = hidden_positions(conn, post.id, &post.media)?;
+    retain_visible(&mut post.media, &hidden);
+    Ok(post)
+}
+
+pub(super) fn retain_visible(media: &mut Vec<MediaItem>, hidden: &[usize]) {
     let mut position = 0;
-    post.media.retain(|_| {
+    media.retain(|_| {
         let visible = hidden.binary_search(&position).is_err();
         position += 1;
         visible
     });
-    Ok(post)
 }
 
 pub fn outgoing_post(conn: &Connection, post_id: i64) -> Result<crate::model::Post> {

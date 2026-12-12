@@ -83,7 +83,7 @@ const POST_COLUMNS: &str = "
     a.name AS author_name, a.handle AS author_handle, a.url AS author_url,
     a.blocked AS author_blocked";
 
-fn post_from_row(row: &Row) -> Result<Post> {
+pub(super) fn post_from_row(row: &Row) -> Result<Post> {
     let author_id: Option<i64> = row.get("author_id")?;
     let author = match author_id {
         Some(id) => Some(Author {
@@ -118,7 +118,7 @@ fn post_from_row(row: &Row) -> Result<Post> {
     })
 }
 
-fn media_from_row(row: &Row) -> Result<MediaItem> {
+pub(super) fn media_from_row(row: &Row) -> Result<MediaItem> {
     Ok(MediaItem {
         id: row.get("id")?,
         post_id: row.get("post_id")?,

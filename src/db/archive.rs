@@ -59,16 +59,46 @@ impl ArchivedBlob {
 pub fn blobs(conn: &Connection, post_id: i64, outgoing: &[MediaItem]) -> Result<Vec<ArchivedBlob>> {
     let full = crate::db::posts::media(conn, post_id)?;
     let derivative = derivative_hashes(conn, post_id)?;
+    Ok(classify_blobs(
+        &full,
+        outgoing,
+        source_rows(conn, post_id)?,
+        &derivative,
+        derivative_rows(conn, post_id)?,
+    ))
+}
+
+/// Hash, extension and byte length from the blob catalogue.
+pub(super) type BlobInfo = (String, String, i64);
+
+pub(super) fn classify_blobs<'a>(
+    full: &[MediaItem],
+    outgoing: impl IntoIterator<Item = &'a MediaItem>,
+    sources: Vec<BlobInfo>,
+    derivative: &HashSet<String>,
+    derivatives: Vec<BlobInfo>,
+) -> Vec<ArchivedBlob> {
+    let mut out: Vec<ArchivedBlob> = outgoing
+        .into_iter()
+        .map(|item| ArchivedBlob {
+            role: PUBLISHED,
+            hash: item.blob_hash.clone(),
+            ext: item.ext.clone(),
+            bytes: item.bytes,
+            ordinal: Some(item.ordinal),
+        })
+        .collect();
+    let published: HashSet<_> = out.iter().map(|blob| blob.hash.as_str()).collect();
 
     // hash -> (ext, bytes, is_derivative) for everything not published
     let mut extras: BTreeMap<String, (String, i64, bool)> = BTreeMap::new();
-    for row in source_rows(conn, post_id)? {
-        if !published_hashes(outgoing).contains(&row.0.as_str()) {
-            extras.insert(row.0, (row.1, row.2, false));
+    for (hash, ext, bytes) in sources {
+        if !published.contains(hash.as_str()) {
+            extras.insert(hash, (ext, bytes, false));
         }
     }
-    for item in &full {
-        if published_hashes(outgoing).contains(&item.blob_hash.as_str()) {
+    for item in full {
+        if published.contains(item.blob_hash.as_str()) {
             continue;
         }
         // a hidden merge or compression output keeps its derivative role
@@ -79,22 +109,12 @@ pub fn blobs(conn: &Connection, post_id: i64, outgoing: &[MediaItem]) -> Result<
             is_derivative,
         ));
     }
-    for row in derivative_rows(conn, post_id)? {
-        if !published_hashes(outgoing).contains(&row.0.as_str()) {
-            extras.insert(row.0, (row.1, row.2, true));
+    for (hash, ext, bytes) in derivatives {
+        if !published.contains(hash.as_str()) {
+            extras.insert(hash, (ext, bytes, true));
         }
     }
 
-    let mut out: Vec<ArchivedBlob> = outgoing
-        .iter()
-        .map(|item| ArchivedBlob {
-            role: PUBLISHED,
-            hash: item.blob_hash.clone(),
-            ext: item.ext.clone(),
-            bytes: item.bytes,
-            ordinal: Some(item.ordinal),
-        })
-        .collect();
     for (hash, (ext, bytes, is_derivative)) in extras {
         let role = if is_derivative { EDITS } else { ORIGINALS };
         // undo rows keep their blob metadata even when the blob catalogue
@@ -109,14 +129,7 @@ pub fn blobs(conn: &Connection, post_id: i64, outgoing: &[MediaItem]) -> Result<
             ordinal,
         });
     }
-    Ok(out)
-}
-
-fn published_hashes(outgoing: &[MediaItem]) -> HashSet<&str> {
-    outgoing
-        .iter()
-        .map(|item| item.blob_hash.as_str())
-        .collect()
+    out
 }
 
 /// Merge and compression output hashes of one post.
@@ -136,7 +149,7 @@ fn derivative_hashes(conn: &Connection, post_id: i64) -> Result<HashSet<String>>
 }
 
 /// `(hash, ext, bytes)` of a post's undo sources.
-fn source_rows(conn: &Connection, post_id: i64) -> Result<Vec<(String, String, i64)>> {
+fn source_rows(conn: &Connection, post_id: i64) -> Result<Vec<BlobInfo>> {
     let mut stmt = conn.prepare(
         "SELECT s.blob_hash, b.ext, b.bytes FROM media_merge_sources s
          JOIN blobs b ON b.hash = s.blob_hash WHERE s.post_id = ?1",
@@ -146,7 +159,7 @@ fn source_rows(conn: &Connection, post_id: i64) -> Result<Vec<(String, String, i
 }
 
 /// `(hash, ext, bytes)` of a post's merge and compression outputs.
-fn derivative_rows(conn: &Connection, post_id: i64) -> Result<Vec<(String, String, i64)>> {
+fn derivative_rows(conn: &Connection, post_id: i64) -> Result<Vec<BlobInfo>> {
     let mut out = Vec::new();
     for table in ["media_merges", "media_compressions"] {
         let mut stmt = conn.prepare(&format!(

@@ -20,6 +20,7 @@ pub mod migrate;
 pub mod mirrors;
 pub mod posts;
 pub mod prune;
+pub(crate) mod prune_batch;
 pub mod queue;
 pub mod queue_alerts;
 pub mod recurring;

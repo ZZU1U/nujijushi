@@ -113,10 +113,10 @@ existing saved posts, like SQLite migration 0033. Version 4 adds manually linked
 artist accounts and makes identified archive-only accounts available for linking,
 like SQLite migration 0034. Version 5 attaches watched feeds to artist
 accounts and backfills the deterministic creator URLs, like SQLite migration
-0035. A schema change that
-must also apply to server databases adds a new numbered
-file to each directory. Renaming or editing an applied migration is not an
-option for any backend.
+0035. Version 6 indexes job state by post for storage reclamation, like SQLite
+migration 0036. A schema change that must also apply to server databases adds a
+new numbered file to each directory. Renaming or editing an applied migration
+is not an option for any backend.
 
 ## Troubleshooting
 

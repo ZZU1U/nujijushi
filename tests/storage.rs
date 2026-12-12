@@ -1349,22 +1349,73 @@ async fn already_remote_and_blocked_old_posts_do_not_starve_newer_ones() {
 }
 
 #[tokio::test]
+async fn reconciliation_preserves_existing_marks_and_marks_other_matching_rows() {
+    let storage_dir = tempfile::tempdir().unwrap();
+    let drive = storage_dir.path().join("drive");
+    let harness = harness(&config_with_storage(&drive, false));
+    let ids = seed_posts(
+        &harness.state,
+        1,
+        &[SeedPost::new("remote-only", "remote-only-hash", 5).local(false)],
+    )
+    .await;
+    let post_id = ids[0];
+    const FIRST_MARK: &str = "2024-01-03T00:00:00Z";
+    harness
+        .state
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "UPDATE mirror_files SET archived_at = ?2 WHERE post_id = ?1",
+                nujijushi::params![post_id, FIRST_MARK],
+            )?;
+            // A disabled sink is not required for coverage, but its matching
+            // row still needs protection from future overwrites if re-enabled.
+            conn.execute(
+                "INSERT INTO mirror_files (post_id, sink, role, blob_hash, object_key, bytes)
+                 SELECT post_id, 'webdav', role, blob_hash, object_key, bytes
+                 FROM mirror_files WHERE post_id = ?1 AND sink = 'local'",
+                [post_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let report = storage::prune::run(&harness.state, 1, 1).await.unwrap();
+        assert_eq!(report.posts, 0);
+        assert_eq!(report.already_remote, 1);
+        let (local, webdav) = harness
+            .state
+            .db
+            .call(move |conn| {
+                let local = nujijushi::db::mirrors::files(conn, post_id, "local")?;
+                let webdav = nujijushi::db::mirrors::files(conn, post_id, "webdav")?;
+                Ok((local, webdav))
+            })
+            .await
+            .unwrap();
+        assert_eq!(local[0].archived_at.as_deref(), Some(FIRST_MARK));
+        assert!(webdav[0].archived_at.is_some());
+    }
+}
+
+#[tokio::test]
 async fn a_shared_blob_across_the_limit_is_marked_for_every_owner() {
     let storage_dir = tempfile::tempdir().unwrap();
     let drive = storage_dir.path().join("drive");
     let harness = harness(&config_with_storage(&drive, false));
-    // The same content is published by two posts; the older one is inside the
-    // limit, the newer one outside it. Both ledgers hold their own key.
-    let ids = seed_posts(
-        &harness.state,
-        1,
-        &[
-            SeedPost::new("boundary-a", "boundary-shared", 50),
-            SeedPost::new("boundary-b", "boundary-shared", 40),
-        ],
-    )
-    .await;
-    let (a, b) = (ids[0], ids[1]);
+    // Both owners hold their own key, but the newer one is outside both the
+    // first metadata batch and the single-post reclaim limit.
+    let mut specs = vec![SeedPost::new("boundary-a", "boundary-shared", 50)];
+    specs.extend((0..300).map(|id| {
+        SeedPost::new(format!("gap-{id}"), format!("gap-hash-{id}"), 45)
+            .local(false)
+            .ledger(false)
+    }));
+    specs.push(SeedPost::new("boundary-b", "boundary-shared", 40));
+    let ids = seed_posts(&harness.state, 1, &specs).await;
+    let (a, b) = (ids[0], *ids.last().unwrap());
     let file = seed_blob_path(&harness.state, "boundary-shared");
     assert!(file.is_file());
 

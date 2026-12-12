@@ -255,18 +255,31 @@ fn smoke(db: &Db, backend: &str) {
         mirrors::backfill_targets(conn, &[sink], &[sink], None, 10)?;
         mirrors::backfill_targets(conn, &[], &[], Some(post_id), 10)?;
 
-        // Archive/reclaim paths: tuple IN lists and NOT IN exclusions.
+        // Archive/reclaim paths: tuple IN lists, idempotent marks and the
+        // lean batch loader's archive and per-sink ledger snapshots.
         let file = prune::FileKey {
             role: "published".to_string(),
             hash: hash.clone(),
             key: key.clone(),
         };
-        assert_eq!(prune::mark_archived(conn, post_id, &[file])?, 1);
-        let file = prune::FileKey {
-            role: "published".to_string(),
-            hash: hash.clone(),
-            key: key.clone(),
+        assert_eq!(
+            prune::mark_archived(conn, post_id, std::slice::from_ref(&file))?,
+            1
+        );
+        assert_eq!(
+            prune::mark_archived(conn, post_id, std::slice::from_ref(&file))?,
+            0
+        );
+        let batch = super::prune_batch::load(conn, &[post_id])?;
+        let input = &batch[&post_id];
+        let post = media_merges::outgoing_post(conn, post_id)?;
+        assert_eq!(input.archive, archive::blobs(conn, post_id, &post.media)?);
+        let [(ledger_sink, row)] = input.ledgers.as_slice() else {
+            panic!("expected one ledger row for {backend}");
         };
+        assert_eq!(ledger_sink, sink);
+        assert_eq!(row.object_key, key);
+        assert!(row.archived_at.is_some());
         assert_eq!(prune::clear_archived(conn, post_id, &[file])?, 1);
         assert_eq!(
             prune::done_without_ledger(conn, &[post_id], &[sink.to_string()])?,
@@ -320,9 +333,8 @@ fn smoke(db: &Db, backend: &str) {
             "{backend} alert claim"
         );
 
-        // Excluded post ids are bound as placeholder lists (no json_each): an
-        // empty exclusion list protects every reference, while a pruned post's
-        // own blob is only protected if another post still references it.
+        // An empty exclusion set protects every reference, while a pruned
+        // post's own blob is only protected if another post references it.
         let hash = format!("db-smoke-{suffix}");
         assert!(
             prune::protected_hashes(conn, &[])?.contains(&hash),

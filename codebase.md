@@ -64,7 +64,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v35 via `PRAGMA user_version`)
+## Data model (SQLite, schema v36 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -97,6 +97,7 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0033_source_posts.sql` | `source_posts`, `source_media`, `saved_post_sources`, `jobs` | separate source identities, independent archive snapshots, and a link from saved posts and import jobs |
 | `0034_artist_groups.sql` | `artist_groups`, `artist_group_members`, `artist_group_lock`, `authors` | manually group distinct source accounts for browsing and register identifiable artists from source-only imports |
 | `0035_artist_watches.sql` | `watched_sources` | attach each watched feed to the archived artist account it follows, backfilled from deterministic creator URLs |
+| `0036_jobs_post_state.sql` | `jobs` | index active-job lookups by post during storage reclamation |
 
 An `authors` row still represents one `(source, source_id)` account. A group
 adds a browsing relationship only: saved posts and source snapshots keep their
@@ -475,9 +476,10 @@ retention sweep every 6 hours (`storage::prune`), retrying a busy archive after
 30 seconds. The same pass is available as Settings → Reclaim mirrored media and
 `storage prune`. Explicit manual age 0 uses the current time as the cutoff;
 automatic retention is still disabled when configured to 0.
-Planning scans every eligible sent post, but bounds the posts
-that actually have reclaimable work, so already-remote or still-mirroring old
-rows cannot starve newer ones. A file loses its local copy only when every
+Planning reads every eligible sent post in bounded batches
+without building upload manifests. The reclaim limit counts only posts with
+reclaimable work, so old already-remote or still-mirroring rows cannot starve
+newer ones. A file loses its local copy only when every
 configured restorable sink's `mirror_files` ledger holds exactly that role, hash
 and key; a completed mirror predating that ledger is reported as needing
 `storage sync --refresh`, never trusted as proof. Shared blobs are deleted only
@@ -485,8 +487,8 @@ after every eligible owner has that exact coverage, and all owners' rows are
 marked `archived_at` in one transaction before the unlink (a failed unlink clears
 them all again). Manual reclamation confirms a frozen cutoff/limit/revision and
 the worker rejects a changed plan before touching files; a covered file that is
-already missing locally has its ledger row reconciled without counting toward
-the post limit. `storage restore` fetches
+already missing locally has any unmarked ledger rows reconciled without
+counting toward the post limit or rewriting existing marks. `storage restore` fetches
 the archived files back from one sink, hash-verified, and the publish plan
 refuses to send a post whose media is remote-only, so an un-restored post fails
 before the lease instead of half sending an album.
