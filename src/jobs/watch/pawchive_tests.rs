@@ -18,6 +18,7 @@ struct Fixture {
     profile: Value,
     posts: Vec<Value>,
     fail_media: bool,
+    wide_media: bool,
     redirect_media: Option<&'static str>,
     requests: Vec<Uri>,
     user_agents: Vec<String>,
@@ -127,7 +128,12 @@ async fn respond(
                     .path()
                     .bytes()
                     .fold(0u32, |total, byte| total.wrapping_add(u32::from(byte)));
-                ([(header::CONTENT_TYPE, "image/png")], png(seed % 20)).into_response()
+                let extra_width = if fixture.wide_media { 200 } else { 0 };
+                (
+                    [(header::CONTENT_TYPE, "image/png")],
+                    png(seed % 20 + extra_width),
+                )
+                    .into_response()
             }
         }
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -389,6 +395,28 @@ async fn native_pawchive_refuses_redirects_outside_its_file_servers() {
     .unwrap_err();
     assert!(error.to_string().contains("redirect refused"), "{error}");
     assert_eq!(server.fixture.lock().unwrap().file_requests.len(), 1);
+}
+
+#[tokio::test]
+async fn auto_fit_applies_to_new_watched_posts() {
+    let mut fixture = Fixture::from_api();
+    fixture.wide_media = true;
+    let server = TestServer::start(fixture).await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[import]\nauto_fit_telegram = true\n",
+    )
+    .unwrap();
+    let state = server.app(&home);
+    create_watch(&state, 1);
+
+    run_watch(&state).await.unwrap();
+    let post = stored_post(&state, "patreon_176707628");
+    assert_eq!(post.state, PostState::New);
+    let photo = &post.media[0];
+    assert_eq!(photo.ext, "jpg");
+    assert_eq!(photo.height, photo.width.map(|width| width.div_ceil(20)));
 }
 
 #[tokio::test]

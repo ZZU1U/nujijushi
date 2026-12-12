@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::source::{self, watch::Feed};
 use crate::state::AppState;
 
-use super::{JobReport, enqueue_import_mirrors, store_post};
+use super::{JobReport, enqueue_import_mirrors, fit_imported_post, store_post};
 
 #[cfg(test)]
 #[path = "watch/pixiv_tests.rs"]
@@ -290,6 +290,7 @@ async fn import_one(state: &AppState, source: &'static str, id: &str, url: &str)
     if stored.created
         && let Some(post_id) = stored.post_id
     {
+        fit_imported_post(state, &stored).await;
         enqueue_import_mirrors(state, &[post_id]).await;
     }
     Ok(stored.created)

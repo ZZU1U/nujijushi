@@ -305,8 +305,7 @@ pub async fn import_posts(
     for (index, post) in posts.iter().enumerate() {
         match store_post(state, post, submitted_by, false).await {
             Ok(stored) => {
-                let auto_fit = state.cfg.auto_fit_telegram && stored.suggestion.is_none();
-                let stored_id = stored.post_id;
+                outcome.fitted += fit_imported_post(state, &stored).await;
                 outcome.post_ids.extend(stored.post_id);
                 outcome.source_post_ids.extend(stored.source_post_id);
                 if stored.suggestion.is_none() || stored.created {
@@ -320,14 +319,6 @@ pub async fn import_posts(
                 }
                 outcome.suggestions.extend(stored.suggestion);
                 outcome.gallery_edits_reset += usize::from(stored.gallery_edits_reset);
-                if auto_fit && let Some(id) = stored_id {
-                    match media_merge::auto_fit(state, id).await {
-                        Ok(fitted) => outcome.fitted += fitted,
-                        Err(err) => {
-                            tracing::warn!(post = id, "auto-fit for Telegram failed: {err}")
-                        }
-                    }
-                }
             }
             Err(err) => {
                 // A full disk will fail every remaining post the same way.
@@ -360,6 +351,21 @@ pub async fn import_posts(
 
     enqueue_import_mirrors(state, &mirrored).await;
     Ok(outcome)
+}
+
+async fn fit_imported_post(state: &AppState, stored: &StoredImport) -> usize {
+    // A first-time guest suggestion can create a saved post, but matching an
+    // existing suggestion must not edit its gallery.
+    if state.cfg.auto_fit_telegram
+        && (stored.created || stored.suggestion.is_none())
+        && let Some(id) = stored.post_id
+    {
+        match media_merge::auto_fit(state, id).await {
+            Ok(fitted) => return fitted,
+            Err(err) => tracing::warn!(post = id, "auto-fit for Telegram failed: {err}"),
+        }
+    }
+    0
 }
 
 async fn enqueue_import_mirrors(state: &AppState, post_ids: &[i64]) {

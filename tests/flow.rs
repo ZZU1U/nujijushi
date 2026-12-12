@@ -917,6 +917,9 @@ async fn auto_fit_stores_a_telegram_safe_derivative_and_keeps_working() {
         *pixel = image::Rgb([(seed >> 33) as u8, (seed >> 41) as u8, (seed >> 49) as u8]);
     }
     image.save(folder.join("noise.png")).unwrap();
+    // One undecodable import must not prevent the other images from being fitted.
+    let corrupt = vec![0; 3000];
+    std::fs::write(folder.join("broken.png"), &corrupt).unwrap();
     std::fs::write(
         folder.join("post.json"),
         serde_json::json!({"id": "fit-1", "artist": "Auto Fit"}).to_string(),
@@ -926,7 +929,7 @@ async fn auto_fit_stores_a_telegram_safe_derivative_and_keeps_working() {
     let outcome = nujijushi::jobs::import_target(&state, folder.to_str().unwrap(), None)
         .await
         .unwrap();
-    assert!(outcome.fitted >= 1, "summary: {}", outcome.summary());
+    assert_eq!(outcome.fitted, 1, "summary: {}", outcome.summary());
     assert!(outcome.summary().contains("fitted for Telegram"));
 
     let post_id = outcome.post_ids[0];
@@ -936,22 +939,82 @@ async fn auto_fit_stores_a_telegram_safe_derivative_and_keeps_working() {
         .await
         .unwrap();
     let limit = nujijushi::media::compress::photo_limit(2000);
-    assert!(
-        post.media
-            .iter()
-            .all(|media| media.is_video || media.bytes <= limit as i64),
-        "outgoing media must fit Telegram: {:?}",
-        post.media
-            .iter()
-            .map(|media| media.bytes)
-            .collect::<Vec<_>>()
+    assert_eq!(post.media.len(), 2);
+    assert_eq!(post.media[0].ext, "png");
+    assert_eq!(
+        state.blobs.read(&post.media[0].blob_hash, "png").unwrap(),
+        corrupt
     );
+    assert_eq!(post.media[1].ext, "jpg");
+    assert!(post.media[1].bytes <= limit as i64);
     let compressed = state
         .db
         .call(move |conn| nujijushi::db::media_merges::compressed_positions(conn, post_id))
         .await
         .unwrap();
-    assert!(!compressed.is_empty(), "a compression row must be stored");
+    assert_eq!(compressed, [1]);
+}
+
+#[tokio::test]
+async fn auto_fit_handles_photo_geometry_without_editing_known_guest_submissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+    cfg.access.guests.push(42);
+    cfg.guest_reputation = true;
+
+    let folder = dir.path().join("panorama");
+    std::fs::create_dir_all(&folder).unwrap();
+    let original = folder.join("panorama.png");
+    image::RgbImage::from_pixel(420, 14, image::Rgb([10, 20, 30]))
+        .save(&original)
+        .unwrap();
+    let original = std::fs::read(original).unwrap();
+    let original_hash = blake3::hash(&original).to_hex().to_string();
+    let fit = |enabled| {
+        let mut cfg = cfg.clone();
+        cfg.auto_fit_telegram = enabled;
+        AppState::open(cfg, None).unwrap()
+    };
+
+    // A known guest suggestion must not edit an existing saved post, even
+    // after the operator enables fitting.
+    let target = folder.to_str().unwrap();
+    let disabled = fit(false);
+    let first = nujijushi::jobs::import_target(&disabled, target, Some(42))
+        .await
+        .unwrap();
+    assert_eq!(first.fitted, 0);
+    let previous_id = first.post_ids[0];
+    let enabled = fit(true);
+    let repeat = nujijushi::jobs::import_target(&enabled, target, Some(42))
+        .await
+        .unwrap();
+    assert_eq!(repeat.fitted, 0);
+    let gallery = |post_id| {
+        enabled
+            .db
+            .with(|conn| nujijushi::db::media_merges::outgoing_post(conn, post_id))
+            .unwrap()
+            .media
+    };
+    assert_eq!(gallery(previous_id)[0].blob_hash, original_hash);
+
+    // A new guest submission creates a saved post and should fit like an
+    // operator import. Use different pixels to avoid a fingerprint match.
+    let folder = dir.path().join("new-panorama");
+    std::fs::create_dir_all(&folder).unwrap();
+    image::RgbImage::from_pixel(420, 14, image::Rgb([10, 20, 40]))
+        .save(folder.join("new-panorama.png"))
+        .unwrap();
+    let target = folder.to_str().unwrap();
+    let fresh = nujijushi::jobs::import_target(&enabled, target, Some(42))
+        .await
+        .unwrap();
+    assert_eq!(fresh.created, 1);
+    assert_eq!(fresh.fitted, 1);
+    let saved = &gallery(fresh.post_ids[0])[0];
+    assert_eq!(saved.ext, "jpg");
+    assert_eq!((saved.width, saved.height), (Some(420), Some(21)));
 }
 
 #[tokio::test]

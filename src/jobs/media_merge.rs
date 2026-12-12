@@ -269,17 +269,33 @@ pub(super) async fn auto_fit(state: &AppState, post_id: i64) -> Result<usize> {
                 continue;
             };
             let path = store.path_for(&input.blob_hash, &input.ext);
-            let Some(jpeg) = crate::media::compress::compress_still(&path, settings, limit)? else {
-                outputs.push(None);
-                continue;
-            };
-            let (jpeg, thumb) = with_thumbnail(jpeg)?;
             let position = index + 1;
+            let rendition = crate::media::compress::compress_still(&path, settings, limit)
+                .and_then(|jpeg| jpeg.map(with_thumbnail).transpose());
+            let (jpeg, thumb) = match rendition {
+                Ok(Some(rendition)) => rendition,
+                Ok(None) => {
+                    outputs.push(None);
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        post = post_id,
+                        position,
+                        "auto-fit for Telegram failed: {err}"
+                    );
+                    outputs.push(None);
+                    continue;
+                }
+            };
             let path = staged.0.join(format!("{position}.jpg"));
             let thumb_path = staged.0.join(format!("{position}.webp"));
             std::fs::write(&path, jpeg)?;
             std::fs::write(&thumb_path, thumb)?;
             outputs.push(Some((path, thumb_path)));
+        }
+        if outputs.iter().all(Option::is_none) {
+            return Ok(0);
         }
         db.with(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -16,7 +16,9 @@ Scheduled publishing leaves oversized or unavailable media queued with an action
 
 ## Photo fitting on import
 
-Telegram rejects a photo above 10 MB, with width plus height over 10,000 px, or with an aspect ratio beyond 20:1. Set `auto_fit_telegram = true` under `[import]` to create a JPEG derivative during import when a still image exceeds those limits. The original blob stays in the archive, so the post gallery can undo the compression and `export --with-media` still contains the full original. This import setting does not transcode videos or animated images; video fitting is an explicit action after import.
+Set `auto_fit_telegram = true` under `[import]` to create a JPEG publishing copy for still JPEG, PNG, or WebP images that exceed Telegram's photo limits (or a lower `[limits] max_upload_bytes`). This applies to saved posts from manual imports, watched sources, and new guest submissions. Archiving a source without saving a post does not create publishing copies, and matching an existing guest suggestion does not change its gallery.
+
+The original stays in the archive, so you can undo the compression in the post gallery, and `export --with-media` still contains the full original. If an image cannot be fitted, the import keeps it as-is, logs a warning, and continues fitting the other images. This setting skips animated images and videos; fit videos explicitly after import.
 
 ## Compressing after import
 
