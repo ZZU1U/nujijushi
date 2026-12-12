@@ -70,7 +70,11 @@ export function ArtistAccounts({ artistId, accounts, path, view, loading }: {
     <div className="artist-accounts-heading">
       <div>
         <h2 id={heading}>Artist accounts</h2>
-        <p className="hint">Link accounts to browse their artwork together. Posts, attribution, and artist tags stay on their original accounts.</p>
+        <p className="hint">
+          The accounts this artwork is attributed to. Profile links are attribution, not watched
+          sources. Discovered posts keep their own source account; link that account here to
+          browse it under this artist. Linking leaves posts, queues, and artist tags in place.
+        </p>
       </div>
       <button type="button" className="small ghost" ref={toggle} aria-expanded={open} aria-controls={searchId}
         disabled={busy} onClick={() => open ? closeSearch() : setOpen(true)}>Link artist account</button>
@@ -117,12 +121,17 @@ export function ArtistPlatform({ source }: { source: string }) {
   return <Badge className={'source ' + sourceClass(source)}>{sourceLabel(source)}</Badge>
 }
 
+/** A manual artist has no upstream account, so its generated ID is noise. */
+export function artistIdentity(source: string, sourceId: string): string {
+  return source === 'manual' ? 'Created in this archive' : 'ID: ' + sourceId
+}
+
 function AccountSummary({ account, current = false }: { account: ArtistAccount; current?: boolean }) {
   const profile = externalUrl(account.url)
   return <div className="artist-archive-row">
     <ArtistPlatform source={account.source} />
     <strong>{account.name}</strong>
-    <span className="hint">ID: {account.source_id}</span>
+    <span className="hint">{artistIdentity(account.source, account.source_id)}</span>
     {current && <span className="hint">Current account</span>}
     {profile && <a href={profile} target="_blank" rel="noopener noreferrer">Open profile ↗</a>}
   </div>

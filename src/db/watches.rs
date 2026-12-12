@@ -29,7 +29,9 @@ pub struct Watch {
     pub checkpoint: Option<DateTime<Utc>>,
     pub last_job_id: Option<i64>,
     pub last_run_at: Option<DateTime<Utc>>,
-    /// The archive artist account this feed follows, when it is known.
+    /// The archive artist account this feed is listed under, when it is known.
+    /// It groups feeds for pause/check actions only: posts discovered by the
+    /// feed keep the author from their own source metadata.
     pub author_id: Option<i64>,
     pub(crate) pixiv_baselined: bool,
 }

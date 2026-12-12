@@ -3,7 +3,7 @@ import { api, expired, friendly, type ArtistIndexEntry, type ArtistsPage, type W
 import { useActions } from '../context'
 import { externalUrl } from '../utils'
 import { ActionForm } from './ActionForm'
-import { ArtistPlatform } from './ArtistAccounts'
+import { artistIdentity, ArtistPlatform } from './ArtistAccounts'
 import { WatchRow } from './WatchRow'
 
 type Search = { state: 'idle' | 'loading' }
@@ -101,7 +101,7 @@ function AttachWatch({ watch, mobile, loading }: { watch: Watch; mobile: boolean
             <div className="artist-archive-row">
               <ArtistPlatform source={artist.source} />
               <strong>{artist.name}</strong>
-              <span className="hint">ID: {artist.source_id}</span>
+              <span className="hint">{artistIdentity(artist.source, artist.source_id)}</span>
               {artist.url && externalUrl(artist.url)
                 && <a href={externalUrl(artist.url)} target="_blank" rel="noopener noreferrer">Open profile ↗</a>}
             </div>

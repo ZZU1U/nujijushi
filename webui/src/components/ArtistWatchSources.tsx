@@ -50,7 +50,10 @@ export function ArtistWatchSources({ artistId, watches, view, mobile = false, re
     <div className="artist-accounts-heading">
       <div>
         <h2 id={heading}>Watched sources</h2>
-        <p className="hint">Enabled sources check automatically every 24 hours.</p>
+        <p className="hint">
+          Enabled sources check automatically every 24 hours. Every source has equal status and
+          checks independently; there is no primary source.
+        </p>
       </div>
       <div className="artist-watch-bulk">
         {anyEnabled && <ActionForm className="inline" action={endpoint} fields={{ action: 'pause_all', view }} followLocationQuery>
@@ -63,7 +66,7 @@ export function ArtistWatchSources({ artistId, watches, view, mobile = false, re
     </div>
     <ActionForm key={formKey} action={endpoint} className="fieldrow artist-watch-add" dirtyGuard fields={{ action: 'add', view }}
       onSaved={(result) => { if (result.message === 'Watch added') setFormKey((key) => key + 1) }}>
-      <label>Name <TextField name="name" maxLength={100} required /></label>
+      <label>Name <TextField name="name" maxLength={100} placeholder="Defaults to the feed URL" /></label>
       <label>Feed URL <TextField name="url" type="url" required /></label>
       <label>First check limit <TextField name="initial_batch" type="number" min="1" max="3000" defaultValue="10" /></label>
       <button type="submit">Add source</button>

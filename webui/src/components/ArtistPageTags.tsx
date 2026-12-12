@@ -26,8 +26,9 @@ export function ArtistPageTags({ artistId, artistName, artistTags, canEditTags, 
           {artistTags.map((tag) => <li key={tag} className="post-chip">#{tag}</li>)}
         </ul>}
         <p className="hint">
-          Applies to every existing and future post by {artistName}. These tags stay on this account;
-          linked accounts keep their own tags. Comma-separate tags; save an empty field to clear.
+          Applies to every existing and future post attributed to {artistName}. Linking another
+          account does not move or merge tags; each account keeps its own list. Comma-separate
+          tags; save an empty field to clear.
         </p>
         <ActionForm action={'/artists/' + artistId + '/tags'} fields={{ action: 'replace_artist_tags' }}
           feedback="inline" className="artist-tags-form">

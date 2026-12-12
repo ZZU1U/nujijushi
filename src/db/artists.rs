@@ -7,7 +7,37 @@ use crate::source::PostAuthor;
 use super::sql::{Connection, Dialect, OptionalExtension, Row, TransactionBehavior, Value, params};
 
 pub(crate) const MAX_ACCOUNTS: usize = 16;
+/// Source namespace for artists created by hand in the WebUI. Imports never
+/// write it, so a manual artist cannot collide with an imported account.
+pub(crate) const MANUAL_SOURCE: &str = "manual";
+/// Longest manual name; the create form uses the same bound.
+const MAX_MANUAL_NAME: usize = 100;
 const AUTHOR: &str = "a.id, a.source, a.source_id, a.name, a.handle, a.url, a.blocked";
+
+/// Create an archive-only artist from a display name. The generated source ID
+/// is stable for the life of the row; watched feeds attach to it like any
+/// imported account, and imported accounts can be linked later through the
+/// existing group workflow. Shared artist tags stay on imported accounts,
+/// because a manual artist has no posts to inherit them. No schema change is
+/// needed for a name-only artist.
+pub(crate) fn create_manual(conn: &Connection, name: &str) -> Result<i64> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_MANUAL_NAME {
+        return Err(Error::invalid(format!(
+            "Enter an artist name of 1–{MAX_MANUAL_NAME} characters"
+        )));
+    }
+    conn.insert_returning_id(
+        "INSERT INTO authors (source, source_id, name, created_at)
+         VALUES (?1, ?2, ?3, ?4) RETURNING id",
+        params![
+            MANUAL_SOURCE,
+            format!("artist-{}", uuid::Uuid::new_v4().simple()),
+            name,
+            super::fmt_ts(chrono::Utc::now())
+        ],
+    )
+}
 
 pub(crate) fn is_identified(source: &str, source_id: &str) -> bool {
     !source_id.is_empty()

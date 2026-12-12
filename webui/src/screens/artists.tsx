@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { ArtistIndexEntry, ArtistsPage } from '../api'
-import { Actions, PageLink, useActions } from '../ui'
-import { ArtistPlatform } from '../components/ArtistAccounts'
+import { ActionForm, Actions, PageLink, TextField, useActions } from '../ui'
+import { artistIdentity, ArtistPlatform } from '../components/ArtistAccounts'
 import { ArtistUnassigned } from '../components/ArtistUnassigned'
 import { Badge } from '../components/Badge'
 import { plural } from '../utils'
@@ -27,6 +27,7 @@ export function Artists({ data, reload, path }: {
   const q = params.get('q') ?? ''
   const cursor = params.get('cursor')
   const [draft, setDraft] = useState(q)
+  const [creating, setCreating] = useState(false)
   useEffect(() => setDraft(q), [q])
 
   // Keep live checks current, like the watched-sources table this page replaced.
@@ -59,7 +60,26 @@ export function Artists({ data, reload, path }: {
 
   return <Actions.Provider value={{ ...shell, refresh: () => { void reload() } }}>
     <section className="panel">
-      <h1>Artists</h1>
+      <div className="artist-index-heading">
+        <h1>Artists</h1>
+        <button type="button" className="small ghost" aria-expanded={creating}
+          aria-controls="create-artist" onClick={() => setCreating(!creating)}>
+          {creating ? 'Cancel' : 'Create artist'}
+        </button>
+      </div>
+      {creating && <section className="artist-create" id="create-artist">
+        <p className="hint">
+          Imported artwork with an identified artist adds one automatically. Create one to add
+          watched sources before the first import; imported accounts can be linked later from the
+          artist page.
+        </p>
+        <ActionForm action="/artists" className="fieldrow">
+          <label>Artist name
+            <TextField name="name" required maxLength={100} placeholder="e.g. Paper Bird" />
+          </label>
+          <button type="submit">Create artist</button>
+        </ActionForm>
+      </section>}
       <form className="filters" onSubmit={search}>
         <label>Search artists
           <input type="search" name="q" value={draft} placeholder="Name, platform or account ID"
@@ -70,7 +90,7 @@ export function Artists({ data, reload, path }: {
       </form>
       <p className="hint">
         {data.artists.length === 0
-          ? (q ? 'No artist accounts match this search.' : 'No artist accounts yet. Import artwork with an identified artist to add one.')
+          ? (q ? 'No artist accounts match this search.' : 'No artist accounts yet. Import artwork with an identified artist, or create one above.')
           : plural(data.artists.length, 'account') + ' on this page.'
             + (data.next_cursor ? ' Older accounts are on the next page.' : '')}
       </p>
@@ -80,7 +100,7 @@ export function Artists({ data, reload, path }: {
             <span className="artist-index-main">
               <ArtistPlatform source={artist.source} />
               <strong>{artist.name}</strong>
-              <span className="hint">ID: {artist.source_id}</span>
+              <span className="hint">{artistIdentity(artist.source, artist.source_id)}</span>
             </span>
             <span className="artist-index-counts hint">
               {plural(artist.saved, 'saved post')} · {plural(artist.source_records, 'source record')} · {plural(artist.watches, 'watched source')}

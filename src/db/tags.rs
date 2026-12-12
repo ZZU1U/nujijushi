@@ -239,7 +239,10 @@ fn parse_tag_input(raw: &str) -> Result<Vec<String>> {
 
 /// A placeholder author can be shared by unrelated posts from the same source.
 pub(crate) fn is_taggable_artist(source: &str, source_id: &str) -> bool {
-    !source_id.is_empty()
+    // A manual artist has no posts, so its tag list could never be inherited.
+    // Keep shared tags on imported accounts, where they apply to artwork.
+    source != super::artists::MANUAL_SOURCE
+        && !source_id.is_empty()
         && source_id != "unknown"
         && !(source == "telegram" && source_id.starts_with("hidden:"))
 }

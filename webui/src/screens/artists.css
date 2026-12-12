@@ -1,5 +1,16 @@
 /* Artist index and watched-source panels (desktop and mobile admin). */
 
+.artist-index-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem .75rem; margin-bottom: .5rem; }
+.artist-index-heading h1 { margin: 0; }
+.artist-create {
+  margin: 0 0 .75rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.artist-create .fieldrow { margin-bottom: 0; }
+
 .artist-index-list { list-style: none; margin: 0; padding: 0; }
 .artist-index-row {
   display: flex;
@@ -49,6 +60,7 @@
 .artist-watches .artist-accounts-heading { margin-bottom: 0; }
 
 /* Phone app: stack the rows and keep the actions under their feed. */
+.app-page-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .app-artist-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem .7rem; }
 .app-artist-main { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; min-width: 0; }
 .app-artist-main strong { overflow-wrap: anywhere; }

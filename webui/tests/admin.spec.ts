@@ -589,6 +589,33 @@ test('the artists index searches accounts and shows watched-source state', async
   await expect(page.locator('[data-artist-row]').filter({ hasText: 'Watch Artist' })).toBeVisible()
 })
 
+test('the artists index creates a manual artist and adds a source without a name', async ({ page }) => {
+  await signIn(page, '/artists')
+  const name = 'Manual Paper Bird'
+  await page.getByRole('button', { name: 'Create artist', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Artist name' }).fill(name)
+  await page.getByRole('button', { name: 'Create artist', exact: true }).click()
+  await expect(page).toHaveURL(/\/artists\/\d+$/)
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+  const heading = page.locator('.artist-archive-heading')
+  await expect(heading.getByText('Created in this archive; no upstream profile.')).toBeVisible()
+  // The profile link moved into the accounts panel; a manual artist has none.
+  await expect(page.getByRole('link', { name: 'Open artist profile ↗' })).toHaveCount(0)
+
+  const feed = 'https://x.com/manual_paper_bird/media'
+  await page.getByRole('textbox', { name: 'Feed URL' }).fill(feed)
+  await page.getByRole('button', { name: 'Add source', exact: true }).click()
+  const watch = page.locator('[data-watch]').filter({ hasText: feed })
+  await expect(watch).toBeVisible()
+  await expect(watch.locator('.badge.source')).toHaveText('X')
+
+  await page.goto(base + '/artists')
+  const row = page.locator('[data-artist-row]').filter({ hasText: name })
+  await expect(row).toBeVisible()
+  await expect(row.locator('.badge.source')).toHaveText('Manual')
+  await expect(row).toContainText('Created in this archive')
+})
+
 test('a source without an artist is attached from the artists index', async ({ page }) => {
   await signIn(page, '/artists')
   const session = await (await page.request.get(base + '/api/v1/session')).json() as { csrf: string }

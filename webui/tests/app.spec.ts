@@ -606,6 +606,42 @@ test('the Artists tab lists accounts and manages sources on the artist page', as
   }
 })
 
+test('the Artists tab creates a manual artist and adds a source without a name', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const home = join(directory, 'artist-create-app')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+
+  const { child, url } = await startServer('', env)
+  try {
+    await stubTelegram(page, telegramInitData(1))
+    await page.goto(url + '/app/artists')
+    await page.getByRole('button', { name: 'Create artist', exact: true }).click()
+    await page.getByRole('textbox', { name: 'Artist name' }).fill('App Created Artist')
+    await page.getByRole('button', { name: 'Create artist', exact: true }).click()
+    await expect(page).toHaveURL(/\/app\/artists\/\d+$/)
+    await expect(page.getByRole('heading', { name: 'App Created Artist', exact: true })).toBeVisible()
+    await expect(page.locator('.artist-archive-heading')
+      .getByText('Created in this archive; no upstream profile.')).toBeVisible()
+
+    const feed = 'https://x.com/app_created_artist/media'
+    await page.getByRole('textbox', { name: 'Feed URL' }).fill(feed)
+    await page.getByRole('button', { name: 'Add source', exact: true }).click()
+    const watch = page.locator('[data-watch]').filter({ hasText: feed })
+    await expect(watch).toBeVisible()
+    await expect(watch.locator('.badge.source')).toHaveText('X')
+
+    await page.getByRole('link', { name: 'Artists', exact: true }).click()
+    await expect(page).toHaveURL(url + '/app/artists')
+    const row = page.locator('[data-artist-row]').filter({ hasText: 'App Created Artist' })
+    await expect(row).toBeVisible()
+    await expect(row.locator('.badge.source')).toHaveText('Manual')
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('saving post details and tags refreshes the open caption in place', async ({ page }) => {
   const template = join(directory, 'post-caption.j2')
   await writeFile(template, '{{ post.title }}\n{{ post.description }}\n{{ hashtags }}')

@@ -1,6 +1,7 @@
 .artist-archive { overflow-wrap: anywhere; }
 .artist-archive-heading { margin: .8rem 0 1rem; }
 .artist-archive-heading h1 { font-size: 1.55rem; line-height: 1.25; margin: .2rem 0 .35rem; }
+.artist-archive-note { margin: .35rem 0 0; max-width: 46rem; }
 .artist-archive-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .7rem; }
 .artist-accounts {
   margin: 0 0 1rem;

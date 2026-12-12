@@ -42,15 +42,18 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
     <ArchiveLink href="/posts" mobile={mobile} className="hint">← Posts</ArchiveLink>
     <Resource<ArtistArchivePage> path={archiveHref(view, cursor)}>{(data, reload, current) => {
       const artist = data.artist
-      const profile = externalUrl(artist.url)
       return <Actions.Provider value={{ ...shell, refresh: () => { void reload() } }}>
         <header className="artist-archive-heading">
           <span className="hint">Artist archive</span>
           <h1>{artist.name}</h1>
           <div className="artist-archive-row hint">
-            <span>{sourceLabel(artist.source)} / {artist.source_id}</span>
-            {profile && <a href={profile} target="_blank" rel="noopener noreferrer">Open artist profile ↗</a>}
+            <span>{artist.source === 'manual'
+              ? 'Created in this archive; no upstream profile.'
+              : 'Archive attribution: ' + sourceLabel(artist.source) + ' / ' + artist.source_id}</span>
           </div>
+          <p className="hint artist-archive-note">
+            Saved artwork, source records, and watched sources for this artist.
+          </p>
         </header>
         <ArtistAccounts key={artist.id} artistId={artist.id} accounts={data.accounts}
           path={path} view={view} loading={!current} />

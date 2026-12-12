@@ -7642,6 +7642,141 @@ async fn artists_index_lists_counts_search_and_unassigned_watches() {
 }
 
 #[tokio::test]
+async fn artist_creation_makes_a_name_only_artist_ready_for_sources_and_tags() {
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let unsigned = Request::post("/api/v1/artists")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("name=Paper+Bird"))
+        .unwrap();
+    assert_eq!(h.send(unsigned).await.status(), StatusCode::UNAUTHORIZED);
+
+    let long_name = "x".repeat(101);
+    for (csrf, name, status) in [
+        ("stale-csrf", "Paper Bird", StatusCode::BAD_REQUEST),
+        (&h.ws.csrf, "   ", StatusCode::BAD_REQUEST),
+        (&h.ws.csrf, long_name.as_str(), StatusCode::BAD_REQUEST),
+    ] {
+        let form = url_form(&[("csrf", csrf), ("name", name)]);
+        let response = h.send(h.post("/artists", &form)).await;
+        assert_eq!(response.status(), status, "{name}");
+    }
+
+    let form = url_form(&[("csrf", &h.ws.csrf), ("name", "  Paper Bird  ")]);
+    let created = h.send(h.post("/artists", &form)).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&created), "Artist \"Paper Bird\" created");
+    let location = Harness::json(&created)["location"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id: i64 = location.rsplit('/').next().unwrap().parse().unwrap();
+    assert_eq!(location, format!("/artists/{id}"));
+
+    let page = h.page(&location).await;
+    assert_eq!(page["artist"]["id"], id);
+    assert_eq!(page["artist"]["name"], "Paper Bird");
+    assert_eq!(page["artist"]["source"], "manual");
+    assert!(
+        page["artist"]["source_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("artist-")
+    );
+    assert!(page["artist"]["url"].is_null());
+    assert_eq!(page["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(page["accounts"][0]["id"], id);
+    assert_eq!(page["can_edit_tags"], false);
+    assert!(page["artist_tags"].is_null());
+    assert_eq!(page["saved"], serde_json::json!([]));
+    assert_eq!(page["sources"], serde_json::json!([]));
+    assert_eq!(page["watches"], serde_json::json!([]));
+
+    let index = h.page("/artists?q=Paper+Bird").await;
+    assert_eq!(index["artists"].as_array().unwrap().len(), 1);
+    let row = &index["artists"][0];
+    assert_eq!(row["id"], id);
+    assert_eq!(row["name"], "Paper Bird");
+    assert_eq!(row["source"], "manual");
+    assert_eq!(row["saved"], 0);
+    assert_eq!(row["watches"], 0);
+    assert_eq!(row["watch_state"], "none");
+
+    // A watched source can be added before any import; leaving the name empty
+    // falls back to the feed URL the way the import box does.
+    let feed = "https://x.com/paper_bird/media";
+    let add = url_form(&[("csrf", &h.ws.csrf), ("action", "add"), ("url", feed)]);
+    let added = h
+        .send(h.post(&format!("/artists/{id}/watches"), &add))
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let page = h.page(&location).await;
+    assert_eq!(page["watches"].as_array().unwrap().len(), 1);
+    assert_eq!(page["watches"][0]["name"], feed);
+    assert_eq!(page["watches"][0]["author_id"], id);
+
+    // Manual artist tags could never reach imported artwork, so the route
+    // rejects them; imported accounts keep their own tag lists.
+    let tagged = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "replace_artist_tags"),
+        ("tags", "sketch, scenery"),
+    ]);
+    let saved = h
+        .send(h.post(&format!("/artists/{id}/tags"), &tagged))
+        .await;
+    assert_eq!(saved.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        Harness::message(&saved),
+        "Manual artists do not carry shared tags; link an imported account and edit its tags there"
+    );
+
+    // Adding a watched source does not reattribute what it discovers: imported
+    // posts keep their own source author until an operator links that account.
+    let (imported_post, imported) = h
+        .state
+        .db
+        .with(|conn| {
+            let (post, _) = posts::upsert(
+                conn,
+                &artist_archive_fixture("twitter", "manual-link", "paper-bird"),
+                &[],
+            )?;
+            Ok((post, posts::get(conn, post)?.author.unwrap().id))
+        })
+        .unwrap();
+    let page = h.page(&location).await;
+    assert_eq!(page["saved"], serde_json::json!([]));
+    assert_eq!(artist_account_ids(&page), [id]);
+    let separate = h.page("/artists?q=paper-bird").await;
+    assert_eq!(separate["artists"].as_array().unwrap().len(), 1);
+    assert_eq!(separate["artists"][0]["id"], imported);
+
+    let link = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "link"),
+        ("account_id", &imported.to_string()),
+    ]);
+    let linked = h
+        .send(h.post(&format!("/artists/{id}/accounts"), &link))
+        .await;
+    assert_eq!(linked.status(), StatusCode::OK);
+    let page = h.page(&location).await;
+    let mut accounts = artist_account_ids(&page);
+    accounts.sort_unstable();
+    let mut expected = vec![id, imported];
+    expected.sort_unstable();
+    assert_eq!(accounts, expected);
+    assert_eq!(page["artist"]["source"], "manual");
+    assert_eq!(page["artist"]["name"], "Paper Bird");
+    assert_eq!(page["saved"][0]["id"], imported_post);
+    let imported_page = h.page(&format!("/artists/{imported}")).await;
+    assert_eq!(imported_page["can_edit_tags"], true);
+    assert_eq!(imported_page["artist_tags"], serde_json::json!([]));
+}
+
+#[tokio::test]
 async fn artist_page_lists_grouped_watches_and_keeps_artist_tags_per_account() {
     use nujijushi::db::{posts, watches};
 

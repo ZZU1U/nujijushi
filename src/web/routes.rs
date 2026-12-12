@@ -62,7 +62,7 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/posts", get(posts_page).post(posts_bulk))
         .route("/posts/new", get(posts_new))
         .route("/posts/{id}", get(post_page).post(post_update))
-        .route("/artists", get(artists_index))
+        .route("/artists", get(artists_index).post(artist_create))
         .route("/artists/{id}", get(artist_page))
         .route("/artists/{id}/tags", post(artist_tags_action))
         .route("/artists/{id}/watches", post(artist_watches_action))
@@ -1350,6 +1350,37 @@ async fn artist_account_action(
 }
 
 #[derive(serde::Deserialize)]
+struct ArtistCreateForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// Create a name-only manual artist from the Artists index. All watched
+/// sources are added on the resulting artist page, exactly like an imported
+/// account, so no source is primed as the "main" one.
+async fn artist_create(
+    State(ws): State<Arc<WebState>>,
+    Form(form): Form<ArtistCreateForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let name = form.name.trim().to_string();
+    let id = ws
+        .app
+        .db
+        .call({
+            let name = name.clone();
+            move |conn| artist_db::create_manual(conn, &name)
+        })
+        .await?;
+    Ok(action_result(
+        &format!("/artists/{id}"),
+        &format!("Artist \"{name}\" created"),
+    ))
+}
+
+#[derive(serde::Deserialize)]
 struct ArtistIndexQuery {
     #[serde(default)]
     q: String,
@@ -1434,6 +1465,11 @@ async fn artist_tags_action(
         .db
         .call(move |conn| {
             let artist = artist_db::get(conn, id)?;
+            if artist.source == artist_db::MANUAL_SOURCE {
+                return Err(Error::invalid(
+                    "Manual artists do not carry shared tags; link an imported account and edit its tags there",
+                ));
+            }
             if !tag_db::is_taggable_artist(&artist.source, &artist.source_id) {
                 return Err(Error::invalid(
                     "This artist has no identified account for shared tags",

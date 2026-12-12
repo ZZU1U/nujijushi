@@ -3,9 +3,10 @@ import {
   api, expired, friendly, type ArtistIndexEntry, type ArtistsPage,
 } from '../../api'
 import { Actions, useActions } from '../../context'
-import { ArtistPlatform } from '../../components/ArtistAccounts'
+import { artistIdentity, ArtistPlatform } from '../../components/ArtistAccounts'
 import { ArtistUnassigned } from '../../components/ArtistUnassigned'
 import { Badge } from '../../components/Badge'
+import { ActionForm, TextField } from '../../ui'
 import { plural } from '../../utils'
 import { AppLink, Empty, LoadMore } from '../components'
 import '../../screens/artists.css'
@@ -21,6 +22,7 @@ export function ArtistsIndex() {
   const shell = useActions()
   const [draft, setDraft] = useState('')
   const [applied, setApplied] = useState('')
+  const [creating, setCreating] = useState(false)
   const [data, setData] = useState<ArtistsPage>()
   const [extra, setExtra] = useState<ArtistIndexEntry[]>([])
   const [cursor, setCursor] = useState<number | null>(null)
@@ -90,7 +92,26 @@ export function ArtistsIndex() {
 
   return <Actions.Provider value={{ ...shell, refresh }}>
     <div className="app-stack">
-      <h1 className="app-page-title">Artists</h1>
+      <div className="app-page-heading">
+        <h1 className="app-page-title">Artists</h1>
+        <button type="button" className="small ghost" aria-expanded={creating}
+          aria-controls="create-artist" onClick={() => setCreating(!creating)}>
+          {creating ? 'Cancel' : 'Create artist'}
+        </button>
+      </div>
+      {creating && <section className="app-panel" id="create-artist">
+        <p className="hint">
+          Imported artwork with an identified artist adds one automatically. Create one to add
+          watched sources before the first import; imported accounts can be linked later from the
+          artist page.
+        </p>
+        <ActionForm action="/artists" className="app-form">
+          <label>Artist name
+            <TextField name="name" required maxLength={100} placeholder="e.g. Paper Bird" />
+          </label>
+          <button type="submit">Create artist</button>
+        </ActionForm>
+      </section>}
       <section className="app-panel">
         <form className="app-form" onSubmit={search}>
           <label>Search artists
@@ -102,14 +123,14 @@ export function ArtistsIndex() {
         {busy && artists.length === 0 ? <p className="hint" role="status">Loading…</p>
           : error ? <p className="app-error" role="alert">{error}</p>
           : artists.length === 0
-            ? <Empty>{applied ? 'No artist accounts match this search.' : 'No artist accounts yet.'}</Empty>
+            ? <Empty>{applied ? 'No artist accounts match this search.' : 'No artist accounts yet. Create one above, or import artwork with an identified artist.'}</Empty>
             : <div className="app-list">
               {artists.map((artist) => <AppLink key={artist.id} className="app-artist-row" to={'/artists/' + artist.id}
                 data-artist-row={artist.id}>
                 <span className="app-artist-main">
                   <ArtistPlatform source={artist.source} />
                   <strong>{artist.name}</strong>
-                  <span className="hint">ID: {artist.source_id}</span>
+                  <span className="hint">{artistIdentity(artist.source, artist.source_id)}</span>
                 </span>
                 <span className="app-row">
                   <WatchStateChip state={artist.watch_state} />
