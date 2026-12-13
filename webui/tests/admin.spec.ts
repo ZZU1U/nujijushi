@@ -1607,7 +1607,7 @@ test('bulk actions need a selection and drop cards hidden by their own action', 
   await expect(cards).toHaveCount(2)
 
   const approve = page.getByRole('button', { name: 'Approve', exact: true })
-  await expect(approve).toBeDisabled()
+  await expect(approve).toHaveCount(0)
   await page.locator(`[data-post-card="${first}"] [data-post-pick]`).check({ force: true })
   await expect(page.getByText('1 selected')).toBeVisible()
   await expect(approve).toBeEnabled()
@@ -1615,8 +1615,8 @@ test('bulk actions need a selection and drop cards hidden by their own action', 
   await page.getByRole('button', { name: 'Reject', exact: true }).click()
   await expect(page.locator(`[data-post-card="${first}"]`)).toHaveCount(0)
   await expect(cards).toHaveCount(1)
-  await expect(page.getByText('0 selected')).toBeVisible()
-  await expect(approve).toBeDisabled()
+  await expect(page.getByText('0 selected')).toHaveCount(0)
+  await expect(approve).toHaveCount(0)
 })
 
 test('the import form stays usable while a previous import is running', async ({ page }) => {
@@ -1665,6 +1665,7 @@ test('Posts applies card tags and archive queue defaults with overrides', async 
   await page.getByRole('button', { name: 'Save defaults' }).click()
   await expect(page.getByText('Queue preference saved')).toBeVisible()
   await page.getByRole('link', { name: 'posts', exact: true }).click()
+  await page.getByRole('button', { name: /Filters/ }).click()
   await page.getByRole('combobox', { name: 'Source', exact: true }).selectOption('local')
   await expect(page).toHaveURL(/source=local/)
   await page.getByRole('textbox', { name: 'Search posts' }).fill('Different heights')
@@ -1676,6 +1677,7 @@ test('Posts applies card tags and archive queue defaults with overrides', async 
   await page.getByRole('link', { name: 'Clear tag' }).click()
   await expect(page).toHaveURL(/source=local/)
   expect(new URL(page.url()).searchParams.has('tag')).toBe(false)
+  await card.locator('[data-post-pick]').check({ force: true })
   await expect(page.getByLabel('Channel')).toHaveValue('2')
   await card.getByRole('link', { name: /Open post/ }).click()
   const queue = page.getByLabel('Channel', { exact: true })
@@ -2163,6 +2165,7 @@ test('AI artwork can be marked from the tags editor, badged, and filtered on Pos
   await expect(aiCard.locator('.capsule')).toHaveAttribute('aria-label', /AI-generated/)
   await expect(plainCard.locator('.capsule')).not.toHaveAttribute('aria-label', /AI-generated/)
 
+  await page.getByRole('button', { name: /Filters/ }).click()
   const filter = page.getByRole('radiogroup', { name: 'AI artwork' })
   const all = filter.getByRole('radio', { name: 'All', exact: true })
   const only = filter.getByRole('radio', { name: 'Show only', exact: true })
@@ -2559,6 +2562,7 @@ test('the sensitivity filter and thumbnail reveal work from the keyboard on Post
   try {
     const channel = db.prepare("SELECT id FROM channels WHERE alias = 'sensitivity-test'").get()!
     await signIn(page, '/posts?search=Sensitivity+preview+test')
+    await page.getByRole('button', { name: /Filters/ }).click()
     const filter = page.getByRole('radiogroup', { name: 'Sensitivity' })
     const all = filter.getByRole('radio', { name: 'All', exact: true })
     const sfw = filter.getByRole('radio', { name: 'SFW', exact: true })
@@ -2610,6 +2614,7 @@ test('the sensitivity filter and thumbnail reveal work from the keyboard on Post
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(base + '/posts?search=Sensitivity+preview+test&sent=all')
+    await page.getByRole('button', { name: /Filters/ }).click()
     await expect(page.getByRole('combobox', { name: 'Sensitivity' })).toHaveValue('')
     await expect(card).toHaveClass(/pushed/)
     await card.hover()
