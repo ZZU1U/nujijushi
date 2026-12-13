@@ -181,10 +181,15 @@ export function Posts() {
         <ActionForm action="/posts" fields={bulkFields} className="app-bulk-actions" onSaved={cancelSelection}>
           <button name="action" value="approve" disabled={selected.size === 0}>Approve</button>
           <button name="action" value="reject" className="ghost" disabled={selected.size === 0}>Reject</button>
+          <button name="action" value="nsfw_yes" className="ghost" disabled={selected.size === 0}>NSFW</button>
+          <button name="action" value="nsfw_no" className="ghost" disabled={selected.size === 0}>SFW</button>
+          <button name="action" value="nsfw_auto" className="ghost" disabled={selected.size === 0}>Auto</button>
           <ChannelSelect channels={data?.channels ?? []} name="channel" aria-label="Channel"
             emptyLabel="Choose a channel" value={queueChannel}
             onChange={(event) => setQueueChannel(event.target.value)} />
           <button name="action" value="queue" disabled={selected.size === 0 || !queueChannel}>{ACTION.addToQueue}</button>
+          <button name="action" value="delete" className="ghost" disabled={selected.size === 0}
+            data-confirm="Delete the selected posts and their media links?">Delete</button>
         </ActionForm>
         <p className="hint">Tap posts to select them. Long-press works too.</p>
       </section>}
