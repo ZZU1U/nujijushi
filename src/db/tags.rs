@@ -587,7 +587,7 @@ mod tests {
             assert!(suppress_source(conn, post_id, tag_id)?);
             assert!(most_used(conn, 10)?.contains(&("illustration".into(), 2)));
             let filter = super::super::posts::PostFilter {
-                tag: Some("illustration".into()),
+                tags: vec!["illustration".into()],
                 ..Default::default()
             };
             assert_eq!(super::super::posts::cards(conn, &filter)?.len(), 2);

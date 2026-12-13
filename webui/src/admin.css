@@ -818,6 +818,15 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   background: color-mix(in srgb, var(--panel-2) 55%, transparent);
 }
 .capsule-slot svg { display: block; }
+.tag-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; flex: 1 1 14rem; min-width: 10rem; }
+.tag-filter .tag-autocomplete { flex: 1 1 8rem; min-width: 8rem; }
+.tag-chip {
+  display: inline-flex; align-items: center; gap: .15rem; padding: .08rem .35rem;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel-2); font-size: .72rem; white-space: nowrap;
+}
+.tag-chip button { padding: 0 .05rem; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.tag-chip button:hover { color: var(--text); }
 .row-menu { position: relative; display: inline-block; }
 .row-menu summary { list-style: none; cursor: pointer; }
 .row-menu summary::-webkit-details-marker { display: none; }

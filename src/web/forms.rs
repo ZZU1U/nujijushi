@@ -69,8 +69,36 @@ pub fn post_page_size(value: &str) -> Option<i64> {
 }
 
 impl PostFilter {
+    /// Selected tags in URL order: comma-separated, trimmed, unique, at most 8.
+    pub fn selected_tags(&self) -> Vec<String> {
+        let mut tags = Vec::new();
+        for tag in self.tag.as_deref().unwrap_or("").split(',') {
+            let tag = tag.trim();
+            if tag.is_empty() || tags.iter().any(|selected| selected == tag) {
+                continue;
+            }
+            if tags.len() == 8 {
+                break;
+            }
+            tags.push(tag.to_string());
+        }
+        tags
+    }
+
+    /// Toggle one tag, or clear all tags when `tag` is `None`.
     pub fn tag_url(&self, tag: Option<&str>) -> String {
-        let mut query = self.filter_query(tag);
+        let mut tags = self.selected_tags();
+        match tag.map(str::trim).filter(|tag| !tag.is_empty()) {
+            Some(tag) => {
+                if let Some(position) = tags.iter().position(|selected| selected == tag) {
+                    tags.remove(position);
+                } else if tags.len() < 8 {
+                    tags.push(tag.to_string());
+                }
+            }
+            None => tags.clear(),
+        }
+        let mut query = self.filter_query(&tags);
         let query = query.finish();
         if query.is_empty() {
             "/posts".into()
@@ -79,7 +107,7 @@ impl PostFilter {
         }
     }
 
-    fn filter_query(&self, tag: Option<&str>) -> url::form_urlencoded::Serializer<'static, String> {
+    fn filter_query(&self, tags: &[String]) -> url::form_urlencoded::Serializer<'static, String> {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         for (key, value) in [
             ("search", &self.search),
@@ -96,14 +124,14 @@ impl PostFilter {
         if self.setup {
             query.append_pair("setup", "true");
         }
-        if let Some(tag) = tag.filter(|tag| !tag.is_empty()) {
-            query.append_pair("tag", tag);
+        if !tags.is_empty() {
+            query.append_pair("tag", &tags.join(","));
         }
         query
     }
 
     pub fn page_url(&self, page: i64, per_page: i64) -> String {
-        let mut query = self.filter_query(self.tag.as_deref());
+        let mut query = self.filter_query(&self.selected_tags());
         query.append_pair("per_page", &per_page.to_string());
         query.append_pair("page", &page.to_string());
         format!("/posts?{}", query.finish())

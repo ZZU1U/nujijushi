@@ -41,6 +41,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   const [error, setError] = useState('')
   const [batch, setBatch] = useState<'idle' | 'loading' | 'failed'>('idle')
   const [newCount, setNewCount] = useState(0)
+  const [tagDraft, setTagDraft] = useState('')
   const [revision, change] = useState(0)
   const searchTimer = useRef(0)
   const append = useRef<AbortController | null>(null)
@@ -198,9 +199,20 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     else searchTimer.current = window.setTimeout(() => apply(next, true), 300)
   }
 
+  function setTagList(tags: string[]) {
+    edit('tag', tags.join(','), true)
+  }
+
+  function addTag(tag: string) {
+    const name = tag.trim().replace(/^#+/, '')
+    if (!name || selectedTags.includes(name) || selectedTags.length >= 8) return
+    setTagList([...selectedTags, name])
+  }
+
   const data = grid?.page
   const cards = grid ? [...grid.page.cards, ...grid.appended] : []
   const selected = grid?.selected ?? new Set<number>()
+  const selectedTags = [...new Set(filter.tag.split(',').map((tag) => tag.trim()).filter(Boolean))].slice(0, 8)
   const setup = data?.setup ?? false
   const topId = data?.cards[0]?.id
   const firstPage = data?.page_number === 1
@@ -306,8 +318,19 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         <option value="">Hide sent</option><option value="not_queued">Not queued</option>
         <option value="all">With sent</option><option value="yes">Sent only</option>
       </select>
-      <TagAutocomplete name="tag" aria-label="Tag filter" placeholder="Search tags" value={filter.tag}
-        onChange={(value) => edit('tag', value)} onPick={(tag) => edit('tag', tag, true)} />
+      <div className="tag-filter">
+        {selectedTags.map((tag) => <span className="tag-chip" key={tag}>
+          #{tag}
+          <button type="button" aria-label={'Remove tag filter ' + tag}
+            onClick={() => setTagList(selectedTags.filter((selected) => selected !== tag))}>×</button>
+        </span>)}
+        <TagAutocomplete name="tag" aria-label="Tag filter"
+          placeholder={selectedTags.length ? 'Add another tag' : 'Search tags'}
+          value={tagDraft} exclude={new Set(selectedTags)}
+          onChange={setTagDraft}
+          onPick={(tag) => { addTag(tag); setTagDraft('') }} />
+        {selectedTags.length >= 8 && <span className="hint">8 tags max</span>}
+      </div>
       {data && <span className="hint">{plural(data.total, 'post')}</span>}
       <PageLink className="hint post-duplicates-link" href="/duplicates">Review duplicates</PageLink>
     </form>

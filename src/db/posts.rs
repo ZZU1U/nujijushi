@@ -62,7 +62,7 @@ pub enum SentFilter {
 pub struct PostFilter {
     pub state: Option<PostState>,
     pub source: Option<String>,
-    pub tag: Option<String>,
+    pub tags: Vec<String>,
     pub nsfw: Option<bool>,
     pub ai_generated: Option<bool>,
     pub author_id: Option<i64>,
@@ -710,14 +710,14 @@ fn filter_sql(dialect: crate::db::sql::Dialect, filter: &PostFilter) -> (String,
         clauses.push("p.source = ?".into());
         values.push(Value::Text(source.clone()));
     }
-    if let Some(tag) = &filter.tag
-        && let Some(norm) = tags::normalize(tag)
-    {
-        clauses.push(
-            "p.id IN (SELECT pt.post_id FROM visible_post_tag_links pt JOIN tags t ON t.id = pt.tag_id WHERE t.name = ?)"
-                .into(),
-        );
-        values.push(Value::Text(norm));
+    for tag in &filter.tags {
+        if let Some(norm) = tags::normalize(tag) {
+            clauses.push(
+                "p.id IN (SELECT pt.post_id FROM visible_post_tag_links pt JOIN tags t ON t.id = pt.tag_id WHERE t.name = ?)"
+                    .into(),
+            );
+            values.push(Value::Text(norm));
+        }
     }
     if let Some(ai_generated) = filter.ai_generated {
         let op = if ai_generated { "IN" } else { "NOT IN" };
@@ -1277,12 +1277,16 @@ mod tests {
 
         // a tag filter is normalised before it reaches SQL
         let tagged = PostFilter {
-            tag: Some("Night Sky".into()),
+            tags: vec!["Night Sky".into(), "Sea".into()],
             ..Default::default()
         };
         let (sql, values) = filter_sql(crate::db::sql::Dialect::Sqlite, &tagged);
-        assert!(sql.contains("FROM visible_post_tag_links"), "{sql}");
-        assert_eq!(values.len(), 1);
+        assert_eq!(
+            sql.matches("FROM visible_post_tag_links").count(),
+            2,
+            "{sql}"
+        );
+        assert_eq!(values.len(), 2);
     }
 
     #[test]

@@ -909,18 +909,22 @@ async fn posts_page(
             Ok((cards, decorations, total, page, page_count, next))
         })
         .await?;
-    let active_tag = query.tag.as_deref().and_then(tag_db::normalize);
+    let active_tags = query
+        .selected_tags()
+        .into_iter()
+        .filter_map(|tag| tag_db::normalize(&tag))
+        .collect::<Vec<_>>();
     let sources = app.db.call(|conn| post_db::sources(conn)).await?;
     let (tags, channels, default_channel) = app
         .db
         .call({
-            let active_tag = active_tag.clone();
+            let active_tags = active_tags.clone();
             move |conn| {
                 let mut tags = tag_db::most_used(conn, 30)?;
-                if let Some(tag) = active_tag {
-                    tags.retain(|(name, _)| name != &tag);
-                    let count = tag_db::visible_count(conn, &tag)?;
-                    tags.insert(0, (tag, count));
+                for tag in active_tags.iter().rev() {
+                    tags.retain(|(name, _)| name != tag);
+                    let count = tag_db::visible_count(conn, tag)?;
+                    tags.insert(0, (tag.clone(), count));
                 }
                 let channels = channel_db::list(conn)?;
                 let default = crate::db::web_queue_default(conn, &channels)?;
@@ -949,7 +953,7 @@ async fn posts_page(
                 tag: tag.clone(),
                 count: *count,
                 url: query.tag_url(Some(tag)),
-                active: active_tag.as_ref() == Some(tag),
+                active: active_tags.contains(tag),
             })
             .collect::<Vec<_>>(),
         clear_tag_url: query.tag_url(None),
@@ -961,7 +965,7 @@ async fn posts_page(
         filters: FiltersView {
             state: query.state,
             source: query.source,
-            tag: active_tag,
+            tag: query.tag.clone(),
             nsfw: query.nsfw,
             ai: query.ai,
             sent: query.sent,
@@ -979,7 +983,7 @@ fn grid_filter(query: &PostFilter, limit: i64) -> post_db::PostFilter {
             .filter(|s| !s.is_empty() && *s != "all")
             .and_then(PostState::try_parse),
         source: query.source.clone().filter(|s| !s.is_empty()),
-        tag: query.tag.clone().filter(|s| !s.is_empty()),
+        tags: query.selected_tags(),
         nsfw: match query.nsfw.as_deref() {
             Some("yes") => Some(true),
             Some("no") => Some(false),
