@@ -118,24 +118,16 @@ function deliveryTone(state: string) {
 }
 
 function DeliverySummary({ queues }: { queues: PostDelivery[] }) {
-  if (!queues.length) return <div className="post-delivery-summary">
-    <span className="badge">Not queued</span>
-  </div>
-  return <div className="post-delivery-summary" aria-label="Delivery status">
-    {queues.map((queue) => {
-      const name = queue.alias || queue.channel
-      return <PageLink key={queue.channel_id} className={'badge ' + deliveryTone(queue.state)}
-        href={channelPath(queue.channel_id, '/queue')}
-        title={'Open the ' + name + ' queue'}
-        aria-label={queue.state_label + ' · ' + name + ' — open queue'}>
-        {queue.state_label + ' · ' + name}
-      </PageLink>
-    })}
-  </div>
+  if (!queues.length) return <span className="hint">Not queued</span>
+  const unconfirmed = queues.filter((queue) => queue.state === 'unknown').length
+  return <a className="hint" href="#post-delivery">
+    {queues.length} {queues.length === 1 ? 'channel' : 'channels'}
+    {unconfirmed > 0 && ' · ' + unconfirmed + ' unconfirmed'} · Delivery details
+  </a>
 }
 
 function DeliveryPanel({ queues, now }: { queues: PostDelivery[]; now: Date }) {
-  return <section className="panel post-delivery">
+  return <section className="panel post-delivery" id="post-delivery">
     <h2>Delivery</h2>
     {queues.length === 0
       ? <p className="hint">Not queued anywhere yet.</p>
