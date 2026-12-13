@@ -835,3 +835,5 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
 .row-menu-pop a:hover, .row-menu-pop button:hover { background: var(--panel-2); }
 .row-menu-pop .danger { color: var(--err); }
 .inline-confirm { display: inline-flex; align-items: center; gap: .25rem; }
+/* A long path or URL in help must wrap inside its popover, not escape it. */
+.info-tip-body { overflow-wrap: anywhere; }

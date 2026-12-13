@@ -17,9 +17,7 @@ export function Import({ data }: { data: ImportPage }) {
   return <>
     <PageHeader title="Import artwork" info={<InfoTip label="Import targets and options">
       <p>
-        One target per line: a post URL (<code>https://www.pixiv.net/artworks/…</code>,
-        <code>https://www.patreon.com/posts/…</code>, <code>https://pawchive.pw/…/post/…</code>,
-        <code>https://x.com/user/status/…</code>) or a folder on the server. Cookies are read from
+        One target per line: a post URL or a folder on the server. Cookies are read from
         <code>{cookies}</code> when a site needs them.
       </p>
       <p>
