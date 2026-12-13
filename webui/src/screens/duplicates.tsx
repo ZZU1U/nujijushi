@@ -4,11 +4,13 @@ import type { DuplicatesPage, DuplicatePost, DuplicateImage, RecurringRule } fro
 import { Thumbnail } from '../components/Thumbnail'
 import { Pager } from '../components/Pager'
 import { StatusBadge } from '../components/StatusBadge'
+import { PageHeader } from '../components/PageHeader'
 import { postStateLabel, sentence } from '../labels'
 
-function details(post: DuplicatePost) {
+function details(post: DuplicatePost, label: string) {
   return <>
     <div>
+      <p className="hint duplicate-side-label">{label}</p>
       <h3><PageLink href={text("/posts/", post.id)}>#{post.id}{post.title ? <> · {post.title}</> : null}</PageLink></h3>
       <p>{post.artist} · {post.url ? <><a href={externalUrl(post.url)} target="_blank" rel="noopener noreferrer">{post.source}</a></> : <>{post.source}</>}</p>
       <p><StatusBadge state={post.state} />
@@ -59,19 +61,20 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
   const { pairs, previous, next, pending, failed, recurring } = data
   const { refresh } = useActions()
   return <>
-    <section className="panel">
-      <h1>Duplicate artwork</h1>
-      <div className="post-buttons">
-        <p className="hint" role="status">Visual checks · {pending} pending · {failed} failed{data.indexing ? ' · indexing now' : ''}</p>
+    <PageHeader title="Duplicate artwork"
+      description="Exact and visually similar artwork; review each pair before deleting."
+      actions={<div className="post-buttons">
         <button type="button" className="small ghost" onClick={refresh}>Refresh matches</button>
         {failed > 0 && <ActionForm action="/duplicates/retry">
           <button type="submit" className="small ghost">Retry failed checks</button>
         </ActionForm>}
-      </div>
+      </div>} />
+    <section className="panel">
+      <p className="hint" role="status">Visual checks · {pending} pending · {failed} failed{data.indexing ? ' · indexing now' : ''}</p>
       {pairs.length === 0 ? <><p className="hint">No duplicate pairs right now.</p></> : null}
       {pairs.map((pair, index, all) => <Fragment key={pair.left.id + ":" + pair.right.id}>
         <article className="panel inset">
-          <div className="duplicate-columns">{details(pair.left)}{details(pair.right)}</div>
+          <div className="duplicate-columns">{details(pair.left, 'Post A')}{details(pair.right, 'Post B')}</div>
           {pair.matches.map((match, index) => <Fragment key={listKey(match, index)}>
             <p className="hint">{(match.exact ? "Exact file" : "Visually similar")}</p>
             <div className="duplicate-columns">

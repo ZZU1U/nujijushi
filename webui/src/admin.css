@@ -849,6 +849,10 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   display: flex; flex-wrap: wrap; gap: .3rem .7rem; font-size: .75rem;
 }
 .post-card-body .post-card-tags a { font-family: var(--font-mono); }
+.duplicate-side-label {
+  margin: 0 0 .2rem; color: var(--muted);
+  font: .68rem var(--font-mono); letter-spacing: .08em; text-transform: uppercase;
+}
 .tag-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; flex: 1 1 14rem; min-width: 10rem; }
 .tag-filter .tag-autocomplete { flex: 1 1 8rem; min-width: 8rem; }
 .tag-chip {
