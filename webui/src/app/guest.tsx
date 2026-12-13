@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, expired, friendly } from '../api'
 import { Badge } from '../components/Badge'
+import { ExternalLink } from '../components/ExternalLink'
 import { StatusBadge } from '../components/StatusBadge'
 import { externalUrl } from '../utils'
 import { postStateLabel, ratingLabel } from '../labels'
@@ -182,7 +183,7 @@ function GuestSubmissions({ onExpire }: {
                 </div>
                 <strong>{post.title || post.source + ' / ' + post.source_id}</strong>
                 <span className="hint">{post.author ? post.author + ' · ' : ''}{post.source} · {shortDate(post.imported_at)}</span>
-                {externalUrl(post.url) && <a className="hint" href={externalUrl(post.url)} target="_blank" rel="noopener noreferrer">Open original ↗</a>}
+                <ExternalLink className="hint" href={post.url}>Open original ↗</ExternalLink>
               </article>)}
             </div>}
           <div ref={sentinel} className="app-sentinel" aria-hidden="true" />
