@@ -1539,6 +1539,7 @@ test('Posts ANDs multiple tag filters and removes one chip at a time', async ({ 
   }
 
   await signIn(page, '/posts?tag=and_alpha,and_beta')
+  await expect(page.getByRole('heading', { name: 'Posts', exact: true })).toBeVisible()
   await expect(page.locator(`[data-post-card="${first}"]`)).toBeVisible()
   await expect(page.locator(`[data-post-card="${second}"]`)).toHaveCount(0)
   await expect(page.locator('.tag-chip')).toHaveCount(2)

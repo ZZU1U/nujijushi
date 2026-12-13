@@ -359,6 +359,7 @@ pub(super) struct WatchView {
 pub(super) struct PostCardView {
     pub id: i64,
     pub source: String,
+    pub title: Option<String>,
     pub rating: &'static str,
     pub state: &'static str,
     pub artist: Option<String>,

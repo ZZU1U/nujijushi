@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, expired, friendly, type Card, type CardsPage, type PostsPage } from '../api'
 import { Actions, ActionForm, useActions, PageLink } from '../ui'
 import { PostCard } from '../components/PostCard'
+import { PageHeader } from '../components/PageHeader'
+import { InfoTip } from '../components/InfoTip'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { TagAutocomplete } from '../components/TagAutocomplete'
 import RubberSegment from '../admin-ui/react-bits/RubberSegment'
@@ -270,6 +272,13 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   return <Actions.Provider value={{ ...page, refresh }}>
     {loading && <div className="navigation-progress" role="status" aria-label="Loading page" />}
     {error && <p className="action-error" role="alert">{error} <button onClick={refresh}>Retry</button></p>}
+    {!setup && <PageHeader title="Posts"
+      description="Saved artwork, newest first. Filters apply as you change them."
+      info={<InfoTip label="Capsule legend">
+        <p><b>State:</b> dot New · check Approved · cross Rejected.</p>
+        <p><b>Fixed slots:</b> Sent, NSFW and AI fill in place; empty slots stay tinted so every capsule is the same width.</p>
+        <p>Hover a slot for its name. Post detail and queue keep the words.</p>
+      </InfoTip>} />}
     {setup && <section className="panel">
       <h2>Choose your first post</h2>
       <p>Select one post and its Telegram channel. The post stays on hold until you confirm its preview.</p>

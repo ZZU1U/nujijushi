@@ -1064,6 +1064,7 @@ fn grid_card_views(
             PostCardView {
                 id: card.id,
                 source: card.source,
+                title: card.title,
                 rating: card.rating.as_str(),
                 state: card.state.as_str(),
                 artist: card.author_name,

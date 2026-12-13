@@ -292,6 +292,7 @@ pub struct PostCard {
     pub id: i64,
     pub source: String,
     pub source_id: String,
+    pub title: Option<String>,
     pub rating: Rating,
     pub state: PostState,
     pub author_name: Option<String>,
