@@ -2,6 +2,7 @@ import { Fragment } from 'react'
 import { ActionForm, TextField, text, listKey, externalUrl, useActions, PageLink } from '../ui'
 import type { DuplicatesPage, DuplicatePost, DuplicateImage, RecurringRule } from '../api'
 import { Thumbnail } from '../components/Thumbnail'
+import { Pager } from '../components/Pager'
 import { postStateLabel, sentence } from '../labels'
 
 function details(post: DuplicatePost) {
@@ -85,10 +86,7 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
           </ActionForm>
         </article>
       </Fragment>)}
-      {(previous || next) && <nav className="pager">
-        {previous ? <><PageLink href={text("/duplicates?page=", previous)}>Previous</PageLink></> : null}
-        {next ? <><PageLink href={text("/duplicates?page=", next)}>Next</PageLink></> : null}
-      </nav>}
+      <Pager previous={previous} next={next} href={(page) => text("/duplicates?page=", page)} />
     </section>
     <RecurringRules rules={recurring} />
   </>
