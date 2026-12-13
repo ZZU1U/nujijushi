@@ -360,9 +360,11 @@ pub(super) struct WatchView {
 pub(super) struct PostCardView {
     pub id: i64,
     pub source: String,
+    pub title: Option<String>,
     pub rating: &'static str,
     pub state: &'static str,
     pub artist: Option<String>,
+    pub artist_id: Option<i64>,
     pub submitted_by: Option<i64>,
     pub submitter: Option<String>,
     pub submitter_guest: bool,

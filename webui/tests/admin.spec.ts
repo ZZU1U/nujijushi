@@ -1618,6 +1618,33 @@ test('Posts applies card tags and archive queue defaults with overrides', async 
   await expect(page.locator('[data-post-card]')).toHaveCount(0)
 })
 
+test('Posts ANDs multiple tag filters and removes one chip at a time', async ({ page }) => {
+  const first = await browserPost('AND filter alpha', [12])
+  const second = await browserPost('AND filter beta', [12])
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    db.exec("INSERT OR IGNORE INTO tags (name) VALUES ('and_alpha'), ('and_beta');")
+    db.exec(`INSERT OR IGNORE INTO post_tags (post_id,tag_id,origin)
+      SELECT ${first},id,'manual' FROM tags WHERE name IN ('and_alpha','and_beta');`)
+    db.exec(`INSERT OR IGNORE INTO post_tags (post_id,tag_id,origin)
+      SELECT ${second},id,'manual' FROM tags WHERE name='and_beta';`)
+  } finally {
+    db.close()
+  }
+
+  await signIn(page, '/posts?tag=and_alpha,and_beta')
+  await expect(page.getByRole('heading', { name: 'Posts', exact: true })).toBeVisible()
+  await expect(page.locator(`[data-post-card="${first}"]`)).toBeVisible()
+  await expect(page.locator(`[data-post-card="${second}"]`)).toHaveCount(0)
+  await expect(page.locator('.tag-chip')).toHaveCount(2)
+  await expect(page.locator('.tag-chip').filter({ hasText: 'and_alpha' })).toHaveCount(1)
+  await expect(page.locator('.tag-chip').filter({ hasText: 'and_beta' })).toHaveCount(1)
+
+  await page.getByRole('button', { name: 'Remove tag filter and_beta' }).click()
+  await expect(page).toHaveURL(/tag=and_alpha/)
+  await expect(page.locator(`[data-post-card="${second}"]`)).toHaveCount(0)
+})
+
 test('table headers align with their rows and stay put while the table scrolls', async ({ page }) => {
   const jobs = Array.from({ length: 40 }, (_, index) => ({
     id: index + 1, kind: 'import', kind_label: 'import', state: 'done', payload: '/archive/artwork',
@@ -2044,8 +2071,8 @@ test('AI artwork can be marked from the tags editor, badged, and filtered on Pos
   await page.goto(base + '/posts?search=filter+example')
   const aiCard = page.locator(`[data-post-card="${aiId}"]`)
   const plainCard = page.locator(`[data-post-card="${plainId}"]`)
-  await expect(aiCard.locator('.ai-badge')).toHaveText('AI-generated')
-  await expect(plainCard.locator('.ai-badge')).toHaveCount(0)
+  await expect(aiCard.locator('.capsule')).toHaveAttribute('aria-label', /AI-generated/)
+  await expect(plainCard.locator('.capsule')).not.toHaveAttribute('aria-label', /AI-generated/)
 
   const filter = page.getByRole('radiogroup', { name: 'AI artwork' })
   const all = filter.getByRole('radio', { name: 'All', exact: true })

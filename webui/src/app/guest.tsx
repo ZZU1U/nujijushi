@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, expired, friendly } from '../api'
 import { Badge } from '../components/Badge'
+import { ExternalLink } from '../components/ExternalLink'
+import { StatusBadge } from '../components/StatusBadge'
 import { externalUrl } from '../utils'
 import { postStateLabel, ratingLabel } from '../labels'
 import type { AppSession } from './auth'
@@ -58,6 +60,7 @@ export function GuestHome({ session, onExpire, onSignOut }: {
   const title = session.user?.label ?? 'Your account'
 
   return <div className="app-shell app-guest-shell">
+    <a className="skip-link" href="#main">Skip to content</a>
     <header className="app-top">
       <span className="app-brand"><span className="dot" />nujijushi</span>
       <span className="app-top-title">{title}</span>
@@ -77,7 +80,7 @@ export function GuestHome({ session, onExpire, onSignOut }: {
         onClick={() => setTab('submissions')}
       >My submissions</button>
     </nav>
-    <main className="app-main app-stack">
+    <main id="main" className="app-main app-stack">
       {tab === 'browse'
         ? <GuestBrowse onExpire={onExpire} />
         : <GuestSubmissions onExpire={onExpire} />}
@@ -174,13 +177,13 @@ function GuestSubmissions({ onExpire }: {
             : <div className="app-list">
               {posts.map((post) => <article key={post.id} className="app-guest-post">
                 <div className="app-row">
-                  <Badge className={'state-' + post.state}>{postStateLabel(post.state)}</Badge>
+                  <StatusBadge state={post.state} />
                   <Badge>{ratingLabel(post.rating)}</Badge>
                   <span className="hint">{post.media_count} item{post.media_count === 1 ? '' : 's'}</span>
                 </div>
                 <strong>{post.title || post.source + ' / ' + post.source_id}</strong>
                 <span className="hint">{post.author ? post.author + ' · ' : ''}{post.source} · {shortDate(post.imported_at)}</span>
-                {externalUrl(post.url) && <a className="hint" href={externalUrl(post.url)} target="_blank" rel="noopener noreferrer">Open original ↗</a>}
+                <ExternalLink className="hint" href={post.url}>Open original ↗</ExternalLink>
               </article>)}
             </div>}
           <div ref={sentinel} className="app-sentinel" aria-hidden="true" />

@@ -2,6 +2,7 @@ import type { Post } from '../api'
 import { AppLink } from '../app/components'
 import { artistPath } from '../routes'
 import { externalUrl } from '../utils'
+import { ExternalLink } from './ExternalLink'
 import { PageLink } from './PageLink'
 
 export function PostSource({ post, mobile = false }: { post: Post; mobile?: boolean }) {
@@ -14,10 +15,10 @@ export function PostSource({ post, mobile = false }: { post: Post; mobile?: bool
   return <div className="hint post-source">
     {post.artist && <>
       {forwarded ? 'forwarded from ' : mobile ? '' : 'artist: '}
-      {profile ? <a href={profile} target="_blank" rel="noopener noreferrer">{post.artist}</a> : post.artist}
+      {profile ? <ExternalLink href={profile}>{post.artist}</ExternalLink> : post.artist}
       {(source || archive) && ' · '}
     </>}
-    {source && <a href={source} target="_blank" rel="noopener noreferrer">{forwarded ? 'original post' : 'source'}</a>}
+    {source && <ExternalLink href={source}>{forwarded ? 'original post' : 'source'}</ExternalLink>}
     {source && archive && ' · '}
     {archive && (mobile
       ? <AppLink to={archive}>Artist archive</AppLink>

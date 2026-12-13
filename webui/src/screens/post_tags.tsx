@@ -39,12 +39,10 @@ export function PostTags({ data, editor }: { data: PostDetailPage; editor: PostA
       <div className="post-buttons">
         <AiGeneratedControls postId={post.id} marked={aiMarked}
           save={() => editor.changeTags({ action: 'add', tags: 'ai_generated' })} />
-        {(editable || additions.length > 0) && <button type="button" className="small ghost" disabled={clearing} onClick={() => {
-          const keepingArtist = inherited
-          if (window.confirm(keepingArtist
-            ? 'Remove all source and manual tags from this post? Artist tags are kept.'
-            : 'Remove all tags from this post?')) editor.changeTags({ action: 'remove_all' })
-        }}>{inherited ? 'Remove all source and manual tags' : 'Remove all tags'}</button>}
+        {(editable || additions.length > 0) && <button type="button" className="small ghost" disabled={clearing}
+          onClick={() => { window.setTimeout(() => editor.changeTags({ action: 'remove_all' }), 120) }}>
+          {inherited ? 'Remove all source and manual tags' : 'Remove all tags'}
+        </button>}
         {enabled && <ActionForm action={endpoint} beforeSubmit={editor.flush} feedback="inline">
           <button type="submit" name="action" value="generate" className="small ghost" disabled={review?.job.active}>
             {review ? 'Suggest again' : 'Suggest tags'}

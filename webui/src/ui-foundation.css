@@ -1,0 +1,132 @@
+/* Phase 0 UI foundation: fonts, control boundary, focus, skip link and motion.
+   Loaded after theme.css/admin.css or theme.css/app.css so these rules are the
+   final authority for both shells. Tokens stay in the theme blocks. */
+
+/* Geist Sans and Geist Serif (variable, SIL OFL 1.1) — licence beside the
+   files in src/fonts/. The mono face has its own @font-face in theme.css. */
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 100 900;
+  src:
+    local("Geist"),
+    url("./fonts/geist-sans.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Serif";
+  font-style: normal;
+  font-weight: 100 900;
+  src:
+    local("Geist Serif"),
+    url("./fonts/geist-serif.woff2") format("woff2");
+  font-display: swap;
+}
+
+:root {
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: "Geist Serif", "Iowan Old Style", "Palatino Linotype", Palatino,
+    "Book Antiqua", Georgia, serif;
+  /* A control boundary, distinct from the decorative panel line. The admin
+     paper themes re-point it below; it clears 3:1 in both. */
+  --control-line: #8a7860;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --control-line: #7a6b56;
+  }
+}
+
+:root[data-theme="dark"] {
+  --control-line: #7a6b56;
+}
+
+:root[data-theme="light"] {
+  --control-line: #8a7860;
+}
+
+body {
+  font-family: var(--font-sans);
+}
+
+/* The phone shell has its own blue palette; keep its existing control
+   boundary until the phone pass revisits it. */
+body.app-body {
+  --control-line: var(--field-line);
+}
+
+/* Controls and cards use the 4px control radius in the admin; the phone
+   shell keeps its own shape language. */
+body:not(.app-body) :is(button, .button, input, select, textarea, .badge, .card) {
+  border-radius: var(--radius);
+}
+
+body:not(.app-body) :is(input, select, textarea) {
+  border-color: var(--control-line);
+}
+
+body:not(.app-body) :is(button.ghost, .button.ghost) {
+  border-color: var(--control-line);
+}
+
+/* A 3px ring with a 3px offset, everywhere, independent of hover. */
+a:focus-visible,
+button:focus-visible,
+.button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline-offset: 3px;
+}
+
+.table-scroll:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* First tab stop in both shells. Fixed so it never changes layout. */
+.skip-link {
+  position: fixed;
+  left: 1rem;
+  top: -4rem;
+  z-index: 100;
+  padding: .5rem .75rem;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  transition: top 120ms ease-out;
+}
+
+.skip-link:focus {
+  top: .75rem;
+}
+
+/* Reduced motion: no transitions, spinners, springs or smooth scrolling. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

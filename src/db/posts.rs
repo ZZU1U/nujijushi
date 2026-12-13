@@ -62,7 +62,7 @@ pub enum SentFilter {
 pub struct PostFilter {
     pub state: Option<PostState>,
     pub source: Option<String>,
-    pub tag: Option<String>,
+    pub tags: Vec<String>,
     pub nsfw: Option<bool>,
     pub ai_generated: Option<bool>,
     pub author_id: Option<i64>,
@@ -571,7 +571,7 @@ pub fn find_by_source_id(conn: &Connection, source: &str, source_id: &str) -> Re
 fn card_select() -> String {
     format!(
         "
-    SELECT p.id, p.source, p.source_id, p.rating, p.state,
+    SELECT p.id, p.source, p.source_id, p.title, p.rating, p.state, p.author_id,
            {author} AS author_name,
            p.imported_at, p.description,
            COALESCE(p.nsfw_override, CASE WHEN {nsfw} THEN 1 ELSE 0 END) AS nsfw,
@@ -640,9 +640,11 @@ fn card_from_row(row: &Row) -> Result<PostCard> {
         id: row.get("id")?,
         source: row.get("source")?,
         source_id: row.get("source_id")?,
+        title: row.get("title")?,
         rating: Rating::parse(&row.get::<_, String>("rating")?),
         state: PostState::parse(&row.get::<_, String>("state")?),
         author_name: row.get("author_name")?,
+        author_id: row.get("author_id")?,
         imported_at: get_ts_required(row, "imported_at")?,
         media_count: row.get("media_count")?,
         thumb_hash: row.get("thumb_hash")?,
@@ -709,14 +711,14 @@ fn filter_sql(dialect: crate::db::sql::Dialect, filter: &PostFilter) -> (String,
         clauses.push("p.source = ?".into());
         values.push(Value::Text(source.clone()));
     }
-    if let Some(tag) = &filter.tag
-        && let Some(norm) = tags::normalize(tag)
-    {
-        clauses.push(
-            "p.id IN (SELECT pt.post_id FROM visible_post_tag_links pt JOIN tags t ON t.id = pt.tag_id WHERE t.name = ?)"
-                .into(),
-        );
-        values.push(Value::Text(norm));
+    for tag in &filter.tags {
+        if let Some(norm) = tags::normalize(tag) {
+            clauses.push(
+                "p.id IN (SELECT pt.post_id FROM visible_post_tag_links pt JOIN tags t ON t.id = pt.tag_id WHERE t.name = ?)"
+                    .into(),
+            );
+            values.push(Value::Text(norm));
+        }
     }
     if let Some(ai_generated) = filter.ai_generated {
         let op = if ai_generated { "IN" } else { "NOT IN" };
@@ -1276,12 +1278,16 @@ mod tests {
 
         // a tag filter is normalised before it reaches SQL
         let tagged = PostFilter {
-            tag: Some("Night Sky".into()),
+            tags: vec!["Night Sky".into(), "Sea".into()],
             ..Default::default()
         };
         let (sql, values) = filter_sql(crate::db::sql::Dialect::Sqlite, &tagged);
-        assert!(sql.contains("FROM visible_post_tag_links"), "{sql}");
-        assert_eq!(values.len(), 1);
+        assert_eq!(
+            sql.matches("FROM visible_post_tag_links").count(),
+            2,
+            "{sql}"
+        );
+        assert_eq!(values.len(), 2);
     }
 
     #[test]

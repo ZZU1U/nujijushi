@@ -1915,7 +1915,7 @@ async fn cmd_ls(
             None => None,
         },
         source,
-        tag,
+        tags: tag.into_iter().collect(),
         nsfw: match nsfw.as_deref() {
             Some("yes" | "true" | "1") => Some(true),
             Some("no" | "false" | "0") => Some(false),

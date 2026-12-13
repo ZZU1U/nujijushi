@@ -28,9 +28,9 @@ Opening the channel editor does not contact Telegram. If there is no eligible qu
 
 ## Posts grid
 
-On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first. Open **Tags** to browse popular tags and see the active filter. Use **Settings → Default queue channel** to preselect a channel for web queue actions.
+On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first; picking one adds a removable chip. Up to eight tags combine with AND, so every result matches all of them. Open **Tags** to browse popular tags and the active filter. Use **Settings → Default queue channel** to preselect a channel for web queue actions.
 
-The **AI-generated** badge identifies posts with the `ai_generated` tag. Use the AI artwork filter to see only those posts or hide them. The filter doesn't change the archive or anyone else's view.
+The card's **AI** capsule slot identifies posts with the `ai_generated` tag; the capsule also carries state, Sent and NSFW. Use the AI artwork filter to see only those posts or hide them. The filter doesn't change the archive or anyone else's view.
 
 Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 

@@ -4,6 +4,8 @@ import type { ChannelsPage, ChannelSummaryRow } from '../api'
 import { Badge } from '../components/Badge'
 import { ChannelLinks } from '../components/ChannelLinks'
 import { DataTable, type Column } from '../components/DataTable'
+import { Field } from '../components/Field'
+import { FormActions } from '../components/FormActions'
 import { SwitchField } from '../components/Switch'
 import { NSFW_POLICY_OPTIONS, nsfwPolicyLabel } from '../labels'
 
@@ -50,26 +52,26 @@ export function Channels({ data }: { data: ChannelsPage }) {
         then paste its <code>@username</code> or numeric id (<code>-100…</code>).
       </p>
       <ActionForm action="/channels" className="grid-form" data-verify-destination="" dirtyGuard>
-        <label>alias<TextField name="alias" required placeholder="night-shift" pattern={"[A-Za-z0-9_\\-]+"} /></label>
-        <label>title<TextField name="title" required placeholder="Late night art" /></label>
-        <label>channel<TextField name="tg_id" required placeholder="@mychannel" /></label>
-        <label>interval (minutes)<TextField name="interval_minutes" type="number" min="1" defaultValue="180" /></label>
-        <label>active from<TextField name="active_from" defaultValue="09:00" /></label>
-        <label>active to<TextField name="active_to" defaultValue="23:00" /></label>
-        <label>timezone<TextField name="tz" list="tz-zones" defaultValue={browserTimeZone} placeholder="Europe/Berlin" autoComplete="off" spellCheck="false" /></label>
-        <label>nsfw policy
+        <Field label="alias"><TextField name="alias" required placeholder="night-shift" pattern={"[A-Za-z0-9_\\-]+"} /></Field>
+        <Field label="title"><TextField name="title" required placeholder="Late night art" /></Field>
+        <Field label="channel"><TextField name="tg_id" required placeholder="@mychannel" /></Field>
+        <Field label="interval (minutes)"><TextField name="interval_minutes" type="number" min="1" defaultValue="180" /></Field>
+        <Field label="active from"><TextField name="active_from" defaultValue="09:00" /></Field>
+        <Field label="active to"><TextField name="active_to" defaultValue="23:00" /></Field>
+        <Field label="timezone"><TextField name="tz" list="tz-zones" defaultValue={browserTimeZone} placeholder="Europe/Berlin" autoComplete="off" spellCheck="false" /></Field>
+        <Field label="nsfw policy">
           <SelectField name="nsfw_policy" defaultValue="spoil">
             {NSFW_POLICY_OPTIONS.map((policy) => <option key={policy.value} value={policy.value}>{policy.label}</option>)}
           </SelectField>
-        </label>
-        <label>caption template
+        </Field>
+        <Field label="caption template">
           <SelectField name="template_name">
             {templates.map((t, index) => <Fragment key={listKey(t, index)}><option value={t}>{capitalize(t)}</option></Fragment>)}
           </SelectField>
-        </label>
+        </Field>
         <SwitchField name="enabled" label="Enable scheduled publishing now" />
         <SwitchField name="include_source_tag" label="Add source hashtag" defaultChecked />
-        <div className="form-actions"><button type="submit">Create channel</button></div>
+        <FormActions><button type="submit">Create channel</button></FormActions>
       </ActionForm>
       <Timezones zones={timezones} />
     </section>

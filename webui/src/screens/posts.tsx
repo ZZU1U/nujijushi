@@ -1,18 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, expired, friendly, type Card, type CardsPage, type PostsPage } from '../api'
 import { Actions, ActionForm, useActions, PageLink } from '../ui'
-import { AiGeneratedBadge } from '../components/AiGenerated'
-import { Badge } from '../components/Badge'
+import { PostCard } from '../components/PostCard'
+import { PageHeader } from '../components/PageHeader'
+import { InfoTip } from '../components/InfoTip'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { TagAutocomplete } from '../components/TagAutocomplete'
-import { Thumbnail } from '../components/Thumbnail'
-import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
 import RubberSegment from '../admin-ui/react-bits/RubberSegment'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
-import { formatShortDateTime } from '../time'
 import { plural } from '../utils'
-import { ACTION, postStateLabel, ratingLabel } from '../labels'
-import { channelPath } from '../routes'
+import { ACTION, postStateLabel } from '../labels'
 
 export interface GridSnapshot {
   page: PostsPage
@@ -36,45 +33,6 @@ function filtersAt(path: string) {
   return Object.fromEntries(filterNames.map((name) => [name, search.get(name) ?? ''])) as Record<FilterName, string>
 }
 
-function PostCard({ card, setup, selected, select }: {
-  card: Card; setup: boolean; selected: boolean; select: () => void
-}) {
-  const label = 'Select post #' + card.id
-  const inputId = 'post-pick-' + card.id
-  return <article data-post-card={card.id} className={'card post' + (card.delivered ? ' pushed' : '')}>
-    <input type={setup ? 'radio' : 'checkbox'} id={inputId} className="pick" aria-label={label}
-      data-post-pick="" checked={selected} onChange={select} />
-    <label className="post-pick-area" htmlFor={inputId} aria-hidden="true" />
-    <div className="thumb">
-      {card.thumb
-        ? card.nsfw
-          ? <SensitiveThumbnail key={card.thumb} hash={card.thumb} postId={card.id} />
-          : <Thumbnail hash={card.thumb} alt="" />
-        : <span className="noimg">No media</span>}
-      {card.media_count > 1 && <span className="count">{card.media_count}</span>}
-      {card.nsfw && <Badge tone="red" className="corner">NSFW</Badge>}
-      {card.ai_generated && <AiGeneratedBadge className="ai-corner" />}
-    </div>
-    <div className="meta">
-      <div className="row">
-        <PageLink className="post-link" href={'/posts/' + card.id} aria-label={'Open post #' + card.id}>#{card.id}</PageLink>
-        <Badge className={'state-' + card.state}>{postStateLabel(card.state)}</Badge>
-        {card.queue_badges.map((badge) => <PageLink key={badge.channel_id}
-          className={'post-link badge ' + (badge.class === 'sent' ? 'green' : badge.class === 'unknown' ? 'amber' : '')}
-          href={channelPath(badge.channel_id, '/queue')} title={'Open the ' + badge.channel + ' queue'}>
-          {badge.label} · {badge.channel}
-        </PageLink>)}
-        <Badge>{ratingLabel(card.rating)}</Badge>
-        {card.submitter_guest && <span className="badge amber" title={'submitted through Telegram by ' + card.submitter + ', who is not an admin'}>Via {card.submitter}</span>}
-      </div>
-      <div className="hint">{card.artist}</div>
-      <div className="snippet">{card.snippet}</div>
-      {card.tags.length > 0 && <div className="post-card-tags">{card.tags.map((tag) => <PageLink key={tag.name} href={tag.url}>#{tag.name}</PageLink>)}</div>}
-      <div className="hint">{card.source} · {formatShortDateTime(card.imported_at)}</div>
-    </div>
-  </article>
-}
-
 export function Posts({ path, snapshots }: { path: string; snapshots: Map<string, GridSnapshot> }) {
   const page = useActions()
   const desktopMotion = useDesktopMotion()
@@ -85,6 +43,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   const [error, setError] = useState('')
   const [batch, setBatch] = useState<'idle' | 'loading' | 'failed'>('idle')
   const [newCount, setNewCount] = useState(0)
+  const [tagDraft, setTagDraft] = useState('')
   const [revision, change] = useState(0)
   const searchTimer = useRef(0)
   const append = useRef<AbortController | null>(null)
@@ -242,9 +201,20 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     else searchTimer.current = window.setTimeout(() => apply(next, true), 300)
   }
 
+  function setTagList(tags: string[]) {
+    edit('tag', tags.join(','), true)
+  }
+
+  function addTag(tag: string) {
+    const name = tag.trim().replace(/^#+/, '')
+    if (!name || selectedTags.includes(name) || selectedTags.length >= 8) return
+    setTagList([...selectedTags, name])
+  }
+
   const data = grid?.page
   const cards = grid ? [...grid.page.cards, ...grid.appended] : []
   const selected = grid?.selected ?? new Set<number>()
+  const selectedTags = [...new Set(filter.tag.split(',').map((tag) => tag.trim()).filter(Boolean))].slice(0, 8)
   const setup = data?.setup ?? false
   const topId = data?.cards[0]?.id
   const firstPage = data?.page_number === 1
@@ -302,6 +272,13 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   return <Actions.Provider value={{ ...page, refresh }}>
     {loading && <div className="navigation-progress" role="status" aria-label="Loading page" />}
     {error && <p className="action-error" role="alert">{error} <button onClick={refresh}>Retry</button></p>}
+    {!setup && <PageHeader title="Posts"
+      description="Saved artwork, newest first. Filters apply as you change them."
+      info={<InfoTip label="Capsule legend">
+        <p><b>State:</b> dot New · check Approved · cross Rejected.</p>
+        <p><b>Fixed slots:</b> Sent, NSFW and AI fill in place; empty slots stay tinted so every capsule is the same width.</p>
+        <p>Hover a slot for its name. Post detail and queue keep the words.</p>
+      </InfoTip>} />}
     {setup && <section className="panel">
       <h2>Choose your first post</h2>
       <p>Select one post and its Telegram channel. The post stays on hold until you confirm its preview.</p>
@@ -350,8 +327,19 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         <option value="">Hide sent</option><option value="not_queued">Not queued</option>
         <option value="all">With sent</option><option value="yes">Sent only</option>
       </select>
-      <TagAutocomplete name="tag" aria-label="Tag filter" placeholder="Search tags" value={filter.tag}
-        onChange={(value) => edit('tag', value)} onPick={(tag) => edit('tag', tag, true)} />
+      <div className="tag-filter">
+        {selectedTags.map((tag) => <span className="tag-chip" key={tag}>
+          #{tag}
+          <button type="button" aria-label={'Remove tag filter ' + tag}
+            onClick={() => setTagList(selectedTags.filter((selected) => selected !== tag))}>×</button>
+        </span>)}
+        <TagAutocomplete name="tag" aria-label="Tag filter"
+          placeholder={selectedTags.length ? 'Add another tag' : 'Search tags'}
+          value={tagDraft} exclude={new Set(selectedTags)}
+          onChange={setTagDraft}
+          onPick={(tag) => { addTag(tag); setTagDraft('') }} />
+        {selectedTags.length >= 8 && <span className="hint">8 tags max</span>}
+      </div>
       {data && <span className="hint">{plural(data.total, 'post')}</span>}
       <PageLink className="hint post-duplicates-link" href="/duplicates">Review duplicates</PageLink>
     </form>

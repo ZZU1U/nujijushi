@@ -2,6 +2,8 @@ import { Fragment } from 'react'
 import { ActionForm, TextField, text, listKey, externalUrl, useActions, PageLink } from '../ui'
 import type { DuplicatesPage, DuplicatePost, DuplicateImage, RecurringRule } from '../api'
 import { Thumbnail } from '../components/Thumbnail'
+import { Pager } from '../components/Pager'
+import { StatusBadge } from '../components/StatusBadge'
 import { postStateLabel, sentence } from '../labels'
 
 function details(post: DuplicatePost) {
@@ -9,7 +11,7 @@ function details(post: DuplicatePost) {
     <div>
       <h3><PageLink href={text("/posts/", post.id)}>#{post.id}{post.title ? <> · {post.title}</> : null}</PageLink></h3>
       <p>{post.artist} · {post.url ? <><a href={externalUrl(post.url)} target="_blank" rel="noopener noreferrer">{post.source}</a></> : <>{post.source}</>}</p>
-      <p><span className="badge">{postStateLabel(post.state)}</span>
+      <p><StatusBadge state={post.state} />
         {post.queues.length ? post.queues.map((queue, index) => <Fragment key={listKey(queue, index)}><PageLink className="badge" href={text("/channels/", queue.channel_id, "/queue")}>{queue.alias} · {sentence(queue.state)}</PageLink></Fragment>) : <><span className="hint">No queue or delivery history</span></>}
       </p>
     </div>
@@ -85,10 +87,7 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
           </ActionForm>
         </article>
       </Fragment>)}
-      {(previous || next) && <nav className="pager">
-        {previous ? <><PageLink href={text("/duplicates?page=", previous)}>Previous</PageLink></> : null}
-        {next ? <><PageLink href={text("/duplicates?page=", next)}>Next</PageLink></> : null}
-      </nav>}
+      <Pager previous={previous} next={next} href={(page) => text("/duplicates?page=", page)} />
     </section>
     <RecurringRules rules={recurring} />
   </>

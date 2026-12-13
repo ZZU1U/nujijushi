@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, expired, type JobsPage } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { JobKinds } from '../components/JobKinds'
+import { PageHeader } from '../components/PageHeader'
 import { jobStateLabel, sentence } from '../labels'
 import { PageLink } from '../components/PageLink'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
@@ -60,10 +61,8 @@ export function Jobs({ data }: { data: JobsPage }) {
     void page.refresh()
   }
 
-  return <section className="panel">
-    <div className="panel-heading">
-      <h2>Jobs</h2>
-      <InfoTip label="About background jobs">
+  return <>
+    <PageHeader title="Jobs" info={<InfoTip label="About background jobs">
         <p>
           Publishing, uploading and importing all happen here, in the background: the page you
           clicked from returned at once and this list shows the real progress.
@@ -74,9 +73,9 @@ export function Jobs({ data }: { data: JobsPage }) {
         </p>
         <p>Active jobs update in place; new jobs started elsewhere appear with the banner above.</p>
         <p>Elapsed counts time after the worker starts the job. Age is time since its latest update.</p>
-      </InfoTip>
-    </div>
-    <JobKinds kinds={data.kinds} />
+      </InfoTip>} />
+    <section className="panel">
+      <JobKinds kinds={data.kinds} />
     <form className="filters panel" onSubmit={(event) => event.preventDefault()}>
       <select name="kind" aria-label="Job kind" value={kind} onChange={(event) => apply('kind', event.target.value)}>
         <option value="">All kinds</option>
@@ -95,6 +94,7 @@ export function Jobs({ data }: { data: JobsPage }) {
     </div>}
     <JobTable jobs={jobs} layout="history"
       empty={<p className="hint">{kind || state ? 'No jobs match these filters.' : <>No jobs yet. <PageLink href="/import">Import something</PageLink> or publish from the dashboard.</>}</p>} />
-    <LoadOlderJobs cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />
-  </section>
+      <LoadOlderJobs cursor={cursor} busy={busy} failed={failed} onLoad={() => void load()} />
+    </section>
+  </>
 }
