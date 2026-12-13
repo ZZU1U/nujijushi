@@ -9,7 +9,6 @@ import { ExternalLink } from '../components/ExternalLink'
 import { Capsule } from '../components/Capsule'
 import { InfoTip } from '../components/InfoTip'
 import { PageLink } from '../components/PageLink'
-import { StatusBadge } from '../components/StatusBadge'
 import { Thumbnail } from '../components/Thumbnail'
 import { TagAutocomplete } from '../components/TagAutocomplete'
 import { Actions, useActions } from '../ui'
@@ -46,7 +45,6 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
   const [searchDraft, setSearchDraft] = useState(filters.search)
   const [tagDraft, setTagDraft] = useState('')
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [labels, setLabels] = useState(false)
   useEffect(() => setSearchDraft(filters.search), [filters.search])
 
   function filterQuery(next = filters, nextView = view, nextCursor?: string | null) {
@@ -103,10 +101,6 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
               </InfoTip>}
             </div>
             <div className="artist-feed-actions">
-              {data.view === 'saved' && <div className="artist-view-toggle" role="group" aria-label="Status display">
-                <button type="button" aria-pressed={!labels} onClick={() => setLabels(false)}>Capsule</button>
-                <button type="button" aria-pressed={labels} onClick={() => setLabels(true)}>Labels</button>
-              </div>}
               <span className="hint">{data.view === 'saved'
                 ? plural(data.saved.length, 'post')
                 : plural(data.sources.length, 'record')}</span>
@@ -194,7 +188,7 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
             ? data.saved.length > 0
               ? <div className="artist-archive-gallery">
                 {data.saved.map((card) => <SavedCard key={card.id} card={card} mobile={mobile}
-                  canViewThumbnails={canViewThumbnails} labels={labels} />)}
+                  canViewThumbnails={canViewThumbnails} />)}
               </div>
               : <p className="hint artist-archive-empty">{cursor ? 'No more saved posts.' : 'No saved posts for this artist.'}</p>
             : data.sources.length > 0
@@ -219,9 +213,7 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
   </div>
 }
 
-function SavedCard({ card, mobile, canViewThumbnails, labels }: {
-  card: Card; mobile: boolean; canViewThumbnails: boolean; labels: boolean
-}) {
+function SavedCard({ card, mobile, canViewThumbnails }: { card: Card; mobile: boolean; canViewThumbnails: boolean }) {
   const [revealed, setRevealed] = useState(false)
   const label = 'Open post #' + card.id
   const thumbnail = canViewThumbnails ? card.thumb : null
@@ -237,9 +229,7 @@ function SavedCard({ card, mobile, canViewThumbnails, labels }: {
     <div className="artist-archive-card-detail">
       <div className="artist-saved-statusline">
         <span className="hint">Post / #{card.id}</span>
-        {labels
-          ? <StatusBadge state={card.state} />
-          : <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />}
+        <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
       <h3 className="artist-saved-title">
         <ArchiveLink href={postPath(card.id)} mobile={mobile} aria-label={label}>
