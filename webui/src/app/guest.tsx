@@ -50,9 +50,30 @@ export function GuestHome({ session, onExpire, onSignOut }: {
   onExpire: () => void
   onSignOut: () => void
 }) {
-  const [tab, setTab] = useState<GuestTab>('browse')
+  const tabFromUrl = (): GuestTab => new URLSearchParams(location.search).get('tab') === 'submissions'
+    ? 'submissions' : 'browse'
+  const [tab, setTab] = useState<GuestTab>(tabFromUrl)
 
-  useEffect(() => { setBackButton(false) }, [])
+  useEffect(() => {
+    const sync = () => {
+      const next = tabFromUrl()
+      setTab(next)
+      setBackButton(next === 'submissions')
+    }
+    sync()
+    window.addEventListener('popstate', sync)
+    return () => window.removeEventListener('popstate', sync)
+  }, [])
+
+  function selectTab(next: GuestTab) {
+    if (next === tab) return
+    const url = new URL(location.href)
+    if (next === 'submissions') url.searchParams.set('tab', 'submissions')
+    else url.searchParams.delete('tab')
+    history.pushState({ tab: next }, '', url)
+    setTab(next)
+    setBackButton(next === 'submissions')
+  }
   useEffect(() => {
     document.title = tab === 'browse' ? 'nujijushi · browse' : 'nujijushi · my submissions'
   }, [tab])
@@ -71,13 +92,13 @@ export function GuestHome({ session, onExpire, onSignOut }: {
         type="button"
         className={'app-tab' + (tab === 'browse' ? ' active' : '')}
         aria-pressed={tab === 'browse'}
-        onClick={() => setTab('browse')}
+        onClick={() => selectTab('browse')}
       >Browse</button>
       <button
         type="button"
         className={'app-tab' + (tab === 'submissions' ? ' active' : '')}
         aria-pressed={tab === 'submissions'}
-        onClick={() => setTab('submissions')}
+        onClick={() => selectTab('submissions')}
       >My submissions</button>
     </nav>
     <main id="main" className="app-main app-stack">

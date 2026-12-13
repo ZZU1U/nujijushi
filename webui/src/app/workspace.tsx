@@ -230,7 +230,7 @@ function Screen({ route }: { route: Route }) {
   if (route.name === 'import') return <ImportScreen />
   if (route.name === 'jobs') return <Jobs />
   return <div className="app-stack">
-    <Empty>That page does not exist.</Empty>
-    <AppLink className="button" to="/">Back to the dashboard</AppLink>
+    <Empty>This page isn’t available on the phone. Open it on a desktop screen.</Empty>
+    <AppLink className="button" to="/">Back to the archive</AppLink>
   </div>
 }
