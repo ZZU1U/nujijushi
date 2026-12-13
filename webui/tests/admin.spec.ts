@@ -2196,7 +2196,7 @@ test('the mobile post header shows the state control and confirmed Telegram deli
   await expect(header.getByRole('link', { name: /Delete post/ })).toBeVisible()
   await expect(page.getByRole('link', { name: /View post in .* on Telegram/ })).toHaveAttribute('href', 'https://t.me/local_test_channel/321')
   await expect(page.getByRole('heading', { name: 'Delivery' })).toBeVisible()
-  await expect(header.getByText('Sent · art', { exact: true })).toBeVisible()
+  await expect(header.getByRole('link', { name: /1 channel · Delivery details/ })).toBeVisible()
   const delivery = page.locator('.post-delivery')
   await expect(delivery.getByText('Sent', { exact: true })).toBeVisible()
   await expect(delivery.getByRole('link', { name: 'open message ↗' })).toHaveAttribute('href', 'https://t.me/local_test_channel/321')
