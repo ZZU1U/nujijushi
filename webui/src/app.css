@@ -339,6 +339,51 @@ body.app-body .squish-switch:focus-visible {
   padding-bottom: .15rem;
 }
 
+.app-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem .6rem;
+}
+
+.app-filter-button {
+  min-height: 2.4rem;
+  padding: 0 .8rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: .85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.app-filter-button[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.app-filter-panel {
+  display: grid;
+  gap: .6rem;
+  padding: .7rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.app-filter-apply {
+  min-height: 2.6rem;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .app-chip {
   flex: 0 0 auto;
   background: var(--panel-2);

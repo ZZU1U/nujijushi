@@ -49,6 +49,7 @@ export function Posts() {
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [queueChannel, setQueueChannel] = useState('')
+  const [sheetOpen, setSheetOpen] = useState(false)
   const request = useRef<AbortController | null>(null)
   const refresh = useCallback(() => setRevision((value) => value + 1), [])
 
@@ -115,6 +116,8 @@ export function Posts() {
   const bulkFields: ActionFields = { back: '/posts' }
   for (const id of selected) bulkFields['sel_' + id] = 'on'
   if (queueChannel) bulkFields.channel = queueChannel
+  const activeCount = [applied.state, applied.nsfw, applied.ai, applied.sent, applied.search]
+    .filter(Boolean).length
 
   return <Actions.Provider value={{ ...page, refresh }}>
     <div className="app-stack">
@@ -124,27 +127,45 @@ export function Posts() {
         <button type="submit">Search</button>
       </form>
 
-      <div className="app-chips" aria-label="Post state">
-        <FilterChip active={!applied.state} onClick={() => apply({ ...filters, state: '' })}>Not rejected</FilterChip>
-        <FilterChip active={applied.state === 'all'} onClick={() => apply({ ...filters, state: 'all' })}>Any</FilterChip>
-        {(data?.states ?? []).map((state) => <FilterChip key={state} active={applied.state === state}
-          onClick={() => apply({ ...filters, state })}>{postStateLabel(state)}</FilterChip>)}
-      </div>
-      <div className="app-chips" aria-label="Content filters">
-        <FilterChip active={!applied.nsfw} onClick={() => apply({ ...filters, nsfw: '' })}>Any rating</FilterChip>
-        <FilterChip active={applied.nsfw === 'yes'} onClick={() => apply({ ...filters, nsfw: 'yes' })}>NSFW</FilterChip>
-        <FilterChip active={applied.nsfw === 'no'} onClick={() => apply({ ...filters, nsfw: 'no' })}>SFW</FilterChip>
-        <FilterChip active={applied.sent === 'all'} onClick={() => apply({ ...filters, sent: applied.sent === 'all' ? '' : 'all' })}>Sent</FilterChip>
-      </div>
-      <div className="app-chips" aria-label="AI artwork filter">
-        <span className="app-filter-label">AI artwork</span>
-        <FilterChip active={!applied.ai} onClick={() => apply({ ...filters, ai: '' })}>All</FilterChip>
-        <FilterChip active={applied.ai === 'yes'} onClick={() => apply({ ...filters, ai: 'yes' })}>Show only</FilterChip>
-        <FilterChip active={applied.ai === 'no'} onClick={() => apply({ ...filters, ai: 'no' })}>Hide</FilterChip>
+      <div className="app-filter-row">
+        <button type="button" className="app-filter-button" aria-expanded={sheetOpen}
+          aria-controls="app-filter-panel" onClick={() => setSheetOpen((open) => !open)}>
+          Filters{activeCount > 0 ? ' · ' + activeCount : ''}
+        </button>
+        {activeCount > 0 && <button type="button" className="ghost small"
+          onClick={() => apply(initialFilters)}>Clear filters</button>}
+        <span className="hint">{data ? `${data.total} post${data.total === 1 ? '' : 's'}` : ''}</span>
       </div>
 
+      {sheetOpen && <section className="app-filter-panel" id="app-filter-panel" aria-label="Filters">
+        <div className="app-row">
+          <strong>Filters</strong>
+          <button type="button" className="ghost small" onClick={() => setSheetOpen(false)}>Close</button>
+        </div>
+        <div className="app-chips" aria-label="Post state">
+          <FilterChip active={!applied.state} onClick={() => apply({ ...filters, state: '' })}>Not rejected</FilterChip>
+          <FilterChip active={applied.state === 'all'} onClick={() => apply({ ...filters, state: 'all' })}>Any</FilterChip>
+          {(data?.states ?? []).map((state) => <FilterChip key={state} active={applied.state === state}
+            onClick={() => apply({ ...filters, state })}>{postStateLabel(state)}</FilterChip>)}
+        </div>
+        <div className="app-chips" aria-label="Content filters">
+          <FilterChip active={!applied.nsfw} onClick={() => apply({ ...filters, nsfw: '' })}>Any rating</FilterChip>
+          <FilterChip active={applied.nsfw === 'yes'} onClick={() => apply({ ...filters, nsfw: 'yes' })}>NSFW</FilterChip>
+          <FilterChip active={applied.nsfw === 'no'} onClick={() => apply({ ...filters, nsfw: 'no' })}>SFW</FilterChip>
+          <FilterChip active={applied.sent === 'all'} onClick={() => apply({ ...filters, sent: applied.sent === 'all' ? '' : 'all' })}>Sent</FilterChip>
+        </div>
+        <div className="app-chips" aria-label="AI artwork filter">
+          <span className="app-filter-label">AI artwork</span>
+          <FilterChip active={!applied.ai} onClick={() => apply({ ...filters, ai: '' })}>All</FilterChip>
+          <FilterChip active={applied.ai === 'yes'} onClick={() => apply({ ...filters, ai: 'yes' })}>Show only</FilterChip>
+          <FilterChip active={applied.ai === 'no'} onClick={() => apply({ ...filters, ai: 'no' })}>Hide</FilterChip>
+        </div>
+        <button type="button" className="app-filter-apply" onClick={() => setSheetOpen(false)}>
+          Show {data ? data.total : ''} posts
+        </button>
+      </section>}
+
       <div className="app-posts-meta">
-        <span className="hint">{data ? `${data.total} post${data.total === 1 ? '' : 's'}` : ''}</span>
         <button type="button" className="ghost small" onClick={() => {
           if (selecting) cancelSelection()
           else setSelecting(true)
