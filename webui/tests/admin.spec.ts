@@ -1070,6 +1070,17 @@ test('navigation moves focus to the new screen and announces it', async ({ page 
   await expect(page.locator('.admin-shell > div[role="status"]')).toContainText('posts')
 })
 
+test('the skip link is the first tab stop and takes the focus ring', async ({ page }) => {
+  await signIn(page, '/')
+  await page.keyboard.press('Tab')
+  const skip = page.getByRole('link', { name: 'Skip to content' })
+  await expect(skip).toBeFocused()
+  await expect(skip).toBeVisible()
+  expect(await skip.evaluate((element) => getComputedStyle(element).outlineWidth)).toBe('3px')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#main')).toBeFocused()
+})
+
 test('thumbnail preference keeps full-resolution media unloaded in the gallery', async ({ page }) => {
   await signIn(page, '/settings')
   const name = 'Use thumbnails for media previews'
