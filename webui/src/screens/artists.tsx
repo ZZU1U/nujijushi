@@ -4,6 +4,7 @@ import { ActionForm, Actions, PageLink, TextField, useActions } from '../ui'
 import { artistIdentity, ArtistPlatform } from '../components/ArtistAccounts'
 import { ArtistUnassigned } from '../components/ArtistUnassigned'
 import { Badge } from '../components/Badge'
+import { PageHeader } from '../components/PageHeader'
 import { plural } from '../utils'
 import { artistPath } from '../routes'
 import './artists.css'
@@ -59,14 +60,13 @@ export function Artists({ data, reload, path }: {
   }
 
   return <Actions.Provider value={{ ...shell, refresh: () => { void reload() } }}>
+    <PageHeader title="Artists"
+      description="Accounts with saved posts, source records and watched feeds."
+      actions={<button type="button" className={creating ? 'small ghost' : 'small'} aria-expanded={creating}
+        aria-controls="create-artist" onClick={() => setCreating(!creating)}>
+        {creating ? 'Cancel' : 'Create artist'}
+      </button>} />
     <section className="panel">
-      <div className="artist-index-heading">
-        <h1>Artists</h1>
-        <button type="button" className="small ghost" aria-expanded={creating}
-          aria-controls="create-artist" onClick={() => setCreating(!creating)}>
-          {creating ? 'Cancel' : 'Create artist'}
-        </button>
-      </div>
       {creating && <section className="artist-create" id="create-artist">
         <p className="hint">
           Imported artwork with an identified artist adds one automatically. Create one to add
