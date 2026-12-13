@@ -7543,6 +7543,74 @@ async fn artist_archive_paginates_all_saved_posts_for_the_exact_author() {
 }
 
 #[tokio::test]
+async fn artist_archive_saved_view_honours_its_filters() {
+    use nujijushi::db::{posts, queue, tags as tag_db};
+
+    let h = harness();
+    let channel = h.add_channel().await;
+    let (waiting, rejected, delivered) = h
+        .state
+        .db
+        .with(|conn| {
+            let waiting =
+                posts::upsert(conn, &artist_archive_fixture("pixiv", "a", "same"), &[])?.0;
+            let mut rejected_post = artist_archive_fixture("pixiv", "b", "same");
+            rejected_post.title = Some("Rejected dog".into());
+            let rejected = posts::upsert(conn, &rejected_post, &[])?.0;
+            let mut delivered_post = artist_archive_fixture("pixiv", "c", "same");
+            delivered_post.title = Some("Cat delivered".into());
+            delivered_post.tags = vec!["original".into(), tag_db::AI_GENERATED.into()];
+            let delivered = posts::upsert(conn, &delivered_post, &[])?.0;
+            posts::set_state(conn, rejected, PostState::Rejected)?;
+            posts::set_state(conn, delivered, PostState::Archived)?;
+            let queue_id = queue::enqueue_new(conn, delivered, channel.id, 0)?.unwrap();
+            queue::mark_sent(conn, queue_id, "1", chrono::Utc::now())?;
+            Ok((waiting, rejected, delivered))
+        })
+        .unwrap();
+
+    let detail = h.page(&format!("/posts/{waiting}")).await;
+    let artist_id = detail["post"]["artist_id"].as_i64().unwrap();
+    let path = format!("/artists/{artist_id}");
+    let ids = |page: &serde_json::Value| {
+        page["saved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| card["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    // the archive's default: every saved state, sent posts included
+    assert_eq!(
+        ids(&h.page(&path).await),
+        vec![delivered, rejected, waiting]
+    );
+
+    let search = h.page(&format!("{path}?search=Cat")).await;
+    assert_eq!(ids(&search), vec![delivered]);
+    let state = h.page(&format!("{path}?state=rejected")).await;
+    assert_eq!(ids(&state), vec![rejected]);
+    let sent = h.page(&format!("{path}?sent=yes")).await;
+    assert_eq!(ids(&sent), vec![delivered]);
+    let not_queued = h.page(&format!("{path}?sent=not_queued")).await;
+    assert_eq!(ids(&not_queued), vec![waiting]);
+    let tag = h.page(&format!("{path}?tag=original")).await;
+    assert_eq!(ids(&tag), vec![delivered, rejected, waiting]);
+    let ai = h.page(&format!("{path}?ai=yes")).await;
+    assert_eq!(ids(&ai), vec![delivered]);
+    let other_source = h.page(&format!("{path}?source=twitter")).await;
+    assert!(ids(&other_source).is_empty());
+    // unknown values fall back to the historical feed instead of a 400
+    let junk = h
+        .page(&format!(
+            "{path}?state=junk&nsfw=maybe&ai=maybe&sent=junk&tag="
+        ))
+        .await;
+    assert_eq!(ids(&junk), vec![delivered, rejected, waiting]);
+}
+
+#[tokio::test]
 async fn artist_archive_paginates_independent_and_linked_sources_without_name_matching() {
     use nujijushi::db::posts;
 

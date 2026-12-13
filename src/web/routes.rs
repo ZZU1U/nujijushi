@@ -1010,6 +1010,7 @@ fn grid_filter(query: &PostFilter, limit: i64) -> post_db::PostFilter {
         // state filter asks for something (`?state=all`, `?state=rejected`)
         without_rejected: matches!(query.state.as_deref(), None | Some("")),
         author_id: None,
+        author_ids: Vec::new(),
         search: query.search.clone().filter(|s| !s.is_empty()),
         limit,
         offset: 0,
@@ -1158,6 +1159,58 @@ struct ArtistPageQuery {
     view: ArtistArchiveView,
     cursor: Option<String>,
     limit: Option<i64>,
+    search: Option<String>,
+    tag: Option<String>,
+    state: Option<String>,
+    source: Option<String>,
+    nsfw: Option<String>,
+    ai: Option<String>,
+    sent: Option<String>,
+}
+
+impl ArtistPageQuery {
+    fn selected_tags(&self) -> Vec<String> {
+        forms::selected_tags(self.tag.as_deref())
+    }
+}
+
+/// The saved-view filter for the artist archive. Unlike the curation grid, the
+/// archive keeps every saved state (rejected/archived included) and every sent
+/// post unless the query asks otherwise; empty or unrecognised values are
+/// ignored, which leaves the historical all-posts feed intact.
+fn artist_saved_filter(query: &ArtistPageQuery, limit: i64) -> post_db::PostFilter {
+    post_db::PostFilter {
+        state: query
+            .state
+            .as_deref()
+            .filter(|state| !state.is_empty() && *state != "all")
+            .and_then(PostState::try_parse),
+        source: query.source.clone().filter(|source| !source.is_empty()),
+        tags: query.selected_tags(),
+        nsfw: match query.nsfw.as_deref() {
+            Some("yes") => Some(true),
+            Some("no") => Some(false),
+            _ => None,
+        },
+        ai_generated: match query.ai.as_deref() {
+            Some("yes") => Some(true),
+            Some("no") => Some(false),
+            _ => None,
+        },
+        sent: match query.sent.as_deref() {
+            Some("yes") => post_db::SentFilter::Sent,
+            Some("not_queued") => post_db::SentFilter::NotQueued,
+            // absent, `all` and junk keep the archive's sent history
+            _ => post_db::SentFilter::Any,
+        },
+        without_rejected: false,
+        search: query
+            .search
+            .clone()
+            .filter(|search| !search.trim().is_empty()),
+        limit,
+        ..Default::default()
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -1196,6 +1249,9 @@ async fn artist_page(
     Query(query): Query<ArtistPageQuery>,
 ) -> WebResult<Json<ArtistArchivePage>> {
     let limit = query.limit.unwrap_or(24).clamp(1, 60);
+    // The filters only narrow the saved view; the sources view keeps its own
+    // integer cursor. Both keep the historical all-posts feed when unset.
+    let filter = artist_saved_filter(&query, limit + 1);
     let now = chrono::Utc::now();
     let page = ws
         .app
@@ -1230,7 +1286,7 @@ async fn artist_page(
                         .map(|cursor| parse_card_cursor(cursor).ok_or_else(invalid_cursor))
                         .transpose()?;
                     // Unlike the curation grid, the artist archive includes all saved states.
-                    let mut cards = artist_db::saved(&tx, &accounts, cursor, limit + 1)?;
+                    let mut cards = artist_db::saved_with_filter(&tx, &accounts, &filter, cursor)?;
                     let more = cards.len() > limit as usize;
                     cards.truncate(limit as usize);
                     let next = if more {
@@ -4198,4 +4254,84 @@ async fn users_action(
     let app = ws.app.clone();
     tokio::spawn(async move { crate::bot::menus::sync_stored_user(&app, tg_id).await });
     Ok(action_result("/users", &format!("{tg_id} -> {role}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artist_query() -> ArtistPageQuery {
+        ArtistPageQuery {
+            view: ArtistArchiveView::Saved,
+            cursor: None,
+            limit: None,
+            search: None,
+            tag: None,
+            state: None,
+            source: None,
+            nsfw: None,
+            ai: None,
+            sent: None,
+        }
+    }
+
+    #[test]
+    fn the_artist_saved_filter_defaults_to_the_whole_archive() {
+        let filter = artist_saved_filter(&artist_query(), 25);
+        assert_eq!(filter.state, None);
+        assert_eq!(filter.sent, post_db::SentFilter::Any);
+        assert!(
+            !filter.without_rejected,
+            "the archive keeps rejected and archived posts visible"
+        );
+        assert!(filter.tags.is_empty());
+        assert!(filter.search.is_none());
+        assert!(filter.source.is_none());
+        assert_eq!(filter.limit, 25);
+    }
+
+    #[test]
+    fn the_artist_saved_filter_maps_the_query_values() {
+        let mut query = artist_query();
+        query.search = Some(" cat ".into());
+        query.tag = Some("Night Sky, sea, Night Sky".into());
+        query.state = Some("rejected".into());
+        query.source = Some("pixiv".into());
+        query.nsfw = Some("yes".into());
+        query.ai = Some("no".into());
+        query.sent = Some("not_queued".into());
+        let filter = artist_saved_filter(&query, 3);
+        assert_eq!(
+            filter.search.as_deref().map(str::trim),
+            Some("cat"),
+            "the search text reaches the SQL clause"
+        );
+        assert_eq!(filter.tags, vec!["Night Sky", "sea"]);
+        assert_eq!(filter.state, Some(PostState::Rejected));
+        assert_eq!(filter.source.as_deref(), Some("pixiv"));
+        assert_eq!(filter.nsfw, Some(true));
+        assert_eq!(filter.ai_generated, Some(false));
+        assert_eq!(filter.sent, post_db::SentFilter::NotQueued);
+        assert_eq!(filter.limit, 3);
+    }
+
+    #[test]
+    fn the_artist_saved_filter_ignores_empty_or_unknown_values() {
+        let mut query = artist_query();
+        query.search = Some("   ".into());
+        query.tag = Some(" , ".into());
+        query.state = Some("all".into());
+        query.source = Some(String::new());
+        query.nsfw = Some("true".into());
+        query.ai = Some("banana".into());
+        query.sent = Some("junk".into());
+        let filter = artist_saved_filter(&query, 1);
+        assert_eq!(filter.search, None);
+        assert!(filter.tags.is_empty());
+        assert_eq!(filter.state, None);
+        assert_eq!(filter.source, None);
+        assert_eq!(filter.nsfw, None);
+        assert_eq!(filter.ai_generated, None);
+        assert_eq!(filter.sent, post_db::SentFilter::Any);
+    }
 }

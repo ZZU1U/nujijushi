@@ -68,21 +68,25 @@ pub fn post_page_size(value: &str) -> Option<i64> {
         .filter(|size| POST_PAGE_SIZES.contains(size))
 }
 
-impl PostFilter {
-    /// Selected tags in URL order: comma-separated, trimmed, unique, at most 8.
-    pub fn selected_tags(&self) -> Vec<String> {
-        let mut tags = Vec::new();
-        for tag in self.tag.as_deref().unwrap_or("").split(',') {
-            let tag = tag.trim();
-            if tag.is_empty() || tags.iter().any(|selected| selected == tag) {
-                continue;
-            }
-            if tags.len() == 8 {
-                break;
-            }
-            tags.push(tag.to_string());
+/// Parse a comma-separated `tag` value in URL order: trimmed, unique, at most 8.
+pub fn selected_tags(raw: Option<&str>) -> Vec<String> {
+    let mut tags = Vec::new();
+    for tag in raw.unwrap_or("").split(',') {
+        let tag = tag.trim();
+        if tag.is_empty() || tags.iter().any(|selected| selected == tag) {
+            continue;
         }
-        tags
+        if tags.len() == 8 {
+            break;
+        }
+        tags.push(tag.to_string());
+    }
+    tags
+}
+
+impl PostFilter {
+    pub fn selected_tags(&self) -> Vec<String> {
+        selected_tags(self.tag.as_deref())
     }
 
     /// Toggle one tag, or clear all tags when `tag` is `None`.
@@ -342,6 +346,16 @@ pub struct SimpleAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_values_are_trimmed_deduplicated_and_capped_at_eight() {
+        assert!(selected_tags(None).is_empty());
+        assert!(selected_tags(Some(" , ,")).is_empty());
+        assert_eq!(
+            selected_tags(Some("a, b , a,, c,d,e,f,g,h,i")),
+            vec!["a", "b", "c", "d", "e", "f", "g", "h"]
+        );
+    }
 
     #[test]
     fn reads_selected_ids() {

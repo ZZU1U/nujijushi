@@ -66,6 +66,9 @@ pub struct PostFilter {
     pub nsfw: Option<bool>,
     pub ai_generated: Option<bool>,
     pub author_id: Option<i64>,
+    /// Restrict the feed to a set of author accounts, e.g. one artist's linked
+    /// accounts. Empty means no extra clause (the filter's default).
+    pub author_ids: Vec<i64>,
     pub search: Option<String>,
     pub sent: SentFilter,
     /// Hide `rejected` posts — the web grid's default, because a rejected post
@@ -732,6 +735,11 @@ fn filter_sql(dialect: crate::db::sql::Dialect, filter: &PostFilter) -> (String,
         clauses.push("p.author_id = ?".into());
         values.push(Value::Integer(author_id));
     }
+    if !filter.author_ids.is_empty() {
+        let slots = vec!["?"; filter.author_ids.len()].join(", ");
+        clauses.push(format!("p.author_id IN ({slots})"));
+        values.extend(filter.author_ids.iter().copied().map(Value::Integer));
+    }
     if let Some(nsfw) = filter.nsfw {
         clauses.push(format!(
             "COALESCE(p.nsfw_override, CASE WHEN {} THEN 1 ELSE 0 END) = ?",
@@ -778,16 +786,17 @@ pub fn cards_before(
 pub(super) fn cards_before_for_authors(
     conn: &Connection,
     author_ids: &[i64],
+    filter: &PostFilter,
     cursor: Option<(String, i64)>,
-    limit: i64,
 ) -> Result<Vec<PostCard>> {
     if author_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let slots = vec!["?"; author_ids.len()].join(", ");
-    let where_sql = format!(" WHERE p.author_id IN ({slots})");
-    let values = author_ids.iter().copied().map(Value::Integer).collect();
-    select_cards(conn, where_sql, values, cursor, limit, 0)
+    let filter = PostFilter {
+        author_ids: author_ids.to_vec(),
+        ..filter.clone()
+    };
+    cards_before(conn, &filter, cursor)
 }
 
 fn select_cards(
@@ -1288,6 +1297,69 @@ mod tests {
             "{sql}"
         );
         assert_eq!(values.len(), 2);
+
+        // an artist's account group is one IN list, bound in the same order
+        let grouped = PostFilter {
+            author_ids: vec![3, 7],
+            ..Default::default()
+        };
+        let (sql, values) = filter_sql(crate::db::sql::Dialect::Sqlite, &grouped);
+        assert_eq!(sql, " WHERE p.author_id IN (?, ?)", "{sql}");
+        assert_eq!(
+            values,
+            vec![Value::Integer(3), Value::Integer(7)],
+            "author ids keep their order"
+        );
+    }
+
+    #[test]
+    fn author_ids_scope_the_feed_to_the_account_group() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let ids = db
+            .with(|conn| {
+                let mut ids = Vec::new();
+                for (source_id, artist) in
+                    [("1", "one"), ("2", "two"), ("3", "three"), ("4", "four")]
+                {
+                    let mut post = NormalizedPost::new("pixiv", source_id);
+                    post.author = Some(crate::source::PostAuthor {
+                        source_id: artist.into(),
+                        name: None,
+                        handle: None,
+                        url: None,
+                    });
+                    ids.push(upsert(conn, &post, &[])?.0);
+                }
+                Ok(ids)
+            })
+            .unwrap();
+        let authors = db
+            .with(|conn| {
+                let mut authors = Vec::new();
+                for id in [ids[0], ids[3]] {
+                    authors.push(get(conn, id)?.author.expect("a saved author").id);
+                }
+                Ok(authors)
+            })
+            .unwrap();
+
+        let scoped = PostFilter {
+            author_ids: authors.clone(),
+            ..Default::default()
+        };
+        db.with(|conn| {
+            let cards = cards(conn, &scoped)?;
+            assert_eq!(
+                cards.iter().map(|card| card.id).collect::<Vec<_>>(),
+                vec![ids[3], ids[0]],
+                "two accounts out of four"
+            );
+            assert_eq!(count_cards(conn, &scoped)?, 2);
+            // an empty list is the default: no author clause at all
+            assert_eq!(count_cards(conn, &PostFilter::default())?, 4);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
