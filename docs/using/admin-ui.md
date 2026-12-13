@@ -44,9 +44,9 @@ If an artist posts on several sites, open **Artist accounts** on their archive p
 
 Opening any linked account shows the group's **Saved posts** and **Source archive** together, with each entry's original source. Matching names never link accounts automatically. Use **Unlink** to take an account out of the group. If an account is already in a different group, unlink it there before adding it here. Linking and unlinking do not change post attribution, artist tags, recurring-media rules, or queues.
 
-The post gallery loads full-resolution images as you scroll. Click an image to open the file on its own in a new tab. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the original. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
+The post gallery loads full-resolution images as you scroll. Click an image to open it in an in-page preview; arrows move through the gallery, Escape or the backdrop closes it, and **Open original in new tab** is there when you need the file itself. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the preview. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
-When [local media retention](../operating/storage.md#local-media-retention) reclaims a file, its tile shows **Remote only** and still uses the local thumbnail. Click the thumbnail to open the full-size file from S3 or another configured restorable sink. This does not restore the post to local storage. If no enabled sink has a copy on record, the tile has no full-size link and shows a restore hint instead.
+When [local media retention](../operating/storage.md#local-media-retention) reclaims a file, its tile shows **Remote only** and still uses the local thumbnail. Click the thumbnail to preview it in the page; the preview's **Open original in new tab** reads the full-size file from S3 or another configured restorable sink. This does not restore the post to local storage. If no enabled sink has a copy on record, the tile has no preview and shows a restore hint instead.
 
 ### ZIP attachments in the gallery
 
@@ -144,12 +144,9 @@ Use `nujijushi export --share --out <new-directory>` to copy outgoing images and
 
 ## Publishing on demand
 
-**Publishing on demand** is available from the dashboard and the queue.
+**Publishing on demand** is available from a channel's queue: **Publish now** on an item sends exactly that post.
 
-* dashboard → **Publish next** per channel — sends the next queued post,
-* a channel's queue page → **Publish now** per item — sends exactly that post.
-
-Both ask for confirmation and bypass the schedule, active hours, and daily cap. The channel's NSFW rules, media grouping, and lease protections still apply. A successful manual send advances the channel's next slot. The CLI equivalent is `nujijushi push --channel <alias> --force`.
+It asks for confirmation and bypasses the schedule, active hours, and daily cap. The channel's NSFW rules, media grouping, and lease protections still apply. A successful manual send advances the channel's next slot. The CLI equivalent is `nujijushi push --channel <alias> --force`.
 
 The request queues a background job. Open **jobs** to see progress or retry a failed import. Imports default to two concurrent jobs, configurable with `[import] max_concurrent`. See the [web UI flow](https://github.com/ZZU1U/nujijushi/blob/main/codebase.md#flow-3--the-web-ui) for job lifecycle and API details.
 

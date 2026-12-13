@@ -170,6 +170,16 @@ test.beforeEach(async ({ page }) => {
   await page.route('https://telegram.org/**', (route) => route.abort())
 })
 
+async function phoneTab(page: Page, name: string) {
+  const direct = page.getByRole('link', { name, exact: true })
+  if (await direct.count()) {
+    await direct.first().click()
+    return
+  }
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('link', { name, exact: true }).click()
+}
+
 test('signs in with the admin token and browses posts', async ({ page }) => {
   await page.goto(base + '/app')
   await page.getByLabel(/token/i).fill(token)
@@ -348,11 +358,11 @@ test('queue, import, and jobs screens render', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'art' })).toBeVisible()
   await expect(page.getByRole('button', { name: /publish now/i })).toBeVisible()
 
-  await page.getByRole('link', { name: 'Import', exact: true }).click()
+  await phoneTab(page, 'Import')
   await expect(page.getByRole('heading', { name: 'Import' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Start import' })).toBeVisible()
 
-  await page.getByRole('link', { name: 'Jobs', exact: true }).click()
+  await phoneTab(page, 'Jobs')
   await expect(page.getByRole('heading', { name: 'Jobs' })).toBeVisible()
   const job = page.locator('.app-job').filter({ hasText: '/tmp/paged-24' })
   await expect(job.getByText('Elapsed: 5s', { exact: true })).toBeVisible()
@@ -430,12 +440,12 @@ test('jobs and import load more as the page scrolls', async ({ page }) => {
   await page.goto(base + '/app')
   await page.getByLabel(/token/i).fill(token)
   await page.getByRole('button', { name: /sign in/i }).click()
-  await page.getByRole('link', { name: 'Jobs', exact: true }).click()
+  await phoneTab(page, 'Jobs')
   await expect(page.locator('.app-job-wrap')).toHaveCount(20)
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
   await expect.poll(() => page.locator('.app-job-wrap').count()).toBeGreaterThan(20)
 
-  await page.getByRole('link', { name: 'Import', exact: true }).click()
+  await phoneTab(page, 'Import')
   await expect(page.locator('.app-import-job')).toHaveCount(10)
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
   await expect.poll(() => page.locator('.app-import-job').count()).toBeGreaterThan(10)
@@ -458,7 +468,7 @@ test('archive-only imports hide the queue controls on the phone and still submit
 
     const imported = page.waitForResponse((reply) =>
       reply.url().startsWith(url + '/api/v1/import?') && reply.request().method() === 'GET')
-    await page.getByRole('link', { name: 'Import', exact: true }).click()
+    await phoneTab(page, 'Import')
     await expect(page.getByRole('heading', { name: 'Import' })).toBeVisible()
     const payload = await (await imported).json() as { create_saved_post: boolean }
     expect(payload.create_saved_post).toBe(false)

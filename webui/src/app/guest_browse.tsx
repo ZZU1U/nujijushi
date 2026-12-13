@@ -78,6 +78,18 @@ const emptyFilters = (hideAi = false): Filters => ({
   hideAi,
 })
 
+function filtersFromUrl(): Filters {
+  const base = emptyFilters(storedHideAi())
+  const params = new URLSearchParams(location.search)
+  return {
+    q: params.get('q') ?? base.q,
+    tags: (params.get('tags') ?? '').split(',').map((tag) => tag.trim()).filter(Boolean).slice(0, 8),
+    since: params.get('since') ?? base.since,
+    until: params.get('until') ?? base.until,
+    hideAi: params.has('hide_ai') ? params.get('hide_ai') === 'true' : base.hideAi,
+  }
+}
+
 const MAX_SEARCH = 200
 const MAX_TAG_QUERY = 80
 const MAX_TAGS = 8
@@ -410,8 +422,11 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
   const [channels, setChannels] = useState<BrowseChannel[] | null>(null)
   const [channelsLoading, setChannelsLoading] = useState(true)
   const [channelError, setChannelError] = useState('')
-  const [channelId, setChannelId] = useState<number | null>(null)
-  const [filters, setFilters] = useState<Filters>(() => emptyFilters(storedHideAi()))
+  const [channelId, setChannelId] = useState<number | null>(() => {
+    const id = Number(new URLSearchParams(location.search).get('channel'))
+    return Number.isFinite(id) && id > 0 ? id : null
+  })
+  const [filters, setFilters] = useState<Filters>(filtersFromUrl)
   const [tagDraft, setTagDraft] = useState('')
   const [posts, setPosts] = useState<BrowsePost[]>([])
   const [tags, setTags] = useState<BrowseTag[]>([])
@@ -428,6 +443,21 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
   const closeViewer = useCallback(() => setViewer(null), [])
   const [retryKey, setRetryKey] = useState(0)
   const activeRequest = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const url = new URL(location.href)
+    const put = (key: string, value: string) => {
+      if (value) url.searchParams.set(key, value)
+      else url.searchParams.delete(key)
+    }
+    put('channel', channelId == null ? '' : String(channelId))
+    put('q', filters.q.trim())
+    put('tags', filters.tags.join(','))
+    put('since', filters.since)
+    put('until', filters.until)
+    put('hide_ai', filters.hideAi ? 'true' : '')
+    history.replaceState(history.state, '', url)
+  }, [channelId, filters.q, filters.tags, filters.since, filters.until, filters.hideAi])
 
   const dateError = filters.since && filters.until && filters.since > filters.until
     ? 'The start date must be on or before the end date.'

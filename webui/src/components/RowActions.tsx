@@ -6,6 +6,10 @@ export interface RowAction {
   onSelect?: () => void
   danger?: boolean
   disabled?: boolean
+  name?: string
+  value?: string
+  form?: string
+  confirm?: string
 }
 
 /**
@@ -18,14 +22,16 @@ export function RowActions({ actions, label = 'More actions', children }: {
   label?: string
   children?: ReactNode
 }) {
-  if (actions.length === 0) return null
+  if (actions.length === 0 && !children) return null
   return <details className="row-menu">
-    <summary className="button small ghost">{label}</summary>
+    <summary className="button small ghost" role="button">{label}</summary>
     <div className="row-menu-pop" role="menu">
       {actions.map((action, index) => action.href
         ? <a key={index} role="menuitem" href={action.href} className={action.danger ? 'danger' : undefined}>{action.label}</a>
-        : <button key={index} type="button" role="menuitem" disabled={action.disabled}
-          className={action.danger ? 'danger' : undefined} onClick={action.onSelect}>{action.label}</button>)}
+        : <button key={index} type={action.name ? 'submit' : 'button'} role="menuitem"
+          name={action.name} value={action.value} form={action.form} data-confirm={action.confirm}
+          disabled={action.disabled} className={action.danger ? 'danger' : undefined}
+          onClick={action.onSelect}>{action.label}</button>)}
       {children}
     </div>
   </details>

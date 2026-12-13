@@ -6,14 +6,12 @@ import {
   api, expired, friendly,
   type ActionFields, type Card, type CardsPage, type PostsPage,
 } from '../../api'
-import { AiGeneratedBadge } from '../../components/AiGenerated'
-import { Badge } from '../../components/Badge'
-import { StatusBadge } from '../../components/StatusBadge'
+import { Capsule } from '../../components/Capsule'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { Actions, useActions } from '../../context'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
-import { ACTION, postStateLabel, ratingLabel } from '../../labels'
+import { ACTION, postStateLabel } from '../../labels'
 import { AppLink, AppThumb, Empty, FilterChip } from '../components'
 import { formatShortDateTime } from '../../time'
 
@@ -51,6 +49,7 @@ export function Posts() {
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [queueChannel, setQueueChannel] = useState('')
+  const [sheetOpen, setSheetOpen] = useState(false)
   const request = useRef<AbortController | null>(null)
   const refresh = useCallback(() => setRevision((value) => value + 1), [])
 
@@ -117,6 +116,8 @@ export function Posts() {
   const bulkFields: ActionFields = { back: '/posts' }
   for (const id of selected) bulkFields['sel_' + id] = 'on'
   if (queueChannel) bulkFields.channel = queueChannel
+  const activeCount = [applied.state, applied.nsfw, applied.ai, applied.sent, applied.search]
+    .filter(Boolean).length
 
   return <Actions.Provider value={{ ...page, refresh }}>
     <div className="app-stack">
@@ -126,27 +127,45 @@ export function Posts() {
         <button type="submit">Search</button>
       </form>
 
-      <div className="app-chips" aria-label="Post state">
-        <FilterChip active={!applied.state} onClick={() => apply({ ...filters, state: '' })}>Not rejected</FilterChip>
-        <FilterChip active={applied.state === 'all'} onClick={() => apply({ ...filters, state: 'all' })}>Any</FilterChip>
-        {(data?.states ?? []).map((state) => <FilterChip key={state} active={applied.state === state}
-          onClick={() => apply({ ...filters, state })}>{postStateLabel(state)}</FilterChip>)}
-      </div>
-      <div className="app-chips" aria-label="Content filters">
-        <FilterChip active={!applied.nsfw} onClick={() => apply({ ...filters, nsfw: '' })}>Any rating</FilterChip>
-        <FilterChip active={applied.nsfw === 'yes'} onClick={() => apply({ ...filters, nsfw: 'yes' })}>NSFW</FilterChip>
-        <FilterChip active={applied.nsfw === 'no'} onClick={() => apply({ ...filters, nsfw: 'no' })}>SFW</FilterChip>
-        <FilterChip active={applied.sent === 'all'} onClick={() => apply({ ...filters, sent: applied.sent === 'all' ? '' : 'all' })}>Sent</FilterChip>
-      </div>
-      <div className="app-chips" aria-label="AI artwork filter">
-        <span className="app-filter-label">AI artwork</span>
-        <FilterChip active={!applied.ai} onClick={() => apply({ ...filters, ai: '' })}>All</FilterChip>
-        <FilterChip active={applied.ai === 'yes'} onClick={() => apply({ ...filters, ai: 'yes' })}>Show only</FilterChip>
-        <FilterChip active={applied.ai === 'no'} onClick={() => apply({ ...filters, ai: 'no' })}>Hide</FilterChip>
+      <div className="app-filter-row">
+        <button type="button" className="app-filter-button" aria-expanded={sheetOpen}
+          aria-controls="app-filter-panel" onClick={() => setSheetOpen((open) => !open)}>
+          Filters{activeCount > 0 ? ' · ' + activeCount : ''}
+        </button>
+        {activeCount > 0 && <button type="button" className="ghost small"
+          onClick={() => apply(initialFilters)}>Clear filters</button>}
+        <span className="hint">{data ? `${data.total} post${data.total === 1 ? '' : 's'}` : ''}</span>
       </div>
 
+      {sheetOpen && <section className="app-filter-panel" id="app-filter-panel" aria-label="Filters">
+        <div className="app-row">
+          <strong>Filters</strong>
+          <button type="button" className="ghost small" onClick={() => setSheetOpen(false)}>Close</button>
+        </div>
+        <div className="app-chips" aria-label="Post state">
+          <FilterChip active={!applied.state} onClick={() => apply({ ...filters, state: '' })}>Not rejected</FilterChip>
+          <FilterChip active={applied.state === 'all'} onClick={() => apply({ ...filters, state: 'all' })}>Any</FilterChip>
+          {(data?.states ?? []).map((state) => <FilterChip key={state} active={applied.state === state}
+            onClick={() => apply({ ...filters, state })}>{postStateLabel(state)}</FilterChip>)}
+        </div>
+        <div className="app-chips" aria-label="Content filters">
+          <FilterChip active={!applied.nsfw} onClick={() => apply({ ...filters, nsfw: '' })}>Any rating</FilterChip>
+          <FilterChip active={applied.nsfw === 'yes'} onClick={() => apply({ ...filters, nsfw: 'yes' })}>NSFW</FilterChip>
+          <FilterChip active={applied.nsfw === 'no'} onClick={() => apply({ ...filters, nsfw: 'no' })}>SFW</FilterChip>
+          <FilterChip active={applied.sent === 'all'} onClick={() => apply({ ...filters, sent: applied.sent === 'all' ? '' : 'all' })}>Sent</FilterChip>
+        </div>
+        <div className="app-chips" aria-label="AI artwork filter">
+          <span className="app-filter-label">AI artwork</span>
+          <FilterChip active={!applied.ai} onClick={() => apply({ ...filters, ai: '' })}>All</FilterChip>
+          <FilterChip active={applied.ai === 'yes'} onClick={() => apply({ ...filters, ai: 'yes' })}>Show only</FilterChip>
+          <FilterChip active={applied.ai === 'no'} onClick={() => apply({ ...filters, ai: 'no' })}>Hide</FilterChip>
+        </div>
+        <button type="button" className="app-filter-apply" onClick={() => setSheetOpen(false)}>
+          Show {data ? data.total : ''} posts
+        </button>
+      </section>}
+
       <div className="app-posts-meta">
-        <span className="hint">{data ? `${data.total} post${data.total === 1 ? '' : 's'}` : ''}</span>
         <button type="button" className="ghost small" onClick={() => {
           if (selecting) cancelSelection()
           else setSelecting(true)
@@ -162,10 +181,15 @@ export function Posts() {
         <ActionForm action="/posts" fields={bulkFields} className="app-bulk-actions" onSaved={cancelSelection}>
           <button name="action" value="approve" disabled={selected.size === 0}>Approve</button>
           <button name="action" value="reject" className="ghost" disabled={selected.size === 0}>Reject</button>
+          <button name="action" value="nsfw_yes" className="ghost" disabled={selected.size === 0}>NSFW</button>
+          <button name="action" value="nsfw_no" className="ghost" disabled={selected.size === 0}>SFW</button>
+          <button name="action" value="nsfw_auto" className="ghost" disabled={selected.size === 0}>Auto</button>
           <ChannelSelect channels={data?.channels ?? []} name="channel" aria-label="Channel"
             emptyLabel="Choose a channel" value={queueChannel}
             onChange={(event) => setQueueChannel(event.target.value)} />
           <button name="action" value="queue" disabled={selected.size === 0 || !queueChannel}>{ACTION.addToQueue}</button>
+          <button name="action" value="delete" className="ghost" disabled={selected.size === 0}
+            data-confirm="Delete the selected posts and their media links?">Delete</button>
         </ActionForm>
         <p className="hint">Tap posts to select them. Long-press works too.</p>
       </section>}
@@ -199,6 +223,7 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
   const timer = useRef(0)
   const origin = useRef<{ x: number; y: number } | null>(null)
   const longPressed = useRef(false)
+  const [revealed, setRevealed] = useState(false)
 
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
@@ -248,17 +273,24 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
     onContextMenu={(event) => { if (selecting || longPressed.current) event.preventDefault() }}>
     {selecting && <button type="button" className="app-select-dot"
       aria-label={'Select post #' + card.id} aria-pressed={selected}>{selected ? '✓' : ''}</button>}
-    <AppLink className="app-post-thumb" to={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
-      {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">No media</span>}
-      {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}
-      {card.nsfw && <Badge tone="red" className="app-corner">NSFW</Badge>}
-      {card.ai_generated && <AiGeneratedBadge className="ai-corner" />}
-    </AppLink>
+    <div className="app-post-thumb">
+      <AppLink className="app-post-thumb-link" to={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
+        {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">No media</span>}
+        {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}
+      </AppLink>
+      {card.nsfw && (revealed
+        ? <button type="button" className="app-thumb-toggle" aria-label={'Hide NSFW thumbnail for post #' + card.id}
+          onClick={() => setRevealed(false)}>Hide</button>
+        : <div className="app-thumb-cover">
+          <span>Sensitive</span>
+          <button type="button" aria-label={'Show NSFW thumbnail for post #' + card.id}
+            onClick={() => setRevealed(true)}>Show</button>
+        </div>)}
+    </div>
     <div className="app-post-meta">
       <div className="app-row">
         <AppLink className="app-post-id" to={'/posts/' + card.id}>#{card.id}</AppLink>
-        <StatusBadge state={card.state} />
-        <Badge>{ratingLabel(card.rating)}</Badge>
+        <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
       <div className="hint">{card.artist || card.source}</div>
       <div className="app-snippet">{card.snippet}</div>

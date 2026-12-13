@@ -3,6 +3,7 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
 .mobile-nav { display: none; }
 .narrow-hint { display: none; }
 .table-scroll { scrollbar-width: thin; }
+.table-scroll:has(.row-menu[open]) { overflow: visible; }
 .table-scroll-hint { margin: .1rem 0 .35rem; font-size: .78rem; }
 .navigation-progress { height: 2px; background: var(--accent); position: fixed; inset: 0 0 auto; z-index: 20; }
 .admin-notice {
@@ -849,6 +850,37 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   display: flex; flex-wrap: wrap; gap: .3rem .7rem; font-size: .75rem;
 }
 .post-card-body .post-card-tags a { font-family: var(--font-mono); }
+.duplicate-side-label {
+  margin: 0 0 .2rem; color: var(--muted);
+  font: .68rem var(--font-mono); letter-spacing: .08em; text-transform: uppercase;
+}
+.image-viewer { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 1rem; }
+.image-viewer-backdrop { position: absolute; inset: 0; background: rgba(10, 12, 15, .86); }
+.image-viewer-body {
+  position: relative; z-index: 1; display: flex; flex-direction: column; gap: .4rem;
+  width: min(1000px, 100%); max-height: calc(100dvh - 2rem); padding: .75rem;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); box-shadow: 0 20px 60px #000a;
+}
+.image-viewer-media {
+  display: block; margin: auto; max-width: 100%; max-height: calc(100dvh - 7.5rem);
+  object-fit: contain; background: var(--media-bg); border-radius: 2px;
+}
+.image-viewer-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: .4rem 1rem; color: var(--muted); font: .72rem var(--font-mono);
+}
+.image-viewer-close,
+.image-viewer-prev,
+.image-viewer-next {
+  position: absolute; z-index: 2; display: grid; place-items: center;
+  width: 32px; height: 32px; padding: 0; border: 1px solid var(--line);
+  border-radius: 2px; background: var(--panel); color: var(--text); font-size: 1.1rem; cursor: pointer;
+}
+.image-viewer-close { top: .6rem; right: .6rem; }
+.image-viewer-prev, .image-viewer-next { top: 50%; transform: translateY(-50%); font-size: 1.5rem; }
+.image-viewer-prev { left: .6rem; }
+.image-viewer-next { right: .6rem; }
 .tag-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; flex: 1 1 14rem; min-width: 10rem; }
 .tag-filter .tag-autocomplete { flex: 1 1 8rem; min-width: 8rem; }
 .tag-chip {

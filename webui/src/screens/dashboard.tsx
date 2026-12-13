@@ -2,8 +2,9 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { ActionForm, useActions, text, listKey, PageLink } from '../ui'
 import type { DashboardChannel, DashboardPage, Job, UnknownDelivery } from '../api'
 import { Badge } from '../components/Badge'
+import { PageHeader } from '../components/PageHeader'
 import { ChannelLinks } from '../components/ChannelLinks'
-import { ACTION, nsfwPolicyLabel } from '../labels'
+import { nsfwPolicyLabel } from '../labels'
 import { DataTable, type Column } from '../components/DataTable'
 import { DeliveryActions } from '../components/DeliveryActions'
 import { JobTable } from '../components/JobTable'
@@ -53,6 +54,7 @@ export function Dashboard({ data }: { data: DashboardPage }) {
     }
   }, [refresh])
   return <>
+    <PageHeader title="Dashboard" description="Archive, publishing and queue state at a glance." />
     {setup ? <>
       <section className="panel setup">
         <div className="setup-heading">
@@ -174,8 +176,13 @@ function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; j
       cell: (channel) => <>
         <PageLink href={text('/channels/', channel.id, '/edit')}>{channel.title}</PageLink>
         <span className="hint">{channel.tg_id}</span>
-        {channel.paused && <Badge tone="red">Paused</Badge>}
-        {channel.failures > 0 && <Badge tone="red">{channel.failures} {channel.failures === 1 ? 'failure' : 'failures'}</Badge>}
+        {channel.paused
+          ? <Badge tone={channel.failures > 0 ? 'red' : 'amber'}>
+            {channel.failures > 0
+              ? 'Paused after ' + channel.failures + ' ' + (channel.failures === 1 ? 'failure' : 'failures')
+              : 'Paused manually'}
+          </Badge>
+          : channel.failures > 0 && <Badge tone="red">{channel.failures} {channel.failures === 1 ? 'failure' : 'failures'}</Badge>}
         <Badge tone="accent" data-role="publishing"
           hidden={!channel.publishing && !publishing.has(String(channel.id))}>Publishing…</Badge>
       </>,
@@ -202,13 +209,7 @@ function DashboardChannels({ channels, jobs }: { channels: DashboardChannel[]; j
     },
     {
       label: 'actions', hideLabel: true, className: 'actions',
-      cell: (channel) => <>
-        <ChannelLinks channelId={channel.id} />
-        <ActionForm action="/publish" className="inline" fields={{ channel_id: channel.id, back: '/' }}
-          data-confirm={text('Publish the next post to ', channel.title, ' now? This ignores the schedule; the worker sends it in the background and returns immediately.')}>
-          <button className="small" type="submit" title="publish the next queued post for this channel, ignoring the schedule">{ACTION.publishNext}</button>
-        </ActionForm>
-      </>,
+      cell: (channel) => <ChannelLinks channelId={channel.id} />,
     },
   ]
   return <DataTable label="Channels" rows={channels} columns={columns} rowKey={(channel) => channel.id}

@@ -753,7 +753,7 @@ test('new imports are offered with a button instead of moving the grid', async (
   await expect(first).toHaveAttribute('data-post-card', original!)
 
   await banner.getByRole('button', { name: 'Show new posts' }).click()
-  await expect(page.locator('[data-post-card]').first()).toContainText('Fresh arrival')
+  await expect(page.locator('[data-post-card]').first()).toContainText('New import banner')
   await expect(page.locator('.new-posts')).toHaveCount(0)
 })
 
@@ -1128,6 +1128,17 @@ test('navigation moves focus to the new screen and announces it', async ({ page 
   await page.getByRole('link', { name: 'posts', exact: true }).first().click()
   await expect(page.locator('.admin-shell main')).toBeFocused()
   await expect(page.locator('.admin-shell > div[role="status"]')).toContainText('posts')
+})
+
+test('the skip link is the first tab stop and takes the focus ring', async ({ page }) => {
+  await signIn(page, '/')
+  await page.keyboard.press('Tab')
+  const skip = page.getByRole('link', { name: 'Skip to content' })
+  await expect(skip).toBeFocused()
+  await expect(skip).toBeVisible()
+  expect(await skip.evaluate((element) => getComputedStyle(element).outlineWidth)).toBe('3px')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#main')).toBeFocused()
 })
 
 test('thumbnail preference keeps full-resolution media unloaded in the gallery', async ({ page }) => {
@@ -1813,6 +1824,23 @@ test('the archive grid caches thumbnails and the post gallery loads full-resolut
 }, thumbnailPath)).toBe(200)
 })
 
+test('the gallery opens a full-size preview in place', async ({ page }) => {
+  const postId = await browserPost('In-place viewer', [12, 13])
+  await signIn(page, '/posts/' + postId)
+
+  const first = page.getByRole('link', { name: 'Open image 1 at full size' })
+  await first.click()
+  const dialog = page.getByRole('dialog', { name: 'Artwork preview' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('1 / 2')
+
+  await page.keyboard.press('ArrowRight')
+  await expect(dialog).toContainText('2 / 2')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(first).toBeFocused()
+})
+
 test('a long post gallery uses the space below the editor without losing the footer details', async ({ page }) => {
   // Enough tiles to wrap below the sidebar even when it grows with more
   // channels, caption boxes or a larger primary action.
@@ -2239,7 +2267,7 @@ test('the mobile post header shows the state control and confirmed Telegram deli
   await expect(header.getByRole('link', { name: /Delete post/ })).toBeVisible()
   await expect(page.getByRole('link', { name: /View post in .* on Telegram/ })).toHaveAttribute('href', 'https://t.me/local_test_channel/321')
   await expect(page.getByRole('heading', { name: 'Delivery' })).toBeVisible()
-  await expect(header.getByText('Sent · art', { exact: true })).toBeVisible()
+  await expect(header.getByRole('link', { name: /1 channel · Delivery details/ })).toBeVisible()
   const delivery = page.locator('.post-delivery')
   await expect(delivery.getByText('Sent', { exact: true })).toBeVisible()
   await expect(delivery.getByRole('link', { name: 'open message ↗' })).toHaveAttribute('href', 'https://t.me/local_test_channel/321')
@@ -2502,7 +2530,7 @@ test('job targets open the related post and channel, and errors expand on hover 
   await expect(row.getByRole('link', { name: 'art', exact: true })).toHaveAttribute('href', '/channels/1/queue')
   await post.click()
   await expect(page).toHaveURL(base + '/posts/1')
-  await page.getByRole('link', { name: 'Queued · art — open queue' }).click()
+  await page.getByRole('link', { name: 'Open the art queue' }).click()
   await expect(page).toHaveURL(base + '/channels/1/queue')
   await page.getByRole('link', { name: 'All channels' }).click()
   await expect(page).toHaveURL(base + '/channels')
@@ -2571,7 +2599,8 @@ test('the sensitivity filter and thumbnail reveal work from the keyboard on Post
     await show.press('Enter')
     await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'none')
     await hide.press('Space')
-    await row.getByRole('button', { name: 'Pin', exact: true }).click()
+    await row.getByRole('button', { name: 'More', exact: true }).click()
+    await row.getByRole('menuitem', { name: 'Pin', exact: true }).click()
     await expect(row.getByText('Pinned', { exact: true })).toBeVisible()
     await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'blur(22px)')
 
@@ -2845,11 +2874,11 @@ secret_key = "fixture-secret"
 
     const link = tile.getByRole('link', { name: 'Open image 1 at full size' })
     const href = await link.getAttribute('href')
-    const popupPromise = page.waitForEvent('popup')
     await link.click()
-    const popup = await popupPromise
-    await expect(popup).toHaveURL(new URL(href!, url).href)
-    await expect.poll(() => popup.locator('img').evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(19)
+    const preview = page.getByRole('dialog', { name: 'Artwork preview' })
+    await expect(preview).toBeVisible()
+    await expect(preview.getByRole('link', { name: 'Open original in new tab' })).toHaveAttribute('href', href!)
+    await expect.poll(() => preview.locator('img').evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(19)
     expect(gets).toEqual(['/art/' + hiddenKey])
     for (const path of blobs) await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
 

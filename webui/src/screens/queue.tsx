@@ -12,6 +12,8 @@ import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
 import { formatChannelSlot, formatCountdown, formatDateTime, formatDateTimeInZone, formatShortDateTime } from '../time'
 import { useNow } from '../use-now'
 import { ACTION } from '../labels'
+import { PageHeader } from '../components/PageHeader'
+import { RowActions } from '../components/RowActions'
 
 export function Queue({ data }: { data: QueuePage }) {
   const { channel, activity, items, eta_hint } = data
@@ -21,8 +23,10 @@ export function Queue({ data }: { data: QueuePage }) {
     && (job.state === 'pending' || job.state === 'running'))
   const entries = queueActivityEntries(activity,
     (postId) => <PageLink href={postPath(postId)}>post #{postId}</PageLink>)
-  return <section className="panel" data-queue-revision={activity.revision}>
-    <h2>Queue · {channel.title} <span className="hint">{channel.tg_id}</span></h2>
+  return <>
+    <PageHeader title={'Queue · ' + channel.title}
+      description={'Scheduled posts for ' + channel.tg_id + '.'} />
+    <section className="panel" data-queue-revision={activity.revision}>
     <p className="hint">
       <PageLink href="/channels">All channels</PageLink> · <PageLink href={channelRoot + '/edit'}>Settings</PageLink> · <PageLink href={channelRoot + '/preview'}>Preview next slots</PageLink>
       {channel.shuffle_queue && <> · <Badge>Shuffling by artist</Badge></>}
@@ -47,7 +51,8 @@ export function Queue({ data }: { data: QueuePage }) {
       change at send time; times come from the interval, the active hours and the daily
       cap{eta_hint && <> — {eta_hint}</>}.
     </p>}
-  </section>
+    </section>
+  </>
 }
 
 function QueueTable({ channel, activity, items, now }: Pick<QueuePage, 'channel' | 'activity' | 'items'> & { now: Date }) {
@@ -120,10 +125,9 @@ function QueueActions({ item, channel }: { item: QueueRow; channel: QueuePage['c
       data-confirm={`Publish post #${item.post_id} to ${channel.title} now? The worker sends it in the background; this returns immediately.`}>
       <button className="small" type="submit" title="publish this item now, ignoring the schedule">{ACTION.publishNow}</button>
     </ActionForm>}
-    <ActionForm id={'queue-action-' + item.id} action="/queue/action" className="inline"
-      fields={{ id: item.id, channel: channel.id }}>
-      {needsReview
-        ? <>
+    {needsReview
+      ? <ActionForm id={'queue-action-' + item.id} action="/queue/action" className="inline"
+        fields={{ id: item.id, channel: channel.id }}>
           <p className="hint">Check the Telegram channel before confirming delivery or sending again.</p>
           {item.delivery?.messages.map((message, index) => <a key={message} href={message} target="_blank" rel="noopener">
             Telegram message {index + 1}
@@ -132,22 +136,20 @@ function QueueActions({ item, channel }: { item: QueueRow; channel: QueuePage['c
             Open Telegram channel
           </a>}
           <DeliveryActions inputId={'telegram-message-' + item.id} />
-        </>
-        : <>
-          {item.state === 'held'
-            ? <PageLink className="button small" href={channelRoot + '/preview'}>Review preview</PageLink>
-            : <>
-              <button name="action" value={item.pinned ? 'unpin' : 'pin'} className="small ghost">
-                {item.pinned ? ACTION.unpin : ACTION.pin}
-              </button>
-              {item.state !== 'skipped' && <button name="action" value="skip" className="small ghost">Skip</button>}
-              {item.state !== 'queued' && <button name="action" value="reset" className="small ghost">Requeue</button>}
-            </>}
-          <button name="action" value="remove" className="small danger"
-            data-confirm="Remove this entry from the queue? The post stays in the archive.">
-            Remove
-          </button>
-        </>}
-    </ActionForm>
+        </ActionForm>
+      : item.state === 'held'
+        ? <PageLink className="button small" href={channelRoot + '/preview'}>Review preview</PageLink>
+        : <ActionForm id={'queue-action-' + item.id} action="/queue/action" className="inline"
+          fields={{ id: item.id, channel: channel.id }}>
+          <RowActions label="More" actions={[
+            { label: item.pinned ? ACTION.unpin : ACTION.pin, name: 'action', value: item.pinned ? 'unpin' : 'pin' },
+            ...(item.state !== 'skipped' ? [{ label: 'Skip', name: 'action', value: 'skip' }] : []),
+            ...(item.state !== 'queued' ? [{ label: 'Requeue', name: 'action', value: 'reset' }] : []),
+            {
+              label: 'Remove', name: 'action', value: 'remove', danger: true,
+              confirm: 'Remove this entry from the queue? The post stays in the archive.',
+            },
+          ]} />
+        </ActionForm>}
   </>
 }

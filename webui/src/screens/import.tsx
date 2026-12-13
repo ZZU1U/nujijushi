@@ -4,6 +4,7 @@ import { ChannelSelect } from '../components/ChannelSelect'
 import { Field } from '../components/Field'
 import { InfoTip } from '../components/InfoTip'
 import { PageHeader } from '../components/PageHeader'
+import { FormActions } from '../components/FormActions'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
 import { SwitchField } from '../components/Switch'
 import type { ImportPage } from '../api'
@@ -68,9 +69,9 @@ export function Import({ data }: { data: ImportPage }) {
           </p>
         )}
         <SwitchField name="reuse_active" label="Reuse an active import target" />
-        <div className="fieldrow">
+        <FormActions>
           <button type="submit">Start import</button>
-        </div>
+        </FormActions>
       </ActionForm>
     </section>
 

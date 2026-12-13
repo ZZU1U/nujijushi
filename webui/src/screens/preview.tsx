@@ -7,13 +7,15 @@ import { Thumbnail } from '../components/Thumbnail'
 import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
 import { plural } from '../utils'
 import { ACTION } from '../labels'
+import { PageHeader } from '../components/PageHeader'
 
 export function Preview({ data }: { data: PreviewPage }) {
   const { channel, held, stopped, enable_item, items } = data
   const now = useNow(10_000)
   return <>
+    <PageHeader title={'Preview · ' + channel.title}
+      description={'Next slots in ' + channel.tz + '.'} />
     <section className="panel">
-      <h2>Next slots · {channel.title}{" "}<span className="hint">{channel.tg_id}</span></h2>
       <p className="hint"><PageLink href={text("/channels/", channel.id, "/edit")}>Settings</PageLink> · <PageLink href={text("/channels/", channel.id, "/queue")}>{ACTION.viewQueue}</PageLink> · Times in {channel.tz}</p>
       {stopped ? <>
         <p className="hint">Scheduling is off for this channel. These times show when posts could go out after scheduling is enabled.</p>
