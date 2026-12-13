@@ -60,6 +60,10 @@ const tabs: { path: string; label: string; match: string[] }[] = [
   { path: '/artists', label: 'Artists', match: ['artists', 'artist'] },
 ]
 
+const primaryTabs = ['/', '/posts', '/artists', '/queue']
+  .map((path) => tabs.find((tab) => tab.path === path)!)
+const overflowTabs = tabs.filter((tab) => !primaryTabs.includes(tab))
+
 export function Workspace({ session, onExpire, onSignOut }: {
   session: AppSession
   onExpire: () => void
@@ -67,6 +71,7 @@ export function Workspace({ session, onExpire, onSignOut }: {
 }) {
   const { path, navigate } = useLocation()
   const [notice, setNotice] = useState('')
+  const [moreOpen, setMoreOpen] = useState(false)
   const [jobs, setJobs] = useState(new Map<number, Job>())
   const polling = useRef(new Map<number, { task: Promise<Job | undefined>; controller: AbortController }>())
   const reported = useRef(new Set<number>())
@@ -76,7 +81,8 @@ export function Workspace({ session, onExpire, onSignOut }: {
   const mainRef = useRef<HTMLElement>(null)
   const firstRoute = useRef(true)
   const [announcement, setAnnouncement] = useState('')
-  const activeTab = tabs.find((tab) => tab.match.includes(route.name))?.path ?? '/'
+  const activeTab = primaryTabs.find((tab) => tab.match.includes(route.name))?.path ?? ''
+  const moreActive = overflowTabs.some((tab) => tab.match.includes(route.name))
   const navUnderline = useNavUnderline<HTMLElement>(activeTab)
 
   useEffect(() => {
@@ -96,6 +102,10 @@ export function Workspace({ session, onExpire, onSignOut }: {
   useEffect(() => {
     setBackButton(route.name !== 'dashboard')
   }, [route.name])
+
+  useEffect(() => {
+    setMoreOpen(false)
+  }, [routeKey])
 
   useEffect(() => {
     document.title = 'nujijushi · ' + (route.name === 'dashboard' ? 'home' : sectionTitle(route.name).toLowerCase())
@@ -173,12 +183,22 @@ export function Workspace({ session, onExpire, onSignOut }: {
       <div className="visually-hidden" role="status">{announcement}</div>
       <nav className="app-nav" aria-label="Main navigation" ref={navUnderline.container}>
         <NavUnderline marker={navUnderline.marker} />
-        {tabs.map((tab) => <AppLink key={tab.path} to={tab.path}
+        {primaryTabs.map((tab) => <AppLink key={tab.path} to={tab.path}
           className={tab.match.includes(route.name) ? 'active' : ''}
           data-nav-active={tab.match.includes(route.name) ? 'true' : undefined}
           aria-current={tab.match.includes(route.name) ? 'page' : undefined}>
           <span className="app-nav-label">{tab.label}</span>
         </AppLink>)}
+        <button type="button" className={'app-nav-more' + (moreActive ? ' active' : '')}
+          aria-expanded={moreOpen} aria-controls="app-more-menu"
+          aria-current={moreActive ? 'page' : undefined}
+          onClick={() => setMoreOpen((open) => !open)}>More</button>
+        {moreOpen && <div className="app-more-menu" id="app-more-menu">
+          {overflowTabs.map((tab) => <AppLink key={tab.path} to={tab.path}
+            className={tab.match.includes(route.name) ? 'active' : ''}
+            aria-current={tab.match.includes(route.name) ? 'page' : undefined}
+            onClick={() => setMoreOpen(false)}>{tab.label}</AppLink>)}
+        </div>}
       </nav>
       {notice && <div className="toasts" aria-live="polite">
         <div className="toast"><span>{notice}</span><button type="button" className="ghost small" onClick={() => setNotice('')}>Dismiss</button></div>
