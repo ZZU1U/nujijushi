@@ -158,12 +158,13 @@ export function Workspace({ session, onExpire, onSignOut }: {
 
   return <Actions.Provider value={page}>
     <div className="app-shell">
+      <a className="skip-link" href="#main">Skip to content</a>
       <header className="app-top">
         <span className="app-brand"><span className="dot" />nujijushi</span>
         <span className="app-top-title">{sectionTitle(route.name)}</span>
         <button type="button" className="app-signout" onClick={onSignOut} title="Sign out">Sign out</button>
       </header>
-      <main className="app-main" key={routeKey} ref={mainRef} tabIndex={-1}>
+      <main id="main" className="app-main" key={routeKey} ref={mainRef} tabIndex={-1}>
         {route.name === 'artist'
           ? <ArtistArchive path={artistPath(route.id)} search={new URL(path, location.origin).search} mobile
             canViewThumbnails={session.source === 'cookie' || Boolean(session.mediaTicket)} />

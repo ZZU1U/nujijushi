@@ -180,7 +180,7 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   --source-other: #594a3d;
   --overlay: rgba(247, 241, 230, .9);
   --shadow: rgba(51, 41, 33, .14);
-  --radius: 3px;
+  --radius: 4px;
   /* Derivative control tokens shared with theme.css. */
   --field-line: var(--line);
   --media-bg: var(--panel-2);

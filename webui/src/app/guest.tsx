@@ -58,6 +58,7 @@ export function GuestHome({ session, onExpire, onSignOut }: {
   const title = session.user?.label ?? 'Your account'
 
   return <div className="app-shell app-guest-shell">
+    <a className="skip-link" href="#main">Skip to content</a>
     <header className="app-top">
       <span className="app-brand"><span className="dot" />nujijushi</span>
       <span className="app-top-title">{title}</span>
@@ -77,7 +78,7 @@ export function GuestHome({ session, onExpire, onSignOut }: {
         onClick={() => setTab('submissions')}
       >My submissions</button>
     </nav>
-    <main className="app-main app-stack">
+    <main id="main" className="app-main app-stack">
       {tab === 'browse'
         ? <GuestBrowse onExpire={onExpire} />
         : <GuestSubmissions onExpire={onExpire} />}

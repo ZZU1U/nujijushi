@@ -8,6 +8,7 @@ import { Login } from './app/screens/login'
 import { Workspace } from './app/workspace'
 import './theme.css'
 import './app.css'
+import './ui-foundation.css'
 
 type AuthState =
   | { kind: 'loading' }
