@@ -5,6 +5,7 @@ import { artistIdentity, ArtistPlatform } from '../components/ArtistAccounts'
 import { ArtistUnassigned } from '../components/ArtistUnassigned'
 import { Badge } from '../components/Badge'
 import { PageHeader } from '../components/PageHeader'
+import { Field } from '../components/Field'
 import { plural } from '../utils'
 import { artistPath } from '../routes'
 import './artists.css'
@@ -74,9 +75,9 @@ export function Artists({ data, reload, path }: {
           artist page.
         </p>
         <ActionForm action="/artists" className="fieldrow">
-          <label>Artist name
+          <Field label="Artist name">
             <TextField name="name" required maxLength={100} placeholder="e.g. Paper Bird" />
-          </label>
+          </Field>
           <button type="submit">Create artist</button>
         </ActionForm>
       </section>}
