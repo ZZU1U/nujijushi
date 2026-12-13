@@ -639,12 +639,17 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   content: "";
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--text) 68%, transparent);
+  background: rgba(12, 15, 18, .72);
   pointer-events: none;
 }
 .thumb :is(.sensitive-thumbnail, .sensitive-thumbnail-preview, .sensitive-thumbnail-image) { height: 100%; }
 .thumb .sensitive-thumbnail-toggle { position: absolute; z-index: 3; right: .4rem; bottom: .4rem; }
 .thumb [data-covered] .sensitive-thumbnail-toggle { inset: 50% auto auto 50%; transform: translate(-50%, -50%); }
+.thumb .sensitive-thumbnail-toggle {
+  border: 1px solid #fff9;
+  background: #0008;
+  color: #fff;
+}
 td.mini .sensitive-thumbnail { display: flex; align-items: center; gap: .35rem; }
 td.mini .sensitive-thumbnail-preview { flex: 0 0 46px; border-radius: var(--radius); }
 td.mini .sensitive-thumbnail img { display: block; }
