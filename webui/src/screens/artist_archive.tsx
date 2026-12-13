@@ -1,13 +1,12 @@
 import { useState, type ComponentProps } from 'react'
 import type { ArtistArchivePage, ArtistArchiveView, ArtistSourceRecord, Card } from '../api'
 import { AppLink, AppThumb } from '../app/components'
-import { AiGeneratedBadge } from '../components/AiGenerated'
 import { ArtistAccounts, ArtistPlatform } from '../components/ArtistAccounts'
 import { ArtistPageTags } from '../components/ArtistPageTags'
 import { ArtistWatchSources } from '../components/ArtistWatchSources'
 import { Badge } from '../components/Badge'
 import { ExternalLink } from '../components/ExternalLink'
-import { StatusBadge } from '../components/StatusBadge'
+import { Capsule } from '../components/Capsule'
 import { PageLink } from '../components/PageLink'
 import { Thumbnail } from '../components/Thumbnail'
 import { Actions, useActions } from '../ui'
@@ -110,9 +109,7 @@ function SavedCard({ card, mobile, canViewThumbnails }: { card: Card; mobile: bo
       <div className="artist-archive-row">
         <ArchiveLink href={postPath(card.id)} mobile={mobile} aria-label={label}>#{card.id}</ArchiveLink>
         <ArtistPlatform source={card.source} />
-        <StatusBadge state={card.state} />
-        {card.nsfw && <Badge tone="red">NSFW</Badge>}
-        {card.ai_generated && <AiGeneratedBadge />}
+        <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
       {card.snippet && <p className="artist-archive-snippet">{card.snippet}</p>}
       <time className="hint" dateTime={card.imported_at}>{formatShortDateTime(card.imported_at)}</time>
