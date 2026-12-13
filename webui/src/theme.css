@@ -131,9 +131,9 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
   .stat[data-bump] .num { animation: none; }
 }
 
-.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.1rem; }
+.cols { display: grid; grid-template-columns: 1fr; gap: 1.1rem; }
 .cols.wide-left { grid-template-columns: 1.6fr 1fr; }
-@media (max-width: 900px) { .cols, .cols.wide-left { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .cols.wide-left { grid-template-columns: 1fr; } }
 
 .settings-toolbar {
   display: flex;
