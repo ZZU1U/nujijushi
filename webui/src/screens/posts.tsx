@@ -44,6 +44,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   const [batch, setBatch] = useState<'idle' | 'loading' | 'failed'>('idle')
   const [newCount, setNewCount] = useState(0)
   const [tagDraft, setTagDraft] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
   const [revision, change] = useState(0)
   const searchTimer = useRef(0)
   const append = useRef<AbortController | null>(null)
@@ -215,6 +216,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   const cards = grid ? [...grid.page.cards, ...grid.appended] : []
   const selected = grid?.selected ?? new Set<number>()
   const selectedTags = [...new Set(filter.tag.split(',').map((tag) => tag.trim()).filter(Boolean))].slice(0, 8)
+  const activeFilters = [filter.state, filter.source, filter.nsfw, filter.ai, filter.sent].filter(Boolean).length
   const setup = data?.setup ?? false
   const topId = data?.cards[0]?.id
   const firstPage = data?.page_number === 1
@@ -291,42 +293,10 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         <button type="button" className="small ghost" onClick={() => setNewCount(0)}>Dismiss</button>
       </span>
     </div>}
-    <form className="filters panel" data-post-filters="" onSubmit={(event) => { event.preventDefault(); apply(filter) }}>
-      <input ref={searchInput} name="search" aria-label="Search posts" placeholder="title, description or id"
+    <form className="post-toolbar" data-post-filters="" onSubmit={(event) => { event.preventDefault(); apply(filter) }}>
+      <input ref={searchInput} className="post-search-input" name="search" aria-label="Search posts"
+        placeholder="title, description or id"
         value={filter.search} onChange={(event) => edit('search', event.target.value)} />
-      <select name="state" aria-label="Post state" value={filter.state} onChange={(event) => edit('state', event.target.value, true)}>
-        <option value="">Not rejected</option><option value="all">Any state</option>
-        {data?.states.map((state) => <option key={state} value={state}>{postStateLabel(state)}</option>)}
-      </select>
-      <select name="source" aria-label="Source" value={filter.source} onChange={(event) => edit('source', event.target.value, true)}>
-        <option value="">Any source</option>
-        {data?.sources.map((source) => <option key={source} value={source}>{source}</option>)}
-      </select>
-      {desktopMotion
-        ? <RubberSegment items={sensitivityOptions} value={filter.nsfw} aria-label="Sensitivity" size="sm"
-          draggable={false} trackColor="var(--field)" thumbColor="var(--accent)"
-          textColor="var(--text)" activeTextColor="var(--on-accent)"
-          onChange={(value) => edit('nsfw', value, true)} />
-        : <select name="nsfw" aria-label="Sensitivity" value={filter.nsfw}
-          onChange={(event) => edit('nsfw', event.target.value, true)}>
-          {sensitivityOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-        </select>}
-      <div className="filter-ai">
-        <span className="hint">AI artwork</span>
-        {desktopMotion
-          ? <RubberSegment items={aiOptions} value={filter.ai} aria-label="AI artwork" size="sm"
-            draggable={false} trackColor="var(--field)" thumbColor="var(--accent)"
-            textColor="var(--text)" activeTextColor="var(--on-accent)"
-            onChange={(value) => edit('ai', value, true)} />
-          : <select name="ai" aria-label="AI artwork" value={filter.ai}
-            onChange={(event) => edit('ai', event.target.value, true)}>
-            {aiOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-          </select>}
-      </div>
-      <select name="sent" aria-label="Delivery" value={filter.sent} onChange={(event) => edit('sent', event.target.value, true)}>
-        <option value="">Hide sent</option><option value="not_queued">Not queued</option>
-        <option value="all">With sent</option><option value="yes">Sent only</option>
-      </select>
       <div className="tag-filter">
         {selectedTags.map((tag) => <span className="tag-chip" key={tag}>
           #{tag}
@@ -340,9 +310,67 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           onPick={(tag) => { addTag(tag); setTagDraft('') }} />
         {selectedTags.length >= 8 && <span className="hint">8 tags max</span>}
       </div>
+      <button type="button" className="filter-toggle" aria-expanded={filtersOpen}
+        aria-controls="post-filters" onClick={() => setFiltersOpen((open) => !open)}>
+        Filters{activeFilters > 0 ? ' · ' + activeFilters : ''}
+      </button>
       {data && <span className="hint">{plural(data.total, 'post')}</span>}
+      {cards.length > 0 && !setup && selected.size === 0 && <button type="button" className="small ghost"
+        onClick={() => setSelected(new Set(cards.map((card) => card.id)))}>Select all loaded</button>}
       <PageLink className="hint post-duplicates-link" href="/duplicates">Review duplicates</PageLink>
     </form>
+    {filtersOpen && <div className="post-filter-panel" id="post-filters">
+      <div className="post-filter-grid">
+        <label>State
+          <select name="state" aria-label="Post state" value={filter.state} onChange={(event) => edit('state', event.target.value, true)}>
+            <option value="">Not rejected</option><option value="all">Any state</option>
+            {data?.states.map((state) => <option key={state} value={state}>{postStateLabel(state)}</option>)}
+          </select>
+        </label>
+        <label>Source
+          <select name="source" aria-label="Source" value={filter.source} onChange={(event) => edit('source', event.target.value, true)}>
+            <option value="">Any source</option>
+            {data?.sources.map((source) => <option key={source} value={source}>{source}</option>)}
+          </select>
+        </label>
+        <div className="filter-field">
+          <span className="hint">Sensitivity</span>
+          {desktopMotion
+            ? <RubberSegment items={sensitivityOptions} value={filter.nsfw} aria-label="Sensitivity" size="sm"
+              draggable={false} trackColor="var(--field)" thumbColor="var(--accent)"
+              textColor="var(--text)" activeTextColor="var(--on-accent)"
+              onChange={(value) => edit('nsfw', value, true)} />
+            : <select name="nsfw" aria-label="Sensitivity" value={filter.nsfw}
+              onChange={(event) => edit('nsfw', event.target.value, true)}>
+              {sensitivityOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>}
+        </div>
+        <div className="filter-field">
+          <span className="hint">AI artwork</span>
+          {desktopMotion
+            ? <RubberSegment items={aiOptions} value={filter.ai} aria-label="AI artwork" size="sm"
+              draggable={false} trackColor="var(--field)" thumbColor="var(--accent)"
+              textColor="var(--text)" activeTextColor="var(--on-accent)"
+              onChange={(value) => edit('ai', value, true)} />
+            : <select name="ai" aria-label="AI artwork" value={filter.ai}
+              onChange={(event) => edit('ai', event.target.value, true)}>
+              {aiOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>}
+        </div>
+        <label>Delivery
+          <select name="sent" aria-label="Delivery" value={filter.sent} onChange={(event) => edit('sent', event.target.value, true)}>
+            <option value="">Hide sent</option><option value="not_queued">Not queued</option>
+            <option value="all">With sent</option><option value="yes">Sent only</option>
+          </select>
+        </label>
+      </div>
+      <div className="post-filter-actions">
+        <button type="button" className="small ghost" onClick={() => {
+          apply({ ...filter, state: '', source: '', nsfw: '', ai: '', sent: '' })
+        }}>Clear filters</button>
+        <button type="button" className="small" onClick={() => setFiltersOpen(false)}>Done</button>
+      </div>
+    </div>}
     {data && data.top_tags.length > 0 && <details id="posts-tag-menu" className="panel" key={data.filters.tag ?? ''} open={Boolean(data.filters.tag)}>
       <summary>Tags{data.filters.tag && ' · #' + data.filters.tag}</summary>
       <div className="tagcloud">
@@ -353,10 +381,9 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       </div>
     </details>}
     {grid && data && <ActionForm action={setup ? '/setup/queue' : '/posts'} fields={fields} id="bulk" data-grid-page={data.page_number}>
-      <div className="bulkbar panel">
-        {cards.length > 0 && !setup && <div className="bulk-selection">
-          <button type="button" className="small ghost" disabled={selected.size === cards.length} onClick={() => setSelected(new Set(cards.map((card) => card.id)))}>Select all loaded posts</button>
-          <button type="button" className="small ghost" disabled={selected.size === 0} onClick={() => setSelected(new Set())}>Clear</button>
+      {(setup || selected.size > 0) && <div className="bulkbar panel">
+        {!setup && <div className="bulk-selection">
+          <button type="button" className="small ghost" onClick={() => setSelected(new Set())}>Clear</button>
           <span className="hint" aria-live="polite">{selected.size} selected</span>
         </div>}
         {!setup && <>
@@ -371,7 +398,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           value={grid.channel} onChange={(event) => updateGrid({ ...grid, channel: event.target.value })} />
         <button name="action" value="queue" disabled={selected.size === 0 || !grid.channel}>{setup ? 'Hold for preview' : ACTION.addToQueue}</button>
         {!setup && <button name="action" value="delete" className="small danger" disabled={selected.size === 0} data-confirm="Delete the selected posts and their media links?">Delete</button>}
-      </div>
+      </div>}
       {cards.length ? <div className="grid">
         {cards.map((card) => <PostCard key={card.id} card={card} setup={setup} selected={selected.has(card.id)} select={() => {
           const next = new Set(setup ? [] : selected)
