@@ -31,7 +31,7 @@ export interface Job {
 export interface ChannelChoice { id: number; title: string }
 export interface CardTag { name: string; url: string }
 export interface Card {
-  id: number; source: string; rating: string; state: string; artist: string | null
+  id: number; source: string; rating: string; state: string; artist: string | null; artist_id?: number | null
   submitter: string | null; submitter_guest: boolean; media_count: number
   thumb: string | null; nsfw: boolean; snippet: string | null; pushed: number
   delivered: number; ai_generated: boolean

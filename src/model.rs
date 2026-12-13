@@ -295,6 +295,7 @@ pub struct PostCard {
     pub rating: Rating,
     pub state: PostState,
     pub author_name: Option<String>,
+    pub author_id: Option<i64>,
     pub imported_at: DateTime<Utc>,
     pub media_count: i64,
     pub thumb_hash: Option<String>,

@@ -571,7 +571,7 @@ pub fn find_by_source_id(conn: &Connection, source: &str, source_id: &str) -> Re
 fn card_select() -> String {
     format!(
         "
-    SELECT p.id, p.source, p.source_id, p.rating, p.state,
+    SELECT p.id, p.source, p.source_id, p.rating, p.state, p.author_id,
            {author} AS author_name,
            p.imported_at, p.description,
            COALESCE(p.nsfw_override, CASE WHEN {nsfw} THEN 1 ELSE 0 END) AS nsfw,
@@ -643,6 +643,7 @@ fn card_from_row(row: &Row) -> Result<PostCard> {
         rating: Rating::parse(&row.get::<_, String>("rating")?),
         state: PostState::parse(&row.get::<_, String>("state")?),
         author_name: row.get("author_name")?,
+        author_id: row.get("author_id")?,
         imported_at: get_ts_required(row, "imported_at")?,
         media_count: row.get("media_count")?,
         thumb_hash: row.get("thumb_hash")?,

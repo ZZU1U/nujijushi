@@ -1063,6 +1063,7 @@ fn grid_card_views(
                 rating: card.rating.as_str(),
                 state: card.state.as_str(),
                 artist: card.author_name,
+                artist_id: card.author_id,
                 submitted_by: card.submitted_by,
                 submitter: card.submitter,
                 submitter_guest: card.submitter_guest,

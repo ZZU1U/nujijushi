@@ -362,6 +362,7 @@ pub(super) struct PostCardView {
     pub rating: &'static str,
     pub state: &'static str,
     pub artist: Option<String>,
+    pub artist_id: Option<i64>,
     pub submitted_by: Option<i64>,
     pub submitter: Option<String>,
     pub submitter_guest: bool,

@@ -1950,8 +1950,8 @@ test('AI artwork can be marked from the tags editor, badged, and filtered on Pos
   await page.goto(base + '/posts?search=filter+example')
   const aiCard = page.locator(`[data-post-card="${aiId}"]`)
   const plainCard = page.locator(`[data-post-card="${plainId}"]`)
-  await expect(aiCard.locator('.ai-badge')).toHaveText('AI-generated')
-  await expect(plainCard.locator('.ai-badge')).toHaveCount(0)
+  await expect(aiCard.locator('.capsule')).toHaveAttribute('aria-label', /AI-generated/)
+  await expect(plainCard.locator('.capsule')).not.toHaveAttribute('aria-label', /AI-generated/)
 
   const filter = page.getByRole('radiogroup', { name: 'AI artwork' })
   const all = filter.getByRole('radio', { name: 'All', exact: true })
