@@ -144,12 +144,9 @@ Use `nujijushi export --share --out <new-directory>` to copy outgoing images and
 
 ## Publishing on demand
 
-**Publishing on demand** is available from the dashboard and the queue.
+**Publishing on demand** is available from a channel's queue: **Publish now** on an item sends exactly that post.
 
-* dashboard → **Publish next** per channel — sends the next queued post,
-* a channel's queue page → **Publish now** per item — sends exactly that post.
-
-Both ask for confirmation and bypass the schedule, active hours, and daily cap. The channel's NSFW rules, media grouping, and lease protections still apply. A successful manual send advances the channel's next slot. The CLI equivalent is `nujijushi push --channel <alias> --force`.
+It asks for confirmation and bypasses the schedule, active hours, and daily cap. The channel's NSFW rules, media grouping, and lease protections still apply. A successful manual send advances the channel's next slot. The CLI equivalent is `nujijushi push --channel <alias> --force`.
 
 The request queues a background job. Open **jobs** to see progress or retry a failed import. Imports default to two concurrent jobs, configurable with `[import] max_concurrent`. See the [web UI flow](https://github.com/ZZU1U/nujijushi/blob/main/codebase.md#flow-3--the-web-ui) for job lifecycle and API details.
 
