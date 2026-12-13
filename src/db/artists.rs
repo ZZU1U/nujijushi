@@ -266,17 +266,36 @@ pub(crate) fn unlink_account(conn: &mut Connection, artist_id: i64, account_id: 
     })
 }
 
+/// The unfiltered saved feed. The archive route goes through
+/// [`saved_with_filter`]; this convenience form is kept for the live tests.
+#[cfg(test)]
 pub(crate) fn saved(
     conn: &Connection,
     accounts: &[Author],
     cursor: Option<(String, i64)>,
     limit: i64,
 ) -> Result<Vec<PostCard>> {
+    let filter = super::posts::PostFilter {
+        limit,
+        ..Default::default()
+    };
+    saved_with_filter(conn, accounts, &filter, cursor)
+}
+
+/// The archive's saved feed with the caller's filters applied. The account
+/// group's ids are the author scope, so the feed is still per-artist; an empty
+/// account list yields no rows rather than an unscoped feed.
+pub(crate) fn saved_with_filter(
+    conn: &Connection,
+    accounts: &[Author],
+    filter: &super::posts::PostFilter,
+    cursor: Option<(String, i64)>,
+) -> Result<Vec<PostCard>> {
     let ids = accounts
         .iter()
         .map(|account| account.id)
         .collect::<Vec<_>>();
-    super::posts::cards_before_for_authors(conn, &ids, cursor, limit)
+    super::posts::cards_before_for_authors(conn, &ids, filter, cursor)
 }
 
 pub(crate) struct SourceEntry {
@@ -456,4 +475,116 @@ pub(crate) fn index(
         })
     })?
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::posts::{self, PostFilter};
+    use crate::model::PostState;
+
+    fn add_post(
+        conn: &mut Connection,
+        source_id: &str,
+        artist: &str,
+        title: &str,
+    ) -> Result<(i64, i64)> {
+        let mut post = crate::source::NormalizedPost::new("pixiv", source_id);
+        post.title = Some(title.into());
+        post.author = Some(PostAuthor {
+            source_id: artist.into(),
+            name: None,
+            handle: None,
+            url: None,
+        });
+        let (id, _) = posts::upsert(conn, &post, &[])?;
+        let author = posts::get(conn, id)?.author.expect("a saved author").id;
+        Ok((id, author))
+    }
+
+    #[test]
+    fn the_saved_feed_combines_the_account_group_with_the_filters() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let (first, second, foreign, group) = db
+            .with(|conn| {
+                let (first, artist) = add_post(conn, "1", "same", "cat nap")?;
+                let (second, _) = add_post(conn, "2", "same", "dog day")?;
+                let (foreign, _) = add_post(conn, "3", "other", "cat toy")?;
+                posts::set_state(conn, second, PostState::Rejected)?;
+                let group = accounts(conn, &get(conn, artist)?)?;
+                Ok((first, second, foreign, group))
+            })
+            .unwrap();
+        assert_eq!(
+            group.len(),
+            1,
+            "a standalone artist is its own account group"
+        );
+
+        let saved = |filter: PostFilter| {
+            db.with(|conn| saved_with_filter(conn, &group, &filter, None))
+                .unwrap()
+        };
+        let ids = |filter: PostFilter| saved(filter).iter().map(|card| card.id).collect::<Vec<_>>();
+
+        // the archive's default: every saved state, including rejected
+        let all = PostFilter {
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(ids(all.clone()), vec![second, first]);
+        assert!(!ids(all).contains(&foreign), "another artist stays out");
+
+        let search = PostFilter {
+            search: Some("cat".into()),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(ids(search), vec![first]);
+
+        let rejected = PostFilter {
+            state: Some(PostState::Rejected),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(ids(rejected), vec![second]);
+
+        // the cursor still pages the filtered feed
+        let page = saved(PostFilter {
+            limit: 1,
+            ..Default::default()
+        });
+        let cursor = db
+            .with(|conn| posts::card_cursor(conn, page[0].id))
+            .unwrap();
+        let (imported_at, id) = cursor.split_once('|').expect("a card cursor");
+        let cursor = (imported_at.to_string(), id.parse::<i64>().unwrap());
+        let next = db
+            .with(|conn| {
+                saved_with_filter(
+                    conn,
+                    &group,
+                    &PostFilter {
+                        limit: 10,
+                        ..Default::default()
+                    },
+                    Some(cursor),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            next.iter().map(|card| card.id).collect::<Vec<_>>(),
+            vec![first]
+        );
+
+        // no accounts means no feed, never an unscoped query
+        db.with(|conn| {
+            assert!(
+                saved_with_filter(conn, &[], &PostFilter::default(), None)?.is_empty(),
+                "an empty group must not widen the feed"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
 }

@@ -254,6 +254,16 @@ test('artist archive separates saved and source-only posts under a base path', a
     await sensitive.getByRole('button', { name: 'Show NSFW thumbnail for post #1' }).click()
     await expect(sensitive.locator('img')).toBeVisible()
 
+    await page.getByRole('searchbox', { name: 'Search saved posts' }).fill('Later saved artwork')
+    await page.getByRole('searchbox', { name: 'Search saved posts' }).press('Enter')
+    await expect(page).toHaveURL(/search=Later\+saved\+artwork/)
+    await expect(page.getByRole('link', { name: 'Open post #2', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open post #1', exact: true })).toHaveCount(0)
+
+    await page.goto(url + '/artists/1')
+    await page.getByRole('button', { name: 'Labels', exact: true }).click()
+    await expect(page.locator('[data-artist-saved-post="2"] .badge.state-approved')).toHaveText('Approved')
+
     await page.goto(url + '/artists/1?limit=1')
     await expect(page.getByRole('link', { name: 'Open post #2', exact: true })).toBeVisible()
     await page.getByRole('link', { name: 'Next page' }).click()

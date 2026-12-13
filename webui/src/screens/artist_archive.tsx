@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from 'react'
+import { useEffect, useState, type ComponentProps } from 'react'
 import type { ArtistArchivePage, ArtistArchiveView, ArtistSourceRecord, Card } from '../api'
 import { AppLink, AppThumb } from '../app/components'
 import { ArtistAccounts, ArtistPlatform } from '../components/ArtistAccounts'
@@ -9,7 +9,9 @@ import { ExternalLink } from '../components/ExternalLink'
 import { Capsule } from '../components/Capsule'
 import { InfoTip } from '../components/InfoTip'
 import { PageLink } from '../components/PageLink'
+import { StatusBadge } from '../components/StatusBadge'
 import { Thumbnail } from '../components/Thumbnail'
+import { TagAutocomplete } from '../components/TagAutocomplete'
 import { Actions, useActions } from '../ui'
 import { postStateLabel, ratingLabel, sourceLabel } from '../labels'
 import { Resource } from '../resource'
@@ -32,12 +34,45 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
   const view: ArtistArchiveView = params.get('view') === 'sources' ? 'sources' : 'saved'
   const cursor = params.get('cursor')
   const limit = params.get('limit')
-  function archiveHref(nextView: ArtistArchiveView, nextCursor?: string | null) {
+  const filters = {
+    search: params.get('search') ?? '',
+    tags: (params.get('tag') ?? '').split(',').map((tag) => tag.trim()).filter(Boolean).slice(0, 8),
+    state: params.get('state') ?? '',
+    source: params.get('source') ?? '',
+    nsfw: params.get('nsfw') ?? '',
+    ai: params.get('ai') ?? '',
+    sent: params.get('sent') ?? '',
+  }
+  const [searchDraft, setSearchDraft] = useState(filters.search)
+  const [tagDraft, setTagDraft] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [labels, setLabels] = useState(false)
+  useEffect(() => setSearchDraft(filters.search), [filters.search])
+
+  function filterQuery(next = filters, nextView = view, nextCursor?: string | null) {
     const query = new URLSearchParams()
-    if (nextView === 'sources') query.set('view', nextView)
+    if (nextView === 'sources') {
+      query.set('view', 'sources')
+    } else {
+      if (next.search) query.set('search', next.search)
+      if (next.tags.length) query.set('tag', next.tags.join(','))
+      if (next.state) query.set('state', next.state)
+      if (next.source) query.set('source', next.source)
+      if (next.nsfw) query.set('nsfw', next.nsfw)
+      if (next.ai) query.set('ai', next.ai)
+      if (next.sent) query.set('sent', next.sent)
+    }
     if (limit) query.set('limit', limit)
     if (nextCursor) query.set('cursor', nextCursor)
     return query.size ? path + '?' + query : path
+  }
+
+  function applyFilters(next = filters) {
+    shell.navigate(filterQuery(next))
+  }
+
+  function archiveHref(nextView: ArtistArchiveView, nextCursor?: string | null) {
+    return filterQuery(filters, nextView, nextCursor)
   }
 
   return <div className="artist-archive" data-mobile={mobile || undefined}>
@@ -57,12 +92,6 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
             Saved artwork, source records, and watched sources for this artist.
           </p>
         </header>
-        <nav className="artist-archive-tabs" aria-label="Artist archive views">
-          <ArchiveLink mobile={mobile} href={archiveHref('saved')}
-            aria-current={view === 'saved' ? 'page' : undefined}>Saved posts</ArchiveLink>
-          <ArchiveLink mobile={mobile} href={archiveHref('sources')}
-            aria-current={view === 'sources' ? 'page' : undefined}>Source archive</ArchiveLink>
-        </nav>
         {current && <>
           <div className="artist-feed-head">
             <div className="artist-feed-title">
@@ -73,15 +102,99 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
                 <p>Hover a slot for its name. Post detail and queue keep the words.</p>
               </InfoTip>}
             </div>
-            <span className="hint">{data.view === 'saved'
-              ? plural(data.saved.length, 'post')
-              : plural(data.sources.length, 'record')}</span>
+            <div className="artist-feed-actions">
+              {data.view === 'saved' && <div className="artist-view-toggle" role="group" aria-label="Status display">
+                <button type="button" aria-pressed={!labels} onClick={() => setLabels(false)}>Capsule</button>
+                <button type="button" aria-pressed={labels} onClick={() => setLabels(true)}>Labels</button>
+              </div>}
+              <span className="hint">{data.view === 'saved'
+                ? plural(data.saved.length, 'post')
+                : plural(data.sources.length, 'record')}</span>
+              <ArchiveLink mobile={mobile} className="hint"
+                href={archiveHref(data.view === 'saved' ? 'sources' : 'saved')}>
+                {data.view === 'saved' ? 'Source archive' : 'Saved posts'}
+              </ArchiveLink>
+            </div>
           </div>
+          {data.view === 'saved' && <>
+            <form className="artist-feed-tools" onSubmit={(event) => {
+              event.preventDefault()
+              applyFilters({ ...filters, search: searchDraft.trim() })
+            }}>
+              <input className="artist-feed-search" type="search" aria-label="Search saved posts"
+                placeholder="Title, description or ID" value={searchDraft}
+                onChange={(event) => setSearchDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  applyFilters({ ...filters, search: searchDraft.trim() })
+                }}
+                onBlur={() => { if (searchDraft.trim() !== filters.search) applyFilters({ ...filters, search: searchDraft.trim() }) }} />
+              <div className="tag-filter">
+                {filters.tags.map((tag) => <span className="tag-chip" key={tag}>
+                  #{tag}
+                  <button type="button" aria-label={'Remove tag filter ' + tag}
+                    onClick={() => applyFilters({ ...filters, tags: filters.tags.filter((selected) => selected !== tag) })}>×</button>
+                </span>)}
+                <TagAutocomplete name="tag" aria-label="Tag filter" placeholder="Find a tag…"
+                  value={tagDraft} exclude={new Set(filters.tags)}
+                  onChange={setTagDraft}
+                  onPick={(tag) => { setTagDraft(''); applyFilters({ ...filters, tags: [...filters.tags, tag] }) }} />
+              </div>
+              <button type="button" className="filter-toggle" aria-expanded={filtersOpen}
+                aria-controls="artist-filters" onClick={() => setFiltersOpen((open) => !open)}>
+                Filters{[filters.state, filters.source, filters.nsfw, filters.ai, filters.sent].filter(Boolean).length
+                  ? ' · ' + [filters.state, filters.source, filters.nsfw, filters.ai, filters.sent].filter(Boolean).length
+                  : ''}
+              </button>
+            </form>
+            {filtersOpen && <div className="post-filter-panel" id="artist-filters">
+              <div className="post-filter-grid">
+                <label>State
+                  <select value={filters.state} onChange={(event) => applyFilters({ ...filters, state: event.target.value })}>
+                    <option value="">Any state</option>
+                    {['new', 'approved', 'rejected', 'archived'].map((state) =>
+                      <option key={state} value={state}>{postStateLabel(state)}</option>)}
+                  </select>
+                </label>
+                <label>Source
+                  <select value={filters.source} onChange={(event) => applyFilters({ ...filters, source: event.target.value })}>
+                    <option value="">Any source</option>
+                    {[...new Set(data.accounts.map((account) => account.source))].map((source) =>
+                      <option key={source} value={source}>{sourceLabel(source)}</option>)}
+                  </select>
+                </label>
+                <label>Sensitivity
+                  <select value={filters.nsfw} onChange={(event) => applyFilters({ ...filters, nsfw: event.target.value })}>
+                    <option value="">Any rating</option><option value="yes">NSFW</option><option value="no">SFW</option>
+                  </select>
+                </label>
+                <label>AI artwork
+                  <select value={filters.ai} onChange={(event) => applyFilters({ ...filters, ai: event.target.value })}>
+                    <option value="">All</option><option value="yes">Show only</option><option value="no">Hide</option>
+                  </select>
+                </label>
+                <label>Delivery
+                  <select value={filters.sent} onChange={(event) => applyFilters({ ...filters, sent: event.target.value })}>
+                    <option value="">Include sent</option><option value="not_queued">Not queued</option>
+                    <option value="yes">Sent only</option>
+                  </select>
+                </label>
+              </div>
+              <div className="post-filter-actions">
+                <button type="button" className="small ghost" onClick={() => {
+                  setSearchDraft('')
+                  applyFilters({ search: '', tags: [], state: '', source: '', nsfw: '', ai: '', sent: '' })
+                }}>Clear filters</button>
+                <button type="button" className="small" onClick={() => setFiltersOpen(false)}>Done</button>
+              </div>
+            </div>}
+          </>}
           {data.view === 'saved'
             ? data.saved.length > 0
               ? <div className="artist-archive-gallery">
                 {data.saved.map((card) => <SavedCard key={card.id} card={card} mobile={mobile}
-                  canViewThumbnails={canViewThumbnails} />)}
+                  canViewThumbnails={canViewThumbnails} labels={labels} />)}
               </div>
               : <p className="hint artist-archive-empty">{cursor ? 'No more saved posts.' : 'No saved posts for this artist.'}</p>
             : data.sources.length > 0
@@ -106,7 +219,9 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
   </div>
 }
 
-function SavedCard({ card, mobile, canViewThumbnails }: { card: Card; mobile: boolean; canViewThumbnails: boolean }) {
+function SavedCard({ card, mobile, canViewThumbnails, labels }: {
+  card: Card; mobile: boolean; canViewThumbnails: boolean; labels: boolean
+}) {
   const [revealed, setRevealed] = useState(false)
   const label = 'Open post #' + card.id
   const thumbnail = canViewThumbnails ? card.thumb : null
@@ -122,7 +237,9 @@ function SavedCard({ card, mobile, canViewThumbnails }: { card: Card; mobile: bo
     <div className="artist-archive-card-detail">
       <div className="artist-saved-statusline">
         <span className="hint">Post / #{card.id}</span>
-        <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
+        {labels
+          ? <StatusBadge state={card.state} />
+          : <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />}
       </div>
       <h3 className="artist-saved-title">
         <ArchiveLink href={postPath(card.id)} mobile={mobile} aria-label={label}>

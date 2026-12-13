@@ -1933,6 +1933,7 @@ async fn cmd_ls(
         limit,
         offset: 0,
         author_id: None,
+        author_ids: Vec::new(),
         ai_generated: None,
     };
     let cards = state
