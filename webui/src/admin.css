@@ -818,3 +818,20 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   background: color-mix(in srgb, var(--panel-2) 55%, transparent);
 }
 .capsule-slot svg { display: block; }
+.row-menu { position: relative; display: inline-block; }
+.row-menu summary { list-style: none; cursor: pointer; }
+.row-menu summary::-webkit-details-marker { display: none; }
+.row-menu-pop {
+  position: absolute; right: 0; top: calc(100% + .25rem); z-index: 20;
+  min-width: 10rem; padding: .25rem; display: grid;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); box-shadow: 0 8px 20px var(--shadow);
+}
+.row-menu-pop a, .row-menu-pop button {
+  display: block; width: 100%; padding: .35rem .5rem; text-align: left;
+  border: 0; border-radius: 2px; background: none; color: var(--text);
+  font: inherit; text-decoration: none; cursor: pointer;
+}
+.row-menu-pop a:hover, .row-menu-pop button:hover { background: var(--panel-2); }
+.row-menu-pop .danger { color: var(--err); }
+.inline-confirm { display: inline-flex; align-items: center; gap: .25rem; }
