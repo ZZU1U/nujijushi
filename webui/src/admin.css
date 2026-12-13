@@ -3,6 +3,7 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
 .mobile-nav { display: none; }
 .narrow-hint { display: none; }
 .table-scroll { scrollbar-width: thin; }
+.table-scroll:has(.row-menu[open]) { overflow: visible; }
 .table-scroll-hint { margin: .1rem 0 .35rem; font-size: .78rem; }
 .navigation-progress { height: 2px; background: var(--accent); position: fixed; inset: 0 0 auto; z-index: 20; }
 .admin-notice {
