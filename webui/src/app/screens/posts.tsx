@@ -8,6 +8,7 @@ import {
 } from '../../api'
 import { AiGeneratedBadge } from '../../components/AiGenerated'
 import { Badge } from '../../components/Badge'
+import { StatusBadge } from '../../components/StatusBadge'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { Actions, useActions } from '../../context'
 import { ActionForm } from '../../ui'
@@ -256,7 +257,7 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
     <div className="app-post-meta">
       <div className="app-row">
         <AppLink className="app-post-id" to={'/posts/' + card.id}>#{card.id}</AppLink>
-        <Badge className={'state-' + card.state}>{postStateLabel(card.state)}</Badge>
+        <StatusBadge state={card.state} />
         <Badge>{ratingLabel(card.rating)}</Badge>
       </div>
       <div className="hint">{card.artist || card.source}</div>

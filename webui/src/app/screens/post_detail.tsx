@@ -3,6 +3,7 @@ import { api, friendly, type PostDeletePage, type PostDetailPage } from '../../a
 import { AiGeneratedBadge, AiGeneratedControls } from '../../components/AiGenerated'
 import { ArtistTags } from '../../components/ArtistTags'
 import { Badge } from '../../components/Badge'
+import { StatusBadge } from '../../components/StatusBadge'
 import { CaptionPreview } from '../../components/CaptionPreview'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { PostSource } from '../../components/PostSource'
@@ -25,7 +26,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
     <header className="app-post-heading">
       <h1>{post.title || 'Post #' + post.id}</h1>
       <div className="app-row">
-        <Badge className={'state-' + post.state}>{postStateLabel(post.state)}</Badge>
+        <StatusBadge state={post.state} />
         {post.nsfw && <Badge tone="red">NSFW</Badge>}
         {post.ai_generated && <AiGeneratedBadge />}
         <Badge>{ratingLabel(post.rating)}</Badge>

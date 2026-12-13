@@ -6,6 +6,7 @@ import { ArtistAccounts, ArtistPlatform } from '../components/ArtistAccounts'
 import { ArtistPageTags } from '../components/ArtistPageTags'
 import { ArtistWatchSources } from '../components/ArtistWatchSources'
 import { Badge } from '../components/Badge'
+import { StatusBadge } from '../components/StatusBadge'
 import { PageLink } from '../components/PageLink'
 import { Thumbnail } from '../components/Thumbnail'
 import { Actions, useActions } from '../ui'
@@ -108,7 +109,7 @@ function SavedCard({ card, mobile, canViewThumbnails }: { card: Card; mobile: bo
       <div className="artist-archive-row">
         <ArchiveLink href={postPath(card.id)} mobile={mobile} aria-label={label}>#{card.id}</ArchiveLink>
         <ArtistPlatform source={card.source} />
-        <Badge className={'state-' + card.state}>{postStateLabel(card.state)}</Badge>
+        <StatusBadge state={card.state} />
         {card.nsfw && <Badge tone="red">NSFW</Badge>}
         {card.ai_generated && <AiGeneratedBadge />}
       </div>

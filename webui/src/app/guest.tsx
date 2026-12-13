@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, expired, friendly } from '../api'
 import { Badge } from '../components/Badge'
+import { StatusBadge } from '../components/StatusBadge'
 import { externalUrl } from '../utils'
 import { postStateLabel, ratingLabel } from '../labels'
 import type { AppSession } from './auth'
@@ -175,7 +176,7 @@ function GuestSubmissions({ onExpire }: {
             : <div className="app-list">
               {posts.map((post) => <article key={post.id} className="app-guest-post">
                 <div className="app-row">
-                  <Badge className={'state-' + post.state}>{postStateLabel(post.state)}</Badge>
+                  <StatusBadge state={post.state} />
                   <Badge>{ratingLabel(post.rating)}</Badge>
                   <span className="hint">{post.media_count} item{post.media_count === 1 ? '' : 's'}</span>
                 </div>

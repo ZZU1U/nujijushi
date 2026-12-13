@@ -3,6 +3,7 @@ import { api, expired, friendly, type Card, type CardsPage, type PostsPage } fro
 import { Actions, ActionForm, useActions, PageLink } from '../ui'
 import { AiGeneratedBadge } from '../components/AiGenerated'
 import { Badge } from '../components/Badge'
+import { StatusBadge } from '../components/StatusBadge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { TagAutocomplete } from '../components/TagAutocomplete'
 import { Thumbnail } from '../components/Thumbnail'
@@ -58,7 +59,7 @@ function PostCard({ card, setup, selected, select }: {
     <div className="meta">
       <div className="row">
         <PageLink className="post-link" href={'/posts/' + card.id} aria-label={'Open post #' + card.id}>#{card.id}</PageLink>
-        <Badge className={'state-' + card.state}>{postStateLabel(card.state)}</Badge>
+        <StatusBadge state={card.state} />
         {card.queue_badges.map((badge) => <PageLink key={badge.channel_id}
           className={'post-link badge ' + (badge.class === 'sent' ? 'green' : badge.class === 'unknown' ? 'amber' : '')}
           href={channelPath(badge.channel_id, '/queue')} title={'Open the ' + badge.channel + ' queue'}>
