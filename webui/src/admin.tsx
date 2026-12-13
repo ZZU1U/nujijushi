@@ -238,7 +238,14 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
     pendingScroll.current = false
     const anchor = location.hash.slice(1)
     if (anchor) document.getElementById(anchor)?.scrollIntoView()
-    else scrollTo(0, positions.current.get(pathRef.current) ?? 0)
+    else {
+      const target = positions.current.get(pathRef.current) ?? 0
+      const restore = () => scrollTo(0, target)
+      restore()
+      // Lazy thumbnails can change the page height after the grid renders.
+      requestAnimationFrame(restore)
+      window.setTimeout(restore, 120)
+    }
   }, [])
 
   useEffect(() => {
