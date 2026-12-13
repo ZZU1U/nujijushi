@@ -2458,7 +2458,7 @@ test('job targets open the related post and channel, and errors expand on hover 
   await expect(row.getByRole('link', { name: 'art', exact: true })).toHaveAttribute('href', '/channels/1/queue')
   await post.click()
   await expect(page).toHaveURL(base + '/posts/1')
-  await page.getByRole('link', { name: 'Queued · art — open queue' }).click()
+  await page.getByRole('link', { name: 'Open the art queue' }).click()
   await expect(page).toHaveURL(base + '/channels/1/queue')
   await page.getByRole('link', { name: 'All channels' }).click()
   await expect(page).toHaveURL(base + '/channels')
@@ -2802,11 +2802,11 @@ secret_key = "fixture-secret"
 
     const link = tile.getByRole('link', { name: 'Open image 1 at full size' })
     const href = await link.getAttribute('href')
-    const popupPromise = page.waitForEvent('popup')
     await link.click()
-    const popup = await popupPromise
-    await expect(popup).toHaveURL(new URL(href!, url).href)
-    await expect.poll(() => popup.locator('img').evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(19)
+    const preview = page.getByRole('dialog', { name: 'Artwork preview' })
+    await expect(preview).toBeVisible()
+    await expect(preview.getByRole('link', { name: 'Open original in new tab' })).toHaveAttribute('href', href!)
+    await expect.poll(() => preview.locator('img').evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(19)
     expect(gets).toEqual(['/art/' + hiddenKey])
     for (const path of blobs) await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
 
