@@ -34,7 +34,7 @@ The card's **AI** capsule slot identifies posts with the `ai_generated` tag; the
 
 Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 
-Open **Artist archive** on a post with an identified artist. **Saved posts** includes sent and rejected entries, which the main grid hides by default, and has its own search, tag and **Filters** row plus a **Capsule/Labels** switch for the card status. **Source archive** lists captured source records separately, including ones without a saved post.
+Open **Artist archive** on a post with an identified artist. **Saved posts** includes sent and rejected entries, which the main grid hides by default, and has its own search, tag and **Filters** row. **Source archive** lists captured source records separately, including ones without a saved post.
 
 The platform and account ID under the artist's name, and the **Open profile** links in **Artist accounts**, are attribution: they show where the artwork came from and link to the original page. They are not watched sources, which are listed separately.
 
