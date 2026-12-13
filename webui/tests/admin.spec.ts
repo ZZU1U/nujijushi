@@ -2510,7 +2510,8 @@ test('the sensitivity filter and thumbnail reveal work from the keyboard on Post
     await show.press('Enter')
     await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'none')
     await hide.press('Space')
-    await row.getByRole('button', { name: 'Pin', exact: true }).click()
+    await row.getByRole('button', { name: 'More', exact: true }).click()
+    await row.getByRole('menuitem', { name: 'Pin', exact: true }).click()
     await expect(row.getByText('Pinned', { exact: true })).toBeVisible()
     await expect(row.locator('.sensitive-thumbnail-image')).toHaveCSS('filter', 'blur(22px)')
 
