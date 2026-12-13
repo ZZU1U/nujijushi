@@ -753,7 +753,7 @@ test('new imports are offered with a button instead of moving the grid', async (
   await expect(first).toHaveAttribute('data-post-card', original!)
 
   await banner.getByRole('button', { name: 'Show new posts' }).click()
-  await expect(page.locator('[data-post-card]').first()).toContainText('Fresh arrival')
+  await expect(page.locator('[data-post-card]').first()).toContainText('New import banner')
   await expect(page.locator('.new-posts')).toHaveCount(0)
 })
 
