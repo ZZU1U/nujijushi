@@ -499,6 +499,13 @@ label input, label select, label textarea { margin-top: .25rem; color: var(--tex
 .gallery-merge { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .6rem; margin-bottom: .75rem; }
 .gallery-merge details[open] { flex-basis: 100%; }
 .gallery-merge details > div { max-width: 21rem; }
+.gallery-archives { margin-bottom: .75rem; padding: .55rem .65rem; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.gallery-archives > .hint { margin: 0 0 .4rem; }
+.gallery-archive-list { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+.gallery-archive { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .55rem; min-width: 0; }
+.gallery-archive-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.gallery-archive-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; min-width: 0; }
+.gallery-archive-actions .action-feedback { flex-basis: 100%; margin: 0; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: .75rem; margin-bottom: 1rem; }
 .media-grid figure { margin: 0; min-width: 0; scroll-margin-top: 5rem; }
 .media-grid figure[draggable="true"] { cursor: grab; }
@@ -506,6 +513,8 @@ label input, label select, label textarea { margin-top: .25rem; color: var(--tex
 .media-grid figure[data-drop-target] .artwork-tile { outline: 2px solid var(--accent); border-radius: 8px; }
 .media-grid figcaption { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; margin-top: .3rem; }
 .artwork-caption { display: grid; justify-items: start; gap: .2rem; }
+.artwork-archive-badges { display: flex; flex-wrap: wrap; gap: .2rem; max-inline-size: 100%; }
+.artwork-archive { max-inline-size: 100%; overflow-wrap: anywhere; }
 .artwork-visibility { max-width: 100%; margin-inline-start: auto; cursor: default; }
 .artwork-tile { position: relative; }
 .artwork-tile a { display: block; }

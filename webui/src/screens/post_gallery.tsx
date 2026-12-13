@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import type { ActionFields, ActionResult, Media, PostDetailPage } from '../api'
+import type { ActionFields, ActionResult, GalleryArchive, Media, PostDetailPage } from '../api'
 import { Thumbnail, thumbnailUrl } from '../components/Thumbnail'
 import { Badge } from '../components/Badge'
 import { nsfwOverrideLabel, ratingLabel } from '../labels'
@@ -22,6 +22,17 @@ const artworkIconPaths = {
   recurring: 'M4.9 4.9l14.2 14.2 M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z',
 }
 
+/**
+ * Archive names identify where a tile came from, but two imports can carry the
+ * same ZIP name. The snapshot id only appears when it is needed to tell them apart.
+ */
+function archiveLabels(archives: GalleryArchive[]) {
+  const names = new Map<string, number>()
+  for (const archive of archives) names.set(archive.name, (names.get(archive.name) ?? 0) + 1)
+  return new Map(archives.map((archive) => [archive.id,
+    names.get(archive.name)! > 1 ? `${archive.name} (#${archive.id})` : archive.name]))
+}
+
 interface Compression {
   jobId: number
   slot: number
@@ -30,6 +41,8 @@ interface Compression {
 
 export function PostGallery({ data, editor, wide = false }: { data: PostDetailPage; editor: PostAutosave; wide?: boolean }) {
   const { post, media, media_total, outgoing_count, merge_job, submitter, gallery_version, deliveries } = data
+  const archives = data.gallery_archives
+  const labels = archiveLabels(archives)
   const [selected, setSelected] = useState(new Set<number>())
   const [thumbnailsOnly] = useThumbnailsOnly()
   const desktopMotion = useDesktopMotion()
@@ -109,6 +122,27 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
         {command('compress_all', 'Compress all', {}, <CompressionOptions />)}
       </details>}
     </div>
+    {archives.length > 0 && <div className="gallery-archives" role="group" aria-label="Archive visibility">
+      <p className="hint">Archive controls affect outgoing copies only; original files stay in the archive.</p>
+      <ul className="gallery-archive-list">
+        {archives.map((archive) => {
+          const label = labels.get(archive.id) ?? archive.name
+          return <li key={archive.id} className="gallery-archive" data-archive-id={archive.id}>
+            <span className="gallery-archive-name">{label}</span>
+            <span className="hint">{archive.hidden_count} of {archive.count} hidden</span>
+            {archive.count > 0 && <ActionForm action={endpoint} fields={{ gallery_version, archive_id: archive.id }}
+              onBusyChange={setBusy} feedback="inline" className="gallery-archive-actions">
+              {archive.hidden_count < archive.count && <button type="submit" name="action" value="hide_archive"
+                className="small ghost" aria-label={`Hide archive ${label} from outgoing copies`}
+                disabled={commandsDisabled}>Hide archive</button>}
+              {archive.hidden_count > 0 && <button type="submit" name="action" value="restore_archive"
+                className="small ghost" aria-label={`Restore archive ${label} to outgoing copies`}
+                disabled={commandsDisabled}>Restore archive</button>}
+            </ActionForm>}
+          </li>
+        })}
+      </ul>
+    </div>}
     {deliveries.length > 0 && <div className="post-deliveries">
       <span className="hint">Posted on Telegram</span>
       {deliveries.map(({ channel_id, channel, url }) => <a key={channel_id} href={url} target="_blank" rel="noopener noreferrer"
@@ -191,6 +225,13 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
           <figcaption className="hint">
             <span className="artwork-caption">
               <span>{item.ext} {item.width}×{item.height} · {item.kib} KiB</span>
+              {item.archive_ids.length > 0 && <span className="artwork-archive-badges">
+                {item.archive_ids.map((id) => {
+                  const label = labels.get(id)
+                  return label ? <Badge key={id} tone="accent" className="artwork-archive" data-archive-id={id}
+                    title={'Archive: ' + label} aria-label={'Archive ' + label}>{label}</Badge> : null
+                })}
+              </span>}
               {item.hidden && <Badge tone="amber">Hidden from outgoing copies</Badge>}
             </span>
             <ActionForm action={endpoint} fields={{ gallery_version, media_id: item.id }} onBusyChange={setBusy}

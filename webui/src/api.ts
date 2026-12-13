@@ -92,7 +92,11 @@ export interface Media {
   can_compress: boolean; can_compress_video: boolean
   compressed: boolean; over_photo_limit: boolean; over_upload_limit: boolean; undo_id: number | null
   remote_only: boolean; can_open_full_size: boolean
+  /** Gallery snapshots (imported ZIPs) this item came from. */
+  archive_ids: number[]
 }
+/** One source archive whose entries are in this post's saved gallery. */
+export interface GalleryArchive { id: number; name: string; count: number; hidden_count: number }
 export interface TagSuggestion {
   id: number; kind: string; tag: string; wiki_url: string | null; evidence: string
   character_tag_id: number | null; images: number[]
@@ -112,6 +116,7 @@ export interface PostDetailPage {
   source_post_ids?: number[]
   submitter: { tg_id: number; label: string; admin: boolean } | null
   media_total: string; media: Media[]; can_merge: boolean; has_media_tools: boolean
+  gallery_archives: GalleryArchive[]
   merge_job: Job | null; gallery_version: string; outgoing_count: number
   deliveries: { channel_id: number; channel: string; url: string }[]
   queues: PostDelivery[]

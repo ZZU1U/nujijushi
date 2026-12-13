@@ -1,5 +1,7 @@
 //! The retained source gallery and its visible image edits.
 
+mod archives;
+
 use std::collections::{HashMap, HashSet};
 
 use crate::db::sql::{Connection, Dialect, OptionalExtension, TransactionBehavior, params};
@@ -12,6 +14,8 @@ use crate::blob::{BlobStore, Ingested};
 use crate::error::{Error, Result};
 use crate::media::compress::Compression;
 use crate::model::MediaItem;
+
+pub(crate) use archives::{GalleryArchive, gallery_archives};
 
 /// The gallery-edit job kind for replacing one outgoing video with an MP4
 /// derivative. The source video stays in [`media_merge_sources`] for undo.
@@ -343,14 +347,25 @@ pub fn gallery_version(media: &[MediaItem]) -> String {
 
 pub fn edit_version(conn: &Connection, post_id: i64, media: &[MediaItem]) -> Result<String> {
     let version = gallery_version(media);
-    let hidden = hidden_positions(conn, post_id, media)?;
+    let keys = hidden_source_keys(conn, post_id)?;
+    let hidden = hidden_gallery_positions(conn, post_id, media, &keys)?;
     if hidden.is_empty() {
         return Ok(version);
     }
     let mut hash = blake3::Hasher::new();
     hash.update(version.as_bytes());
+    hash.update(&(hidden.len() as u64).to_le_bytes());
     for index in hidden {
         hash.update(&(index as u64).to_le_bytes());
+    }
+    // Two archive members of one merged tile can change visibility without
+    // changing the tile's visible state. Version both levels for gallery edits.
+    let mut keys: Vec<_> = keys.into_iter().collect();
+    keys.sort_unstable();
+    for (source, occurrence) in keys {
+        hash.update(&(source.len() as u64).to_le_bytes());
+        hash.update(source.as_bytes());
+        hash.update(&occurrence.to_le_bytes());
     }
     Ok(hash.finalize().to_hex().to_string())
 }
@@ -481,11 +496,15 @@ pub fn hidden_positions(
     post_id: i64,
     media: &[MediaItem],
 ) -> Result<Vec<usize>> {
-    let mut statement =
-        conn.prepare("SELECT blob_hash, occurrence FROM media_hidden_sources WHERE post_id = ?1")?;
-    let hidden: HashSet<(String, i64)> = statement
-        .query_map([post_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_>>()?;
+    hidden_gallery_positions(conn, post_id, media, &hidden_source_keys(conn, post_id)?)
+}
+
+fn hidden_gallery_positions(
+    conn: &Connection,
+    post_id: i64,
+    media: &[MediaItem],
+    hidden: &HashSet<(String, i64)>,
+) -> Result<Vec<usize>> {
     if hidden.is_empty() {
         return Ok(Vec::new());
     }
@@ -496,8 +515,16 @@ pub fn hidden_positions(
             .iter()
             .map(|merge| merge.members.as_slice()),
         &preferred_order(conn, post_id)?,
-        &hidden,
+        hidden,
     )
+}
+
+fn hidden_source_keys(conn: &Connection, post_id: i64) -> Result<HashSet<(String, i64)>> {
+    let mut statement =
+        conn.prepare("SELECT blob_hash, occurrence FROM media_hidden_sources WHERE post_id = ?1")?;
+    statement
+        .query_map([post_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
 }
 
 /// Apply the same visibility rules to a gallery loaded in a bulk read.
@@ -644,38 +671,80 @@ pub fn set_hidden(
     version: &str,
     hidden: bool,
 ) -> Result<()> {
+    set_visibility(
+        conn,
+        post_id,
+        VisibilityTarget::Media(media_id),
+        version,
+        hidden,
+    )
+}
+
+pub(crate) fn set_archive_hidden(
+    conn: &mut Connection,
+    post_id: i64,
+    archive_id: usize,
+    version: &str,
+    hidden: bool,
+) -> Result<()> {
+    set_visibility(
+        conn,
+        post_id,
+        VisibilityTarget::Archive(archive_id),
+        version,
+        hidden,
+    )
+}
+
+enum VisibilityTarget {
+    Media(i64),
+    Archive(usize),
+}
+
+fn set_visibility(
+    conn: &mut Connection,
+    post_id: i64,
+    selection: VisibilityTarget,
+    version: &str,
+    hidden: bool,
+) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let media = posts::media(&tx, post_id)?;
     verify_gallery(&tx, post_id, &media, version)?;
     if latest_job(&tx, post_id)?.is_some_and(|job| job.is_active()) {
         return Err(Error::invalid("Wait for the gallery edit to finish"));
     }
-    if super::queue::for_post(&tx, post_id)?
-        .iter()
-        .any(|(_, _, state)| *state == crate::model::QueueState::Sending)
-    {
-        return Err(Error::invalid(
-            "Wait for the current send to finish before changing visibility",
-        ));
-    }
-    let index = media_position(&media, media_id)?;
+    ensure_not_sending(&tx, post_id, "changing visibility")?;
     let original = gallery_sources(&tx, post_id, &media)?;
-    let slots = layout(&tx, post_id, &original, &merges(&tx, post_id)?)?;
+    let members = match selection {
+        VisibilityTarget::Media(media_id) => {
+            let index = media_position(&media, media_id)?;
+            layout(&tx, post_id, &original, &merges(&tx, post_id)?)?
+                .into_iter()
+                .nth(index)
+                .ok_or_else(|| Error::other("invalid gallery edit layout"))?
+        }
+        VisibilityTarget::Archive(id) => archives::groups(&original)
+            .into_iter()
+            .find(|group| group.id == id)
+            .map(|group| group.members)
+            .ok_or_else(|| Error::invalid("This ZIP archive is no longer in the gallery"))?,
+    };
     let keys = source_keys(&original);
-    let members = slots
-        .get(index)
-        .ok_or_else(|| Error::other("invalid gallery edit layout"))?;
-    for &member in members {
+    let sql = if hidden {
+        "INSERT OR IGNORE INTO media_hidden_sources (post_id, blob_hash, occurrence) VALUES (?1, ?2, ?3)"
+    } else {
+        "DELETE FROM media_hidden_sources WHERE post_id = ?1 AND blob_hash = ?2 AND occurrence = ?3"
+    };
+    let mut changed = false;
+    for member in members {
         let (hash, occurrence) = keys[member];
-        let sql = if hidden {
-            "INSERT OR IGNORE INTO media_hidden_sources (post_id, blob_hash, occurrence) VALUES (?1, ?2, ?3)"
-        } else {
-            "DELETE FROM media_hidden_sources WHERE post_id = ?1 AND blob_hash = ?2 AND occurrence = ?3"
-        };
-        tx.execute(sql, params![post_id, hash, occurrence])?;
+        changed |= tx.execute(sql, params![post_id, hash, occurrence])? > 0;
     }
-    update_mirror_visibility(&tx, post_id)?;
-    requeue_mirrors(&tx, post_id);
+    if changed {
+        update_mirror_visibility(&tx, post_id)?;
+        requeue_mirrors(&tx, post_id);
+    }
     tx.commit()?;
     Ok(())
 }

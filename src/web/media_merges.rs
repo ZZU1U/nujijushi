@@ -106,6 +106,25 @@ pub(super) async fn action(
                 "Image restored to outgoing copies"
             }
         }
+        Some(action @ ("hide_archive" | "restore_archive")) => {
+            let archive_id = forms::field(&form, "archive_id")
+                .and_then(|id| id.parse().ok())
+                .ok_or_else(|| Error::invalid("Missing ZIP archive ID"))?;
+            let hidden = action == "hide_archive";
+            ws.app
+                .db
+                .call(move |conn| {
+                    crate::db::media_merges::set_archive_hidden(
+                        conn, post_id, archive_id, &version, hidden,
+                    )
+                })
+                .await?;
+            if hidden {
+                "ZIP contents hidden from outgoing copies"
+            } else {
+                "ZIP contents restored to outgoing copies"
+            }
+        }
         Some("undo_compression") => {
             let media_id = media_id(&form)?;
             ws.app

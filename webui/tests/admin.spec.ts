@@ -43,6 +43,28 @@ async function gallery(name: string, heights: number[]) {
   return path
 }
 
+async function archiveGallery(name: string) {
+  const path = join(directory, name)
+  await mkdir(path)
+  // No post.json here: per-file sidecars group the images into one post and
+  // carry the ZIP provenance that has to survive the local import.
+  await Promise.all([0, 1, 2].map(async (index) => {
+    const file = String(index + 1).padStart(3, '0') + '.png'
+    const meta = index === 1 || index === 2
+      ? { id: name, title: name, archive: 'pack.zip', archive_index: index + 1, entry: file }
+      : { id: name, title: name }
+    await writeFile(join(path, file), png(12, 30 + index * 20))
+    await writeFile(join(path, file + '.json'), JSON.stringify(meta))
+  }))
+  cli('import', path)
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    return Number(db.prepare('SELECT id FROM posts WHERE title = ?').get(name)?.id)
+  } finally {
+    db.close()
+  }
+}
+
 async function localPort() {
   const socket = createServer()
   return new Promise<number>((resolve, reject) => {
@@ -1108,6 +1130,78 @@ test('merge 1, 2, and 4, then hide the remaining image in place', async ({ page 
   await expect(tile.getByText('Hidden from outgoing copies', { exact: true })).toHaveCount(0)
   expect((await post()).outgoing_count).toBe(2)
   expect(documents()).toBe(1)
+})
+
+test('archive provenance badges hide and restore one whole ZIP in the saved gallery', async ({ page }) => {
+  const postId = await archiveGallery('Archive provenance gallery')
+  await signIn(page, '/posts/' + postId)
+  const detail: PostDetailPage = await (await page.request.get(base + '/api/v1/posts/' + postId)).json()
+  type Archive = PostDetailPage['gallery_archives'][number]
+  expect(detail.gallery_archives).toHaveLength(2)
+  const [first, second] = detail.gallery_archives
+  expect(first.name).toBe('pack.zip')
+  expect(second.name).toBe('pack.zip')
+  expect(first.id).not.toBe(second.id)
+  expect(first.count).toBe(1)
+  expect(second.count).toBe(1)
+  const archived = detail.media.filter((item) => item.archive_ids.length > 0)
+  const standalone = detail.media.find((item) => item.archive_ids.length === 0)!
+  expect(archived).toHaveLength(2)
+  const archivedMedia = (archive: Archive) =>
+    detail.media.find((item) => item.archive_ids.includes(archive.id))!
+  const tile = (item: Media) => page.locator(`.media-grid figure[data-media-id="${item.id}"]`)
+  const label = (archive: Archive) => `pack.zip (#${archive.id})`
+  const section = page.locator('#media-tools')
+  const row = (archive: Archive) => section.locator(`.gallery-archive[data-archive-id="${archive.id}"]`)
+  const hide = (archive: Archive) =>
+    row(archive).getByRole('button', { name: `Hide archive ${label(archive)} from outgoing copies` })
+  const restore = (archive: Archive) =>
+    row(archive).getByRole('button', { name: `Restore archive ${label(archive)} to outgoing copies` })
+
+  await expect(section.getByText('Archive controls affect outgoing copies only; original files stay in the archive.')).toBeVisible()
+  await expect(tile(archivedMedia(first)).locator('.artwork-archive')).toHaveText(label(first))
+  await expect(tile(archivedMedia(second)).locator('.artwork-archive')).toHaveText(label(second))
+  await expect(tile(standalone).locator('.artwork-archive')).toHaveCount(0)
+  for (const archive of [first, second]) {
+    await expect(row(archive)).toContainText('0 of 1 hidden')
+    await expect(hide(archive)).toBeVisible()
+    await expect(restore(archive)).toHaveCount(0)
+  }
+
+  const submitted = page.waitForRequest((request) => request.url().endsWith(`/api/v1/posts/${postId}/media`)
+    && request.method() === 'POST')
+  await hide(first).click()
+  const hideBody = new URLSearchParams((await submitted).postData() ?? '')
+  expect(hideBody.get('action')).toBe('hide_archive')
+  expect(hideBody.get('archive_id')).toBe(String(first.id))
+  expect(hideBody.get('gallery_version')).toBe(detail.gallery_version)
+  expect(hideBody.get('csrf')).toBeTruthy()
+  await expect(row(first)).toContainText('1 of 1 hidden')
+  await expect(restore(first)).toBeVisible()
+  await expect(hide(first)).toHaveCount(0)
+  await expect(row(first).getByRole('status')).toHaveText('ZIP contents hidden from outgoing copies')
+  await expect(tile(archivedMedia(first)).getByText('Hidden from outgoing copies')).toBeVisible()
+  await expect(tile(archivedMedia(second)).getByText('Hidden from outgoing copies')).toHaveCount(0)
+  await expect(tile(standalone).getByText('Hidden from outgoing copies')).toHaveCount(0)
+  await expect(row(second)).toContainText('0 of 1 hidden')
+  await expect(hide(second)).toBeVisible()
+
+  const hidden: PostDetailPage = await (await page.request.get(base + '/api/v1/posts/' + postId)).json()
+  expect(hidden.gallery_archives.find((archive) => archive.id === first.id)?.hidden_count).toBe(1)
+  expect(hidden.gallery_archives.find((archive) => archive.id === second.id)?.hidden_count).toBe(0)
+  const undone = page.waitForRequest((request) => request.url().endsWith(`/api/v1/posts/${postId}/media`)
+    && request.method() === 'POST')
+  await restore(first).click()
+  const restoreBody = new URLSearchParams((await undone).postData() ?? '')
+  expect(restoreBody.get('action')).toBe('restore_archive')
+  expect(restoreBody.get('archive_id')).toBe(String(first.id))
+  expect(restoreBody.get('gallery_version')).toBe(hidden.gallery_version)
+  expect(restoreBody.get('csrf')).toBeTruthy()
+  await expect(row(first)).toContainText('0 of 1 hidden')
+  await expect(hide(first)).toBeVisible()
+  await expect(restore(first)).toHaveCount(0)
+  await expect(tile(archivedMedia(first)).getByText('Hidden from outgoing copies')).toHaveCount(0)
+  await expect(tile(archivedMedia(first)).locator('.artwork-archive')).toHaveText(label(first))
 })
 
 for (const width of [390, 1440]) test('every admin screen fits a ' + width + 'px viewport', async ({ page }) => {

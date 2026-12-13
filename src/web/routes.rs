@@ -1987,6 +1987,7 @@ async fn post_page(
         merge_job,
         hidden,
         gallery_version,
+        (gallery_archives, archive_membership),
         outgoing,
         source_post_ids,
     ) = app
@@ -2013,6 +2014,7 @@ async fn post_page(
                 crate::db::media_merges::latest_job(conn, id)?,
                 crate::db::media_merges::hidden_positions(conn, id, &post.media)?,
                 crate::db::media_merges::edit_version(conn, id, &post.media)?,
+                crate::db::media_merges::gallery_archives(conn, id, &post.media)?,
                 crate::db::media_merges::outgoing(conn, post.clone())?,
                 crate::db::source_posts::for_saved_post(conn, id)?,
             ))
@@ -2209,6 +2211,10 @@ async fn post_page(
                 height: item.height,
                 kib: (item.bytes as f64 / 1024.0).round(),
                 hidden: hidden.binary_search(&position).is_ok(),
+                archive_ids: archive_membership
+                    .get(position)
+                    .cloned()
+                    .unwrap_or_default(),
                 can_select: can_merge && editable && hidden.binary_search(&position).is_err(),
                 can_compress: editable,
                 can_compress_video: item.is_video && local,
@@ -2286,6 +2292,7 @@ async fn post_page(
         }),
         media_total,
         media,
+        gallery_archives,
         can_merge,
         has_media_tools,
         merge_job: merge_job.as_ref().map(|job| job_view(job, now)),

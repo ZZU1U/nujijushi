@@ -146,7 +146,10 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
     let prefer_thumbnail = !post.has_full;
     let media: Vec<_> = post
         .media()
-        .filter_map(|media| resolve_media(media, now, prefer_thumbnail))
+        .enumerate()
+        .filter_map(|(index, media)| {
+            resolve_media(media, now, prefer_thumbnail).map(|item| (index + 1, item))
+        })
         .collect();
     if media.is_empty() {
         return Err(Error::other(
@@ -159,7 +162,7 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
     let mut notes = Vec::new();
     let mut thumbnail_only = false;
     let mut ordinal = 0usize;
-    for item in &media {
+    for (attachment, item) in media {
         thumbnail_only |= item.degraded;
         let start = ordinal + 1;
         let media_url = request_url(cfg, &item.url);
@@ -191,7 +194,7 @@ async fn fetch_post(cfg: &Config, reference: &PostRef) -> Result<NormalizedPost>
             let task_path = archive_path.clone();
             let task_name = archive_name.clone();
             let extracted = tokio::task::spawn_blocking(move || {
-                extract_archive(&task_path, &output, start, &task_name)
+                extract_archive(&task_path, &output, start, attachment, &task_name)
             })
             .await?;
             let _ = std::fs::remove_file(&archive_path);
@@ -338,6 +341,7 @@ fn extract_archive(
     archive: &Path,
     output: &Path,
     start: usize,
+    archive_index: usize,
     archive_name: &str,
 ) -> Result<ArchiveOutcome> {
     let file = std::fs::File::open(archive)?;
@@ -421,6 +425,7 @@ fn extract_archive(
                         serde_json::json!({
                             "num": start + outcome.files.len(),
                             "archive": archive_name,
+                            "archive_index": archive_index,
                             "entry": entry_name,
                         })
                         .to_string(),
@@ -827,7 +832,7 @@ mod tests {
         .unwrap();
         let output = dir.path().join("out");
         std::fs::create_dir(&output).unwrap();
-        let outcome = extract_archive(&archive, &output, 5, "pack.zip").unwrap();
+        let outcome = extract_archive(&archive, &output, 5, 2, "pack.zip").unwrap();
         let names: Vec<_> = outcome
             .files
             .iter()
@@ -840,6 +845,7 @@ mod tests {
         assert_eq!(outcome.skipped, 1, "the ../ entry is refused");
         let meta = outcome.files[0].meta.as_deref().unwrap();
         assert!(meta.contains("\"archive\":\"pack.zip\""), "{meta}");
+        assert!(meta.contains("\"archive_index\":2"), "{meta}");
         assert!(meta.contains("\"entry\":\"001.png\""), "{meta}");
     }
 

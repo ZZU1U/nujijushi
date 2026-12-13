@@ -576,7 +576,11 @@ async fn native_pawchive_extracts_zip_archives() {
             "path": "/aa/bb/pack.zip",
             "server": "https://n3.pawchive.pw"
         },
-        "attachments": []
+        "attachments": [{
+            "name": "pack.zip",
+            "path": "/cc/dd/pack.zip",
+            "server": "https://n3.pawchive.pw"
+        }]
     })];
     let server = TestServer::start(fixture).await;
     let home = tempfile::tempdir().unwrap();
@@ -589,9 +593,9 @@ async fn native_pawchive_extracts_zip_archives() {
     .await
     .unwrap();
     assert_eq!(outcome.created, 1);
-    assert_eq!(outcome.files, 2);
+    assert_eq!(outcome.files, 4);
     let post = stored_post(&state, "patreon_zip-post");
-    assert_eq!(post.media.len(), 2);
+    assert_eq!(post.media.len(), 4);
     assert_eq!(post.notes, None);
     let names: Vec<_> = post
         .media
@@ -599,6 +603,9 @@ async fn native_pawchive_extracts_zip_archives() {
         .map(|media| media.meta_json.as_deref().unwrap_or(""))
         .collect();
     assert!(names[0].contains("\"entry\":\"one.png\""), "{}", names[0]);
+    assert!(names[0].contains("\"archive_index\":1"));
+    assert!(names[2].contains("\"archive_index\":2"));
+    assert_eq!(post.media[0].blob_hash, post.media[2].blob_hash);
     assert!(
         names[1].contains("\"entry\":\"nested/two.png\""),
         "{}",

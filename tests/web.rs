@@ -5593,6 +5593,131 @@ async fn gapped_merge_visibility_and_outgoing_copies_use_the_same_gallery() {
 }
 
 #[tokio::test]
+async fn zip_gallery_visibility_is_reversible_and_keeps_the_source_media() {
+    use nujijushi::source::PostFile;
+    use serde_json::{Value, json};
+
+    let h = harness();
+    let folder = tempfile::tempdir().unwrap();
+    let mut post = NormalizedPost::new("pawchive", "zip-gallery");
+    let archive_entry = |index, entry| {
+        Some(json!({"archive": "pack.zip", "archive_index": index, "entry": entry}).to_string())
+    };
+    for (ordinal, (red, meta)) in [
+        (10, None),
+        (10, archive_entry(2, "duplicate.png")),
+        (20, archive_entry(2, "panel.png")),
+        (30, archive_entry(3, "other.png")),
+        (
+            40,
+            Some(json!({"archive": "old.zip", "entry": "old.png"}).to_string()),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = folder.path().join(format!("{ordinal}.png"));
+        image::RgbImage::from_pixel(8, 8, image::Rgb([red, 50, 30]))
+            .save(&path)
+            .unwrap();
+        post.files.push(PostFile {
+            path,
+            is_video: false,
+            sensitive: false,
+            meta,
+        });
+    }
+    let outcome = nujijushi::jobs::import_posts(&h.state, vec![post], None, None)
+        .await
+        .unwrap();
+    let path = format!("/posts/{}", outcome.post_ids[0]);
+    let edit = format!("{path}/media");
+    let source = format!("/sources/{}", outcome.source_post_ids[0]);
+    let original_source = h.page(&source).await;
+    let imported = h.page(&path).await;
+    let archives = imported["gallery_archives"].as_array().unwrap();
+    assert_eq!(archives.len(), 3);
+    let first = archives[0]["id"].as_u64().unwrap();
+    let second = archives[1]["id"].as_u64().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(archives[0]["name"], "pack.zip");
+    assert_eq!(archives[1]["name"], "pack.zip");
+    assert_eq!(archives[2]["name"], "old.zip");
+    assert_eq!(archives[0]["count"], 2);
+    let media = &imported["media"];
+    assert_eq!(media[0]["hash"], media[1]["hash"]);
+    assert_eq!(media[0]["archive_ids"], json!([]));
+    assert_eq!(media[1]["archive_ids"], json!([first]));
+    assert_eq!(media[3]["archive_ids"], json!([second]));
+
+    let response = h
+        .send(h.post(
+            &edit,
+            &format!(
+                "csrf={}&action=merge&gallery_version={}&sel_{}=on&sel_{}=on",
+                h.ws.csrf,
+                imported["gallery_version"].as_str().unwrap(),
+                media[2]["id"],
+                media[3]["id"],
+            ),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    h.run_worker_once().await;
+    let merged = h.page(&path).await;
+    assert_eq!(merged["media"][2]["archive_ids"], json!([first, second]));
+    assert_eq!(merged["outgoing_count"], 4);
+
+    let form = |action: &str, id, page: &Value| {
+        format!(
+            "csrf={}&action={action}&archive_id={id}&gallery_version={}",
+            h.ws.csrf,
+            page["gallery_version"].as_str().unwrap()
+        )
+    };
+    let invalid = h
+        .send(h.post(&edit, &form("hide_archive", 999, &merged)))
+        .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let hide = h
+        .send(h.post(&edit, &form("hide_archive", first, &merged)))
+        .await;
+    assert_eq!(hide.status(), StatusCode::OK);
+    let hidden = h.page(&path).await;
+    assert_eq!(hidden["gallery_archives"][0]["hidden_count"], 2);
+    assert_eq!(hidden["gallery_archives"][1]["hidden_count"], 0);
+    assert_eq!(hidden["media"][0]["hidden"], false);
+    assert_eq!(hidden["media"][1]["hidden"], true);
+    assert_eq!(hidden["media"][2]["hidden"], true);
+    assert_eq!(hidden["outgoing_count"], 2);
+    assert_eq!(h.page(&source).await, original_source);
+    let stale = h
+        .send(h.post(&edit, &form("restore_archive", first, &merged)))
+        .await;
+    assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+
+    let hide = h
+        .send(h.post(&edit, &form("hide_archive", second, &hidden)))
+        .await;
+    assert_eq!(hide.status(), StatusCode::OK);
+    let both_hidden = h.page(&path).await;
+    assert_ne!(both_hidden["gallery_version"], hidden["gallery_version"]);
+    assert_eq!(both_hidden["outgoing_count"], 2);
+    let restore = h
+        .send(h.post(&edit, &form("restore_archive", first, &both_hidden)))
+        .await;
+    assert_eq!(restore.status(), StatusCode::OK);
+    let restored = h.page(&path).await;
+    assert_eq!(restored["media"][1]["hidden"], false);
+    assert_eq!(restored["media"][2]["hidden"], true);
+    let restore = h
+        .send(h.post(&edit, &form("restore_archive", second, &restored)))
+        .await;
+    assert_eq!(restore.status(), StatusCode::OK);
+    assert_eq!(h.page(&path).await["outgoing_count"], 4);
+}
+
+#[tokio::test]
 async fn web_channels_require_a_verified_broadcast_destination_and_posting_rights() {
     use nujijushi::db::channels;
     use nujijushi::tg::{botapi::ChatInfo, transport::AdminStatus};

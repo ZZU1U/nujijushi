@@ -48,6 +48,14 @@ The post gallery loads full-resolution images as you scroll. Click an image to o
 
 When [local media retention](../operating/storage.md#local-media-retention) reclaims a file, its tile shows **Remote only** and still uses the local thumbnail. Click the thumbnail to open the full-size file from S3 or another configured restorable sink. This does not restore the post to local storage. If no enabled sink has a copy on record, the tile has no full-size link and shows a restore hint instead.
 
+### ZIP attachments in the gallery
+
+Media extracted from a [Pawchive ZIP](../importing/pawchive.md) is labeled with the ZIP name in the saved post's **Artwork** gallery. Use **Hide archive** to exclude all entries from that ZIP from outgoing copies, or **Restore archive** to include them again. Other attachments are left alone. If a merged tile contains an entry from a hidden ZIP, the whole tile stays out of outgoing copies until all of its hidden entries are restored or you undo the merge.
+
+This is the same visibility setting as hiding individual tiles: restoring a ZIP clears the hidden flags on its current entries, including ones you hid individually. Hiding neither deletes the extracted files nor changes the **Source archive** or anything already posted to Telegram. Restoring does not download or unpack the ZIP again. The ZIP itself is not stored, and hiding it does not reclaim disk space.
+
+On older imports, ZIPs with the same filename may appear as one group. Re-import from Pawchive if you need to distinguish them.
+
 ## Importing
 
 The import box accepts one URL or server folder per line. By default it creates saved posts, without queueing them unless you choose a channel under **After import**. **Queue priority** controls their order in that channel and is disabled until you select one. **Reuse an active import target** returns the existing job instead of starting the same target twice.
