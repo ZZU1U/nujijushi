@@ -7,6 +7,7 @@ import {
 } from './api'
 import { Actions, ActionForm, useActions, PageLink } from './ui'
 import { NavUnderline, useNavUnderline } from './components/NavUnderline'
+import { Notice } from './components/Notice'
 import { Resource } from './resource'
 import { apiUrl, appPath, appUrl } from './paths'
 import { ACTION } from './labels'
@@ -320,7 +321,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
         <span>This admin is built for a desktop screen.</span>
         <a href={appUrl('/app')}>Open the mobile app →</a>
       </aside>
-      {notice && <div className="admin-notice" role="status">{notice}<button className="small ghost" onClick={() => setNotice('')}>Dismiss</button></div>}
+      {notice && <Notice className="admin-notice" onDismiss={() => setNotice('')}>{notice}</Notice>}
       <main id="main" key={pathname} ref={mainRef} tabIndex={-1}><Screen path={path} grids={grids.current} /></main>
       <div className="visually-hidden" role="status">{announcement}</div>
       <footer className="foot">nujijushi · local archive · publishes to Telegram via the Bot API</footer>
