@@ -1753,6 +1753,23 @@ test('the archive grid caches thumbnails and the post gallery loads full-resolut
 }, thumbnailPath)).toBe(200)
 })
 
+test('the gallery opens a full-size preview in place', async ({ page }) => {
+  const postId = await browserPost('In-place viewer', [12, 13])
+  await signIn(page, '/posts/' + postId)
+
+  const first = page.getByRole('link', { name: 'Open image 1 at full size' })
+  await first.click()
+  const dialog = page.getByRole('dialog', { name: 'Artwork preview' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('1 / 2')
+
+  await page.keyboard.press('ArrowRight')
+  await expect(dialog).toContainText('2 / 2')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(first).toBeFocused()
+})
+
 test('a long post gallery uses the space below the editor without losing the footer details', async ({ page }) => {
   // Enough tiles to wrap below the sidebar even when it grows with more
   // channels, caption boxes or a larger primary action.

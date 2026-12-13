@@ -48,6 +48,7 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
   const desktopMotion = useDesktopMotion()
   const [compression, setCompression] = useState<Compression>()
   const [open, setOpen] = useState<number>()
+  const [viewing, setViewing] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [dragTarget, setDragTarget] = useState<number>()
   const dragging = useRef<number>(undefined)
@@ -188,6 +189,7 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
           onDragEnd={endDrag}>
           <div className="artwork-tile">
             <GalleryPreview item={item} position={index + 1} thumbnailsOnly={thumbnailsOnly}
+              onOpen={() => setViewing(index)}
               onRevealed={desktopMotion && reveal?.id === item.id ? () => {
                 setCompression((current) => current === compression ? undefined : current)
               } : undefined} />
@@ -260,6 +262,7 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
             <p className="hint">Full-size file unavailable · try: nujijushi storage restore --post {post.id}</p>}
         </figure>)}
       </div>}
+    <ImageViewer items={ordered} index={viewing} onChange={setViewing} onClose={() => setViewing(null)} />
     <dl className="facts post-gallery-facts">
       {post.artist && <><dt>Artist</dt><dd>{post.artist_url
         ? <a href={externalUrl(post.artist_url)} target="_blank">{post.artist}</a> : post.artist}</dd></>}
@@ -279,8 +282,86 @@ function ArtworkIcon({ name }: { name: keyof typeof artworkIconPaths }) {
   </svg>
 }
 
-function GalleryPreview({ item, position, thumbnailsOnly, onRevealed }: {
-  item: Media; position: number; thumbnailsOnly: boolean; onRevealed?: () => void
+function ImageViewer({ items, index, onChange, onClose }: {
+  items: Media[]
+  index: number | null
+  onChange: (index: number) => void
+  onClose: () => void
+}) {
+  const body = useRef<HTMLDivElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const open = index != null
+
+  useEffect(() => {
+    if (!open) return
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    closeButton.current?.focus()
+    return () => {
+      document.body.style.overflow = previous
+      opener.current?.focus()
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open || index == null) return
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      } else if (event.key === 'ArrowLeft' && index > 0) {
+        event.preventDefault()
+        onChange(index - 1)
+      } else if (event.key === 'ArrowRight' && index < items.length - 1) {
+        event.preventDefault()
+        onChange(index + 1)
+      } else if (event.key === 'Tab' && body.current) {
+        const focusable = [...body.current.querySelectorAll<HTMLElement>('button, a[href]')]
+          .filter((element) => !element.hasAttribute('disabled'))
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (!first || !last) return
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+    }
+    document.addEventListener('keydown', key)
+    return () => document.removeEventListener('keydown', key)
+  }, [open, index, items.length, onChange, onClose])
+
+  if (index == null) return null
+  const item = items[index]
+  if (!item) return null
+  const mediaUrl = appUrl('/media/' + item.hash)
+  return <div className="image-viewer" role="dialog" aria-modal="true" aria-label="Artwork preview">
+    <div className="image-viewer-backdrop" onClick={onClose} />
+    <div className="image-viewer-body" ref={body}>
+      <button ref={closeButton} type="button" className="image-viewer-close" aria-label="Close preview" onClick={onClose}>×</button>
+      {index > 0 && <button type="button" className="image-viewer-prev" aria-label="Previous image"
+        onClick={() => onChange(index - 1)}>‹</button>}
+      {item.is_video
+        ? <video className="image-viewer-media" src={mediaUrl} controls autoPlay={false} />
+        : <img className="image-viewer-media" src={mediaUrl} alt="" draggable={false} />}
+      {index < items.length - 1 && <button type="button" className="image-viewer-next" aria-label="Next image"
+        onClick={() => onChange(index + 1)}>›</button>}
+      <div className="image-viewer-bar">
+        <span>{index + 1} / {items.length}</span>
+        <span>{item.width}×{item.height} · {item.kib} KiB</span>
+        <a href={mediaUrl} target="_blank" rel="noopener noreferrer">Open original in new tab ↗</a>
+      </div>
+    </div>
+  </div>
+}
+
+function GalleryPreview({ item, position, thumbnailsOnly, onRevealed, onOpen }: {
+  item: Media; position: number; thumbnailsOnly: boolean; onRevealed?: () => void; onOpen?: () => void
 }) {
   const image = useRef<HTMLImageElement>(null)
   const mediaUrl = appUrl('/media/' + item.hash)
@@ -292,7 +373,11 @@ function GalleryPreview({ item, position, thumbnailsOnly, onRevealed }: {
     const preview = <Thumbnail hash={item.thumb} {...dimensions} alt="" draggable={false} />
     return <div className="artwork-tile-media remote-only" data-remote-only>
       {item.can_open_full_size ? <a href={mediaUrl} target="_blank" rel="noopener noreferrer" draggable={false}
-        aria-label={openLabel}>{preview}</a> : preview}
+        aria-label={openLabel} onClick={(event) => {
+          if (!onOpen || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return
+          event.preventDefault()
+          onOpen()
+        }}>{preview}</a> : preview}
       <span className="media-remote-badge">Remote only</span>
     </div>
   }
@@ -300,7 +385,12 @@ function GalleryPreview({ item, position, thumbnailsOnly, onRevealed }: {
     return <video controls preload="none" poster={thumbnailUrl(item.thumb)} src={mediaUrl} />
   }
   return <>
-    <a href={mediaUrl} target="_blank" rel="noopener noreferrer" draggable={false} aria-label={openLabel}>
+    <a href={mediaUrl} target="_blank" rel="noopener noreferrer" draggable={false} aria-label={openLabel}
+      onClick={(event) => {
+        if (!onOpen || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return
+        event.preventDefault()
+        onOpen()
+      }}>
       {thumbnailsOnly
         ? <Thumbnail ref={image} hash={item.thumb} {...dimensions} alt="" draggable={false} />
         : <img ref={image} loading="lazy" decoding="async" src={mediaUrl} {...dimensions} alt="" draggable={false} />}
