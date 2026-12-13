@@ -43,7 +43,7 @@ Sensitive posts are hidden from guests unless `[access] allow_nsfw_browse = true
 
 Use **Save changes** in **Details** to update the post and its manual tags. **Captions** refreshes on the same page using the saved details and tags.
 
-Tap **Artist archive** on a post with an identified artist to see their **Saved posts** or switch to **Source archive**. In **Artist accounts**, use **Link artist account** to browse several accounts for the same artist together (for example Pixiv and FANBOX). Linking is manual and reversible; see [Link artist accounts](admin-ui.md#link-artist-accounts). This is admin-only and does not change the guest catalogue.
+Tap **Artist archive** on a post with an identified artist to see their **Saved posts**, search and filter them, or open **Source archive** from the feed heading. In **Artist accounts**, use **Link artist account** to browse several accounts for the same artist together (for example Pixiv and FANBOX). Linking is manual and reversible; see [Link artist accounts](admin-ui.md#link-artist-accounts). This is admin-only and does not change the guest catalogue.
 
 The **Artists** tab also has **Create artist** for a name-only manual artist. Its page then adds watched sources; imported accounts can be linked later without moving posts, queues, or tags. All watched sources on the page check independently. A source only imports posts: each post keeps its own source account, so link that account to browse it under the manual artist. Artist tags stay on imported accounts; a manual artist has no tag editor.
 

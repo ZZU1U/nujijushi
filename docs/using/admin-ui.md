@@ -34,7 +34,7 @@ The card's **AI** capsule slot identifies posts with the `ai_generated` tag; the
 
 Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
 
-Open **Artist archive** on a post with an identified artist. **Saved posts** includes sent and rejected entries, which the main grid hides by default. **Source archive** lists captured source records separately, including ones without a saved post.
+Open **Artist archive** on a post with an identified artist. **Saved posts** includes sent and rejected entries, which the main grid hides by default, and has its own search, tag and **Filters** row plus a **Capsule/Labels** switch for the card status. **Source archive** lists captured source records separately, including ones without a saved post.
 
 The platform and account ID under the artist's name, and the **Open profile** links in **Artist accounts**, are attribution: they show where the artwork came from and link to the original page. They are not watched sources, which are listed separately.
 
@@ -42,7 +42,7 @@ The platform and account ID under the artist's name, and the **Open profile** li
 
 If an artist posts on several sites, open **Artist accounts** on their archive page and use **Link artist account**. Search by name, handle, source, account ID, or profile URL, then check the source and identity before linking. The account needs to be known to the archive, but it doesn't need to have saved posts: an archive-only import with an identified artist is enough.
 
-Opening any linked account shows the group's **Saved posts** and **Source archive** together, with each entry's original source. Matching names never link accounts automatically. Use **Unlink** to take an account out of the group. If an account is already in a different group, unlink it there before adding it here. Linking and unlinking do not change post attribution, artist tags, recurring-media rules, or queues.
+Opening any linked account shows the group's **Saved posts**, with each entry's original source; **Source archive** is one link away in the feed heading. Matching names never link accounts automatically. Use **Unlink** to take an account out of the group. If an account is already in a different group, unlink it there before adding it here. Linking and unlinking do not change post attribution, artist tags, recurring-media rules, or queues.
 
 The post gallery loads full-resolution images as you scroll. Click an image to open it in an in-page preview; arrows move through the gallery, Escape or the backdrop closes it, and **Open original in new tab** is there when you need the file itself. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the preview. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
