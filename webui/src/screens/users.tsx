@@ -3,6 +3,7 @@ import type { UsersPage } from '../api'
 import { Badge } from '../components/Badge'
 import { DataTable, type Column } from '../components/DataTable'
 import { InfoTip } from '../components/InfoTip'
+import { PageHeader } from '../components/PageHeader'
 import { ActionForm } from '../ui'
 import { formatDateTime } from '../time'
 import { roleLabel } from '../labels'
@@ -50,18 +51,16 @@ export function Users({ data }: { data: UsersPage }) {
       || user.role.includes(needle)
       || user.db_role.includes(needle))
     : data.users
-  return <section className="panel">
-    <div className="panel-heading">
-      <h2>Bot users</h2>
-      <InfoTip label="How bot access works">
+  return <>
+    <PageHeader title="Bot users" info={<InfoTip label="How bot access works">
         <p>
           Admins come from <code>[access] admins</code> in <code>config.toml</code> (or <code>$NUJIJUSHI_ADMINS</code>)
           and cannot be demoted here. Everyone else is a row in the <code>users</code> table.
         </p>
         <p>Guests only get what the <code>allow_*</code> switches permit — import by default.</p>
         <p><b>today (UTC)</b> counts bot imports and queue actions against the configured daily quotas; admins are exempt.</p>
-      </InfoTip>
-    </div>
+      </InfoTip>} />
+    <section className="panel">
     <form className="filters" role="search" onSubmit={(event) => event.preventDefault()}>
       <input type="search" aria-label="Search users" placeholder="name, @handle or id" value={query}
         onChange={(event) => setQuery(event.target.value)} />
@@ -69,5 +68,6 @@ export function Users({ data }: { data: UsersPage }) {
     </form>
     <DataTable label="Bot users" rows={users} columns={columns} rowKey={(user) => user.tg_id}
       empty={<p className="hint">{needle ? 'No users match this search.' : 'Nobody has messaged the bot yet.'}</p>} />
-  </section>
+    </section>
+  </>
 }

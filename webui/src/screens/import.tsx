@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ActionForm, TextArea, TextField, PageLink } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { InfoTip } from '../components/InfoTip'
+import { PageHeader } from '../components/PageHeader'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
 import { SwitchField } from '../components/Switch'
 import type { ImportPage } from '../api'
@@ -13,42 +14,39 @@ export function Import({ data }: { data: ImportPage }) {
   const [channel, setChannel] = useState('')
   const createSavedPost = data.create_saved_post !== false
   return <>
+    <PageHeader title="Import artwork" info={<InfoTip label="Import targets and options">
+      <p>
+        One target per line: a post URL (<code>https://www.pixiv.net/artworks/…</code>,
+        <code>https://www.patreon.com/posts/…</code>, <code>https://pawchive.pw/…/post/…</code>,
+        <code>https://x.com/user/status/…</code>) or a folder on the server. Cookies are read from
+        <code>{cookies}</code> when a site needs them.
+      </p>
+      <p>
+        Patreon post links import natively and fall back to gallery-dl automatically; a Patreon
+        creator page downloads through gallery-dl. Use <b>Watched sources</b> to follow a creator.
+      </p>
+      <p>
+        Pawchive post links import natively. A Pawchive creator page downloads every post through
+        gallery-dl; use <b>Watched sources</b> to follow a creator instead.
+      </p>
+      {createSavedPost ? (
+        <p>
+          Pick a channel under <b>After import</b> to queue the new posts there when the import
+          finishes; <b>Queue priority</b> orders them. Without a channel, saved posts aren't queued.
+        </p>
+      ) : (
+        <p>
+          Saved posts are off, so imports archive the source and its media without creating a
+          saved post and import-and-queue is unavailable.
+        </p>
+      )}
+      <p>
+        {parallel} import{parallel === 1 ? '' : 's'} {parallel === 1 ? 'runs' : 'run'} in parallel
+        {waiting > 0 ? ', ' + waiting + ' waiting' : ''}. Raise <code>[import] max_concurrent</code> to
+        run more at once — gallery-dl is network and disk heavy, so more is not always faster.
+      </p>
+    </InfoTip>} />
     <section className="panel">
-      <div className="panel-heading">
-        <h2>Import artwork</h2>
-        <InfoTip label="Import targets and options">
-          <p>
-            One target per line: a post URL (<code>https://www.pixiv.net/artworks/…</code>,
-            <code>https://www.patreon.com/posts/…</code>, <code>https://pawchive.pw/…/post/…</code>,
-            <code>https://x.com/user/status/…</code>) or a folder on the server. Cookies are read from
-            <code>{cookies}</code> when a site needs them.
-          </p>
-          <p>
-            Patreon post links import natively and fall back to gallery-dl automatically; a Patreon
-            creator page downloads through gallery-dl. Use <b>Watched sources</b> to follow a creator.
-          </p>
-          <p>
-            Pawchive post links import natively. A Pawchive creator page downloads every post through
-            gallery-dl; use <b>Watched sources</b> to follow a creator instead.
-          </p>
-          {createSavedPost ? (
-            <p>
-              Pick a channel under <b>After import</b> to queue the new posts there when the import
-              finishes; <b>Queue priority</b> orders them. Without a channel, saved posts aren't queued.
-            </p>
-          ) : (
-            <p>
-              Saved posts are off, so imports archive the source and its media without creating a
-              saved post and import-and-queue is unavailable.
-            </p>
-          )}
-          <p>
-            {parallel} import{parallel === 1 ? '' : 's'} {parallel === 1 ? 'runs' : 'run'} in parallel
-            {waiting > 0 ? ', ' + waiting + ' waiting' : ''}. Raise <code>[import] max_concurrent</code> to
-            run more at once — gallery-dl is network and disk heavy, so more is not always faster.
-          </p>
-        </InfoTip>
-      </div>
       <ActionForm action="/import" fields={{ targets }} dirtyGuard onSaved={(result) => {
         if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
       }}>
