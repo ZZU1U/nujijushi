@@ -1,19 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, expired, friendly, type Card, type CardsPage, type PostsPage } from '../api'
 import { Actions, ActionForm, useActions, PageLink } from '../ui'
-import { AiGeneratedBadge } from '../components/AiGenerated'
-import { Badge } from '../components/Badge'
-import { StatusBadge } from '../components/StatusBadge'
+import { PostCard } from '../components/PostCard'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { TagAutocomplete } from '../components/TagAutocomplete'
-import { Thumbnail } from '../components/Thumbnail'
-import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
 import RubberSegment from '../admin-ui/react-bits/RubberSegment'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
-import { formatShortDateTime } from '../time'
 import { plural } from '../utils'
-import { ACTION, postStateLabel, ratingLabel } from '../labels'
-import { channelPath } from '../routes'
+import { ACTION, postStateLabel } from '../labels'
 
 export interface GridSnapshot {
   page: PostsPage
@@ -35,45 +29,6 @@ const aiOptions = [
 function filtersAt(path: string) {
   const search = new URL(path, location.origin).searchParams
   return Object.fromEntries(filterNames.map((name) => [name, search.get(name) ?? ''])) as Record<FilterName, string>
-}
-
-function PostCard({ card, setup, selected, select }: {
-  card: Card; setup: boolean; selected: boolean; select: () => void
-}) {
-  const label = 'Select post #' + card.id
-  const inputId = 'post-pick-' + card.id
-  return <article data-post-card={card.id} className={'card post' + (card.delivered ? ' pushed' : '')}>
-    <input type={setup ? 'radio' : 'checkbox'} id={inputId} className="pick" aria-label={label}
-      data-post-pick="" checked={selected} onChange={select} />
-    <label className="post-pick-area" htmlFor={inputId} aria-hidden="true" />
-    <div className="thumb">
-      {card.thumb
-        ? card.nsfw
-          ? <SensitiveThumbnail key={card.thumb} hash={card.thumb} postId={card.id} />
-          : <Thumbnail hash={card.thumb} alt="" />
-        : <span className="noimg">No media</span>}
-      {card.media_count > 1 && <span className="count">{card.media_count}</span>}
-      {card.nsfw && <Badge tone="red" className="corner">NSFW</Badge>}
-      {card.ai_generated && <AiGeneratedBadge className="ai-corner" />}
-    </div>
-    <div className="meta">
-      <div className="row">
-        <PageLink className="post-link" href={'/posts/' + card.id} aria-label={'Open post #' + card.id}>#{card.id}</PageLink>
-        <StatusBadge state={card.state} />
-        {card.queue_badges.map((badge) => <PageLink key={badge.channel_id}
-          className={'post-link badge ' + (badge.class === 'sent' ? 'green' : badge.class === 'unknown' ? 'amber' : '')}
-          href={channelPath(badge.channel_id, '/queue')} title={'Open the ' + badge.channel + ' queue'}>
-          {badge.label} · {badge.channel}
-        </PageLink>)}
-        <Badge>{ratingLabel(card.rating)}</Badge>
-        {card.submitter_guest && <span className="badge amber" title={'submitted through Telegram by ' + card.submitter + ', who is not an admin'}>Via {card.submitter}</span>}
-      </div>
-      <div className="hint">{card.artist}</div>
-      <div className="snippet">{card.snippet}</div>
-      {card.tags.length > 0 && <div className="post-card-tags">{card.tags.map((tag) => <PageLink key={tag.name} href={tag.url}>#{tag.name}</PageLink>)}</div>}
-      <div className="hint">{card.source} · {formatShortDateTime(card.imported_at)}</div>
-    </div>
-  </article>
 }
 
 export function Posts({ path, snapshots }: { path: string; snapshots: Map<string, GridSnapshot> }) {
