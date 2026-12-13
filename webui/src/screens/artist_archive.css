@@ -39,7 +39,7 @@
 .artist-archive-tabs a[aria-current] { border-bottom-color: var(--accent); }
 .artist-archive-gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--post-grid-min)), 1fr));
   gap: .75rem;
 }
 .artist-feed-head {

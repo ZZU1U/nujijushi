@@ -12,7 +12,7 @@ Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, 
 
 ## Settings
 
-**Settings** has five anchored sections: **Defaults** (the default queue channel), **This browser** (the thumbnail preference), **Storage usage**, **Maintenance** (pending mirror uploads, mirrored-media reclamation, and undo-history cleanup), and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant section directly.
+**Settings** has five anchored sections: **Defaults** (the default queue channel), **This browser** (the thumbnail preference and post grid density), **Storage usage**, **Maintenance** (pending mirror uploads, mirrored-media reclamation, and undo-history cleanup), and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant section directly.
 
 Archive defaults need **Save defaults**. Browser preferences apply immediately and are stored in this browser only. When a storage sink is configured, use **Maintenance → Pending uploads** rather than the dashboard to queue mirror uploads; follow the result via **View storage jobs**. Other maintenance actions also run as background jobs. System groups build, scheduler, Telegram, access, storage and instance details into cards and never prints tokens or proxy credentials.
 
@@ -45,6 +45,8 @@ If an artist posts on several sites, open **Artist accounts** on their archive p
 Opening any linked account shows the group's **Saved posts**, with each entry's original source; **Source archive** is one link away in the feed heading. Matching names never link accounts automatically. Use **Unlink** to take an account out of the group. If an account is already in a different group, unlink it there before adding it here. Linking and unlinking do not change post attribution, artist tags, recurring-media rules, or queues.
 
 The post gallery loads full-resolution images as you scroll. Click an image to open it in an in-page preview; arrows move through the gallery, Escape or the backdrop closes it, and **Open original in new tab** is there when you need the file itself. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the preview. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
+
+**Settings → Post grid density** controls how many cards fit per row in Posts and artist archives: **Compact** fits the most, **Standard** is the default, and **Large** gives each card the most space. The setting is stored in this browser only and applies immediately.
 
 When [local media retention](../operating/storage.md#local-media-retention) reclaims a file, its tile shows **Remote only** and still uses the local thumbnail. Click the thumbnail to preview it in the page; the preview's **Open original in new tab** reads the full-size file from S3 or another configured restorable sink. This does not restore the post to local storage. If no enabled sink has a copy on record, the tile has no preview and shows a restore hint instead.
 

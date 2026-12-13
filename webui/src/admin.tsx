@@ -9,6 +9,7 @@ import { Actions, ActionForm, useActions, PageLink } from './ui'
 import { NavUnderline, useNavUnderline } from './components/NavUnderline'
 import { Notice } from './components/Notice'
 import { Resource } from './resource'
+import { useGridDensity } from './preferences'
 import { apiUrl, appPath, appUrl } from './paths'
 import { ACTION } from './labels'
 import { ArtistArchive } from './screens/artist_archive'
@@ -338,6 +339,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
 
 function Admin() {
   const [session, setSession] = useState<Session>()
+  const [gridDensity] = useGridDensity()
   const [loading, setLoading] = useState(appPath(location.pathname) !== '/login')
   const [error, setError] = useState('')
   const signOut = useCallback((path: string) => {
@@ -355,6 +357,7 @@ function Admin() {
     return () => controller.abort()
   }, [signOut])
   useEffect(() => { document.body.classList.toggle('login-body', !session && !loading && !error) }, [session, loading, error])
+  useEffect(() => { document.documentElement.dataset.postGrid = gridDensity }, [gridDensity])
   if (loading) return <main>Loading nujijushi…</main>
   if (error) return <main role="alert">{error} <button onClick={() => location.reload()}>Retry</button></main>
   if (session) return <Workspace session={session} signOut={signOut} />

@@ -814,6 +814,27 @@ test('settings groups its sections and jumps between them', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'System', exact: true })).toBeInViewport()
 })
 
+test('post grid density is a per-browser setting', async ({ page }) => {
+  for (let index = 1; index <= 5; index += 1) await browserPost('Grid density ' + index, [19])
+  await signIn(page, '/settings')
+  const density = page.getByRole('combobox', { name: 'Post grid density' })
+  await density.selectOption('large')
+  await page.reload()
+  await expect(density).toHaveValue('large')
+  await expect(page.locator('html')).toHaveAttribute('data-post-grid', 'large')
+
+  await page.goto(base + '/posts?search=Grid+density')
+  await expect(page.locator('[data-post-card]')).toHaveCount(5)
+  await expect.poll(() => page.locator('.grid').evaluate((grid) =>
+    getComputedStyle(grid).gridTemplateColumns.split(' ').length)).toBe(3)
+
+  await page.goto(base + '/settings')
+  await page.getByRole('combobox', { name: 'Post grid density' }).selectOption('compact')
+  await page.goto(base + '/posts?search=Grid+density')
+  await expect.poll(() => page.locator('.grid').evaluate((grid) =>
+    getComputedStyle(grid).gridTemplateColumns.split(' ').length)).toBe(5)
+})
+
 test('settings keeps numeric fields compact and centers the shared switch thumb', async ({ page }) => {
   await signIn(page, '/settings')
   const numbers = page.getByRole('spinbutton')

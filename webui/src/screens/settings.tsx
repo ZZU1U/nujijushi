@@ -9,7 +9,7 @@ import {
   api, expired, friendly,
   type CleanupPreview, type Job, type PrunePreview, type RejectedMediaPreview, type SettingsPage, type SystemInfo,
 } from '../api'
-import { useThumbnailsOnly } from '../preferences'
+import { useGridDensity, useThumbnailsOnly, type GridDensity } from '../preferences'
 import { plural } from '../utils'
 import { jobStateLabel } from '../labels'
 import { formatDateTime, formatShortDateTime } from '../time'
@@ -29,6 +29,7 @@ const sections = [
 export function Settings({ data }: { data: SettingsPage }) {
   const { channels, default_channel, system } = data
   const [thumbnailsOnly, setThumbnailsOnly] = useThumbnailsOnly()
+  const [gridDensity, setGridDensity] = useGridDensity()
   return <>
     <div className="settings-toolbar">
       <h1>Settings</h1>
@@ -59,15 +60,25 @@ export function Settings({ data }: { data: SettingsPage }) {
       <section className="panel settings-section" id="appearance">
         <div className="panel-heading">
           <h2>This browser</h2>
-          <InfoTip label="About media previews">
+          <InfoTip label="About browser preferences">
             <p>Keeps full-resolution media unloaded in the post gallery; click a preview to open the
               original when needed.</p>
+            <p>The post grid density controls how many cards fit per row in Posts and artist archives.</p>
             <p>This preference is stored in this browser, not in the archive.</p>
           </InfoTip>
         </div>
         <div className="setting-row">
           <strong>{thumbnailPreference}</strong>
           <Switch checked={thumbnailsOnly} onChange={setThumbnailsOnly} ariaLabel={thumbnailPreference} />
+        </div>
+        <div className="setting-row">
+          <strong>Post grid density</strong>
+          <select aria-label="Post grid density" value={gridDensity}
+            onChange={(event) => setGridDensity(event.target.value as GridDensity)}>
+            <option value="compact">Compact</option>
+            <option value="standard">Standard</option>
+            <option value="large">Large</option>
+          </select>
         </div>
       </section>
     </div>
