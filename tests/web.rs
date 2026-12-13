@@ -3184,6 +3184,194 @@ async fn mirrored_media_reclamation_rejects_invalid_limits_and_missing_sinks() {
 }
 
 #[tokio::test]
+async fn rejected_media_cleanup_keeps_rejection_and_only_reclaims_unreferenced_media() {
+    use nujijushi::db::{media_merges, posts, queue, tags};
+    use nujijushi::jobs::worker::JobWorker;
+    use nujijushi::queue::lease;
+    use nujijushi::source::PostFile;
+
+    let h = harness();
+    let panel = |red| {
+        encode_image(
+            image::RgbImage::from_pixel(8, 8, image::Rgb([red, 50, 30])),
+            image::ImageFormat::Png,
+        )
+    };
+    let (shared, unique, independent) = (panel(10), panel(20), panel(30));
+    let approved = archive_test_images(&h.state, "local", "keep", &[(&shared, "png")]);
+    let rejected = archive_test_images(
+        &h.state,
+        "local",
+        "refuse",
+        &[(&shared, "png"), (&unique, "png"), (&independent, "png")],
+    );
+    let orphan = h.state.blobs.ingest_bytes(&panel(40), "png").unwrap();
+    let independent_path = h._dir.path().join("independent.png");
+    std::fs::write(&independent_path, &independent).unwrap();
+    let mut import = NormalizedPost::new("local", "independent");
+    import.files.push(PostFile {
+        path: independent_path,
+        is_video: false,
+        sensitive: false,
+        meta: None,
+    });
+    let mut archive_only = h.state.clone();
+    Arc::make_mut(&mut archive_only.cfg).create_saved_post = false;
+    let imported = nujijushi::jobs::import_posts(&archive_only, vec![import], None, None)
+        .await
+        .unwrap();
+    assert!(imported.post_ids.is_empty());
+
+    let channel = h.add_channel().await;
+    let (original, version, queue_id) = h
+        .state
+        .db
+        .with(|conn| {
+            posts::set_state(conn, approved, PostState::Approved)?;
+            let queue_id = queue::enqueue_new(conn, rejected, channel.id, 0)?.unwrap();
+            let original = posts::get(conn, rejected)?;
+            let version = media_merges::edit_version(conn, rejected, &original.media)?;
+            Ok((original, version, queue_id))
+        })
+        .unwrap();
+    nujijushi::jobs::create_merge_media_job(
+        &h.state,
+        rejected,
+        vec![original.media[0].id, original.media[1].id],
+        version,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let worker = JobWorker::new(h.state.clone());
+    assert_eq!(worker.drain().await.unwrap(), 1);
+    let merged = h
+        .state
+        .db
+        .with(|conn| {
+            posts::set_state(conn, rejected, PostState::Rejected)?;
+            tags::add_manual(conn, rejected, &["keep_verdict".to_owned()])?;
+            posts::get(conn, rejected)
+        })
+        .unwrap();
+    let detail = format!("/posts/{rejected}");
+    let source = h.page(&detail).await["source_post_ids"][0]
+        .as_i64()
+        .unwrap();
+    let endpoint = "/storage/rejected-media";
+    let preview = h.page(endpoint).await;
+    assert_eq!(preview["posts"], 1);
+    let valid = format!(
+        "csrf={}&revision={}",
+        h.ws.csrf,
+        preview["revision"].as_str().unwrap()
+    );
+    assert_eq!(
+        h.send(h.post(endpoint, "csrf=bad&revision=bad"))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        h.send(h.post(endpoint, &format!("csrf={}&revision=invalid", h.ws.csrf)))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // A changed verdict must invalidate the preview, no matter when the job runs.
+    let stale = h.send(h.post(endpoint, &valid)).await;
+    assert_eq!(stale.status(), StatusCode::ACCEPTED);
+    let job_id = Harness::json(&stale)["job_ids"][0].as_i64().unwrap();
+    h.state
+        .db
+        .with(|conn| posts::set_state(conn, rejected, PostState::Approved))
+        .unwrap();
+    assert_eq!(worker.drain().await.unwrap(), 1);
+    let failed = h.page(&format!("/jobs/{job_id}/status")).await;
+    assert_eq!(failed["state"], "failed");
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("Preview it again")
+    );
+    assert_eq!(h.page(&detail).await["media"].as_array().unwrap().len(), 2);
+
+    h.state
+        .db
+        .with(|conn| posts::set_state(conn, rejected, PostState::Rejected))
+        .unwrap();
+    let preview = h.page(endpoint).await;
+    let valid = format!(
+        "csrf={}&revision={}",
+        h.ws.csrf,
+        preview["revision"].as_str().unwrap()
+    );
+    assert!(
+        lease::acquire(&h.state, queue_id, channel.tg_id.clone())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let blocked = h.send(h.post(endpoint, &valid)).await;
+    let job_id = Harness::json(&blocked)["job_ids"][0].as_i64().unwrap();
+    assert_eq!(worker.drain().await.unwrap(), 1);
+    let failed = h.page(&format!("/jobs/{job_id}/status")).await;
+    assert_eq!(failed["state"], "failed");
+    assert!(failed["message"].as_str().unwrap().contains("current send"));
+    assert_eq!(h.page(&detail).await["media"].as_array().unwrap().len(), 2);
+    lease::release(&h.state, queue_id).await.unwrap();
+
+    let accepted = h.send(h.post(endpoint, &valid)).await;
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    let job_id = Harness::json(&accepted)["job_ids"][0].as_i64().unwrap();
+    assert_eq!(
+        h.page("/settings").await["rejected_media_job"]["id"],
+        job_id
+    );
+    assert_eq!(worker.drain().await.unwrap(), 1);
+    assert_eq!(h.job_state(job_id).await, "done");
+    let post = h.page(&detail).await;
+    assert_eq!(post["post"]["state"], "rejected");
+    assert_eq!(post["post"]["manual_tags"], "keep_verdict");
+    assert_eq!(post["media"], serde_json::json!([]));
+    assert_eq!(post["source_post_ids"][0], source);
+    assert_eq!(
+        h.page(&format!("/sources/{source}")).await["saved_post_ids"][0],
+        rejected
+    );
+    assert_eq!(h.page(endpoint).await["posts"], 0);
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| queue::get(conn, queue_id))
+            .unwrap()
+            .state,
+        QueueState::Skipped
+    );
+
+    let exists = |ordinal: usize| {
+        let item = &original.media[ordinal];
+        h.state.blobs.path_for(&item.blob_hash, &item.ext).is_file()
+    };
+    assert!(exists(0), "another saved post still uses this file");
+    assert!(!exists(1), "unused source behind the merge is removed");
+    assert!(exists(2), "an independent source still uses this file");
+    assert!(
+        !h.state
+            .blobs
+            .path_for(&merged.media[0].blob_hash, &merged.media[0].ext)
+            .exists()
+    );
+    assert!(
+        h.state.blobs.path_for(&orphan.hash, "png").exists(),
+        "cleanup is scoped to rejected files"
+    );
+}
+
+#[tokio::test]
 async fn sent_cleanup_keeps_batch_edits_hides_and_saved_tags_and_rechecks_the_preview() {
     use nujijushi::db::{media_merges as gallery, posts, queue, tags};
     use nujijushi::jobs::worker::JobWorker;
@@ -7095,7 +7283,12 @@ async fn jobs_page_filters_by_kind_and_state_and_counts_newer_jobs() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0]["id"], watch);
     let kinds = filtered["kinds"].as_array().unwrap();
-    assert_eq!(kinds.len(), 13);
+    assert_eq!(kinds.len(), 14);
+    assert!(
+        kinds
+            .iter()
+            .any(|kind| kind["kind"] == nujijushi::jobs::KIND_CLEAR_REJECTED_MEDIA)
+    );
     for kind in kinds {
         for field in ["kind", "label", "description", "target"] {
             assert!(!kind[field].as_str().unwrap().is_empty());

@@ -319,11 +319,39 @@ impl BlobStore {
         conn: &Connection,
         planned: Option<&Garbage>,
     ) -> Result<GcReport> {
+        self.gc_filtered(conn, |path, thumb| {
+            planned.is_none_or(|plan| {
+                if thumb {
+                    plan.thumbs.contains(path)
+                } else {
+                    plan.blobs.contains_key(path)
+                }
+            })
+        })
+    }
+
+    pub(crate) fn gc_for_hashes(
+        &self,
+        conn: &Connection,
+        hashes: &std::collections::HashSet<String>,
+    ) -> Result<GcReport> {
+        self.gc_filtered(conn, |path, _| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|hash| hashes.contains(hash))
+        })
+    }
+
+    fn gc_filtered(
+        &self,
+        conn: &Connection,
+        includes: impl Fn(&Path, bool) -> bool,
+    ) -> Result<GcReport> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let garbage = self.garbage(&tx, &[])?;
         let mut report = GcReport::default();
         for (path, hash) in garbage.blobs {
-            if planned.is_some_and(|plan| !plan.blobs.contains_key(&path)) {
+            if !includes(&path, false) {
                 continue;
             }
             if let Some(removed) = remove_garbage(&path, &mut report) {
@@ -334,7 +362,7 @@ impl BlobStore {
             }
         }
         for path in garbage.thumbs {
-            if planned.is_some_and(|plan| !plan.thumbs.contains(&path)) {
+            if !includes(&path, true) {
                 continue;
             }
             if remove_garbage(&path, &mut report) == Some(true) {

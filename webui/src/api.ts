@@ -129,7 +129,7 @@ export interface ChannelDeletePage {
 }
 export interface SettingsPage {
   channels: ChannelChoice[]; default_channel: number | null; cleanup_job: Job | null
-  prune_job: Job | null
+  prune_job: Job | null; rejected_media_job: Job | null
   system: SystemInfo
 }
 export interface StorageUsage {
@@ -151,6 +151,7 @@ export interface CleanupPreview {
   confirmation: { cutoff: string; revision: string }
   posts: number; suggestions: number; files: number; estimated_bytes: number
 }
+export interface RejectedMediaPreview { posts: number; revision: string }
 export interface PruneReport {
   posts: number; files: number; bytes: number; retries: number
   kept_mirroring: number; kept_shared: number; failed: number

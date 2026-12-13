@@ -187,6 +187,12 @@ This also removes the full-size originals retained by video fitting, not just te
 
 The CLI equivalents are `nujijushi gc --sent --older-than-days 30` to preview and `nujijushi gc --sent --older-than-days 30 --yes` to apply. Set the age to `0` to include recently confirmed sends.
 
+## Rejected post media
+
+In **Settings → Maintenance → Rejected post media**, select **Preview rejected media** to count rejected posts that still have artwork. Select **Clear rejected media** and confirm to remove their artwork in a background job. This includes hidden items, retained originals, and media kept for undo. If the rejected galleries change after the preview, preview again.
+
+The saved posts stay **Rejected** with their tags, source links, and review and delivery history intact. Watches still recognize those sources rather than treating them as new posts. An explicit re-import can bring the media back without clearing the rejection. Files used by other posts or independently archived sources stay, and existing mirror files, exports, and Telegram messages are not removed.
+
 ## Duplicate review
 
 Open **Review duplicates** from **Posts** to see exact files shared by distinct posts, including posts from the same source. Exact matches appear as soon as the files are archived. The worker also checks still JPEG, PNG, and WebP images for likely resize or recompression matches across sources. It processes the oldest pending images first. The inbox shows pending and failed visual checks. Failed checks retry automatically, and **Retry failed checks** makes them eligible immediately. **Dismiss pair** hides a suggestion even after a re-import.

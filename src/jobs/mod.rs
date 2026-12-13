@@ -496,6 +496,7 @@ pub const KIND_FLUSH_CHANNEL: &str = "flush_channel";
 pub const KIND_STORAGE_DRAIN: &str = "storage_drain";
 pub const KIND_STORAGE_CLEANUP: &str = "storage_cleanup";
 pub const KIND_STORAGE_PRUNE: &str = "storage_prune";
+pub const KIND_CLEAR_REJECTED_MEDIA: &str = "storage_clear_rejected";
 pub const KIND_WATCH_CHECK: &str = "watch_check";
 pub const KIND_TAG_SUGGESTIONS: &str = "suggest_tags";
 pub const KIND_MERGE_MEDIA: &str = "merge_media";
@@ -635,6 +636,13 @@ pub async fn create_prune_job(
 ) -> Result<Option<i64>> {
     let payload = serde_json::to_string(&confirmation)?;
     enqueue_unique(state, KIND_STORAGE_PRUNE, payload).await
+}
+
+pub async fn create_clear_rejected_media_job(
+    state: &AppState,
+    revision: String,
+) -> Result<Option<i64>> {
+    enqueue_unique(state, KIND_CLEAR_REJECTED_MEDIA, revision).await
 }
 
 pub async fn create_watch_check_job(state: &AppState, watch_id: i64) -> Result<(i64, bool)> {
@@ -824,6 +832,7 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         KIND_STORAGE_DRAIN => "uploading mirrors",
         KIND_STORAGE_CLEANUP => "checking cleanup preview",
         KIND_STORAGE_PRUNE => "reclaiming mirrored media",
+        KIND_CLEAR_REJECTED_MEDIA => "checking rejected media preview",
         other => return Err(Error::invalid(format!("unknown job kind: {other}"))),
     };
     let labelled = state
@@ -831,7 +840,10 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         .call({
             let id = job.id;
             let guarded = is_gallery_edit(&job.kind)
-                || matches!(job.kind.as_str(), KIND_STORAGE_CLEANUP | KIND_STORAGE_PRUNE);
+                || matches!(
+                    job.kind.as_str(),
+                    KIND_STORAGE_CLEANUP | KIND_STORAGE_PRUNE | KIND_CLEAR_REJECTED_MEDIA
+                );
             move |conn| {
                 if guarded {
                     job_db::label_running(conn, id, label)
@@ -956,6 +968,14 @@ async fn run_kind(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
             let report = crate::storage::prune::run_confirmed(state, confirmation).await?;
             Ok(JobReport::Done {
                 message: report.describe(),
+                post_id: None,
+            })
+        }
+        KIND_CLEAR_REJECTED_MEDIA => {
+            let revision = job.payload.clone().unwrap_or_default();
+            let message = crate::storage::cleanup::clear_rejected(state, revision, job.id).await?;
+            Ok(JobReport::Done {
+                message,
                 post_id: None,
             })
         }

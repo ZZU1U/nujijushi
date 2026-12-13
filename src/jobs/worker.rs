@@ -22,6 +22,7 @@ const FLUSH_KINDS: &[&str] = &[crate::jobs::KIND_FLUSH_CHANNEL];
 const CLEANUP_KINDS: &[&str] = &[
     crate::jobs::KIND_STORAGE_CLEANUP,
     crate::jobs::KIND_STORAGE_PRUNE,
+    crate::jobs::KIND_CLEAR_REJECTED_MEDIA,
 ];
 const MEDIA_KINDS: &[&str] = &[
     crate::jobs::KIND_MERGE_MEDIA,

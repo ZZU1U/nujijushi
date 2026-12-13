@@ -126,6 +126,7 @@ pub(super) struct SettingsPage {
     pub default_channel: Option<i64>,
     pub cleanup_job: Option<JobView>,
     pub prune_job: Option<JobView>,
+    pub rejected_media_job: Option<JobView>,
     pub system: SystemView,
 }
 

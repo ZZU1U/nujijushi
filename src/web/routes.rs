@@ -128,6 +128,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/storage/drain", post(storage_drain))
         .route("/storage/cleanup", get(cleanup_preview).post(cleanup_apply))
         .route("/storage/prune", get(prune_preview).post(prune_apply))
+        .route(
+            "/storage/rejected-media",
+            get(rejected_media_preview).post(rejected_media_apply),
+        )
         .route("/jobs", get(jobs_page))
         .route("/jobs/new", get(jobs_new))
         .route("/jobs/retry", post(jobs_retry))
@@ -1636,6 +1640,11 @@ async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Settin
         .db
         .call(|conn| job_db::latest_kind(conn, crate::jobs::KIND_STORAGE_PRUNE))
         .await?;
+    let rejected_media_job = ws
+        .app
+        .db
+        .call(|conn| job_db::latest_kind(conn, crate::jobs::KIND_CLEAR_REJECTED_MEDIA))
+        .await?;
     let now = chrono::Utc::now();
     let scheduler = scheduler_view(&ws.app, now).await?;
     let system = super::data::SystemView {
@@ -1664,6 +1673,7 @@ async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Settin
         default_channel,
         cleanup_job: cleanup_job.as_ref().map(|job| job_view(job, now)),
         prune_job: prune_job.as_ref().map(|job| job_view(job, now)),
+        rejected_media_job: rejected_media_job.as_ref().map(|job| job_view(job, now)),
         system,
     }))
 }
@@ -1835,6 +1845,37 @@ async fn prune_apply(
         "Local media reclamation queued"
     } else {
         "Local media reclamation is already queued or running"
+    };
+    Ok(accepted("/settings", message, job.into_iter().collect()))
+}
+
+async fn rejected_media_preview(
+    State(ws): State<Arc<WebState>>,
+) -> WebResult<Json<crate::storage::cleanup::RejectedPreview>> {
+    Ok(Json(
+        crate::storage::cleanup::preview_rejected(&ws.app).await?,
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct RejectedMediaForm {
+    csrf: String,
+    revision: String,
+}
+
+async fn rejected_media_apply(
+    State(ws): State<Arc<WebState>>,
+    Form(form): Form<RejectedMediaForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    if form.revision.len() != 64 || !form.revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(Error::invalid("Preview rejected media before clearing it").into());
+    }
+    let job = crate::jobs::create_clear_rejected_media_job(&ws.app, form.revision).await?;
+    let message = if job.is_some() {
+        "Rejected media cleanup queued"
+    } else {
+        "Rejected media cleanup is already queued or running"
     };
     Ok(accepted("/settings", message, job.into_iter().collect()))
 }
@@ -3524,6 +3565,8 @@ pub fn job_view(job: &job_db::Job, now: chrono::DateTime<chrono::Utc>) -> JobVie
                         .map(|limit| format!("{base} · up to {limit} post(s)"))
                         .unwrap_or(base)
                 })
+        } else if job.kind == crate::jobs::KIND_CLEAR_REJECTED_MEDIA {
+            Some("confirmed rejected galleries".into())
         } else {
             job.payload.clone()
         },
@@ -3659,6 +3702,12 @@ const JOB_KINDS: &[JobKindView] = &{
             "reclaim mirrored media",
             "Removes local copies of sent media that have been verified in restorable mirrors.",
             "Confirmed reclamation preview, send-date cutoff and post limit",
+        ),
+        kind(
+            KIND_CLEAR_REJECTED_MEDIA,
+            "clear rejected media",
+            "Removes media from rejected posts without deleting their records or external copies.",
+            "Confirmed rejected media preview",
         ),
     ]
 };

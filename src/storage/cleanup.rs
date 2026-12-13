@@ -1,4 +1,4 @@
-//! Compact undo history and collect orphan files for confirmed sent posts.
+//! Compact sent galleries, clear rejected galleries, and collect orphan files.
 //!
 //! Published media stays referenced here. Offloading verified remote-backed
 //! files while preserving archive metadata is handled by [`super::prune`].
@@ -154,6 +154,72 @@ pub async fn collect_orphans(state: &AppState) -> Result<GcReport> {
         .call(move |conn| {
             let _lock = lock;
             store.gc(conn)
+        })
+        .await
+}
+
+#[derive(Serialize)]
+pub struct RejectedPreview {
+    pub posts: usize,
+    pub revision: String,
+}
+
+fn rejected_plan(galleries: &[db::RejectedGallery]) -> Result<RejectedPreview> {
+    Ok(RejectedPreview {
+        posts: galleries.len(),
+        revision: blake3::hash(&serde_json::to_vec(galleries)?)
+            .to_hex()
+            .to_string(),
+    })
+}
+
+pub async fn preview_rejected(state: &AppState) -> Result<RejectedPreview> {
+    state
+        .db
+        .call(|conn| {
+            let tx = conn.transaction()?;
+            rejected_plan(&db::rejected_galleries(&tx, false)?)
+        })
+        .await
+}
+
+pub async fn clear_rejected(state: &AppState, revision: String, job: i64) -> Result<String> {
+    let lock = state.storage_cleanup().await?;
+    let store = state.blobs.clone();
+    state
+        .db
+        .call(move |conn| {
+            let _lock = lock;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let galleries = db::rejected_galleries(&tx, true)?;
+            if rejected_plan(&galleries)?.revision != revision {
+                return Err(Error::invalid(
+                    "Rejected media changed. Preview it again before clearing.",
+                ));
+            }
+            let ids: Vec<_> = galleries.iter().map(|gallery| gallery.id).collect();
+            if ids.is_empty() {
+                return Err(Error::invalid("No rejected media to clear"));
+            }
+            let hashes = crate::db::prune::owned_hashes_for_posts(&tx, &ids)?
+                .into_iter()
+                .collect();
+            db::clear_rejected_galleries(&tx, &ids)?;
+            crate::db::jobs::label_running(&tx, job, "reclaiming rejected media files")?;
+            tx.commit()?;
+            let files = store.gc_for_hashes(conn, &hashes)?;
+            let mut message = format!(
+                "Cleared media from {} · {} freed locally",
+                count_label(ids.len(), "rejected post"),
+                crate::model::format_bytes(files.freed_bytes),
+            );
+            if files.failed_files > 0 {
+                message.push_str(&format!(
+                    " · {} could not be removed (run gc to retry)",
+                    count_label(files.failed_files, "file"),
+                ));
+            }
+            Ok(message)
         })
         .await
 }

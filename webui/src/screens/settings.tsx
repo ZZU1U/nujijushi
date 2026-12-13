@@ -7,7 +7,7 @@ import { Switch } from '../components/Switch'
 import { Badge } from '../components/Badge'
 import {
   api, expired, friendly,
-  type CleanupPreview, type Job, type PrunePreview, type SettingsPage, type SystemInfo,
+  type CleanupPreview, type Job, type PrunePreview, type RejectedMediaPreview, type SettingsPage, type SystemInfo,
 } from '../api'
 import { useThumbnailsOnly } from '../preferences'
 import { plural } from '../utils'
@@ -84,6 +84,7 @@ function Maintenance({ data }: { data: SettingsPage }) {
     <StorageUpload sinks={data.system.storage_sinks} />
     <StoragePrune job={data.prune_job} system={data.system} />
     <StorageCleanup job={data.cleanup_job} />
+    <RejectedMedia job={data.rejected_media_job} />
   </section>
 }
 
@@ -292,6 +293,80 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
     {currentJob && <OperationResults headingLevel={4} title="Latest run"
       entries={[latestRunEntry('Undo-history cleanup', currentJob)]} />}
     <p className="hint">Cleanup runs as a background job; follow it on <PageLink href="/jobs">Jobs</PageLink>.</p>
+  </div>
+}
+
+// Rejected posts are kept as records; this pass only drops their gallery files.
+// It follows the undo-history cleanup form: preview first, then confirm a job
+// whose revision still matches the previewed galleries.
+function RejectedMedia({ job }: { job: SettingsPage['rejected_media_job'] }) {
+  const page = useActions()
+  const [preview, setPreview] = useState<RejectedMediaPreview>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const currentJob = job && (page.jobs.get(job.id) ?? job)
+  const active = currentJob?.active ?? false
+
+  async function check(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setLoading(true)
+    setError('')
+    setPreview(undefined)
+    try {
+      setPreview(await api<RejectedMediaPreview>('/storage/rejected-media'))
+    } catch (reason) {
+      if (expired(reason)) page.expire()
+      else setError(friendly(reason))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const gallery = preview?.posts === 1 ? 'saved gallery' : 'saved galleries'
+  const confirmation = preview && 'Remove the ' + gallery + ' of ' + plural(preview.posts, 'rejected post')
+    + ' from the archive? The rejected post records, their source details and independently archived or'
+    + ' shared media stay, and existing mirrors and Telegram messages are not removed.'
+    + ' This cannot be undone.'
+
+  return <div className="settings-subsection">
+    <h3>Rejected post media</h3>
+    <InfoTip label="About rejected post media">
+      <p>Removes the saved galleries of rejected posts while keeping the post, its rejection state and its
+        source record. Rejected posts stay out of the default grid, a later import does not create them
+        again, and their galleries are empty.</p>
+      <p>A post counts even when its local bytes are already offloaded. Media that another saved post uses,
+        or that is independently archived or shared, stays. Existing S3, WebDAV or local mirror copies and
+        messages already sent to Telegram are not removed.</p>
+      <p>The saved galleries are removed from the archive permanently; re-import the post from its source
+        to get the artwork back.</p>
+    </InfoTip>
+    <form className="post-tool-row" onSubmit={check}>
+      <div className="settings-control-row">
+        <button type="submit" disabled={loading || active}>
+          {loading ? 'Checking…' : 'Preview rejected media'}
+        </button>
+        <span className="hint">Shows how many rejected posts still have saved artwork. Nothing is removed until you confirm.</span>
+      </div>
+    </form>
+    {error && <p role="alert" className="action-error">{error}</p>}
+    {preview && <div aria-live="polite">
+      <p>{plural(preview.posts, 'rejected post')} with saved artwork · {preview.posts === 0
+        ? 'nothing to remove'
+        : 'their galleries will be emptied'}</p>
+      {preview.posts > 0 && <p className="hint">Rejected post records, their source details and
+        independently archived or shared media stay. Existing mirrors and Telegram messages are not
+        removed.</p>}
+      <ActionForm action="/storage/rejected-media" fields={{ revision: preview.revision }}
+        onSaved={() => setPreview(undefined)} data-confirm={confirmation}>
+        <button type="submit" className="danger" disabled={active || preview.posts === 0}>
+          Clear rejected media
+        </button>
+      </ActionForm>
+    </div>}
+    {currentJob && <OperationResults headingLevel={4} title="Latest run"
+      entries={[latestRunEntry('Rejected post media', currentJob)]} />}
+    <p className="hint">Clearing runs as a background job; follow it on
+      {' '}<PageLink href="/jobs?kind=storage_clear_rejected">Jobs</PageLink>.</p>
   </div>
 }
 

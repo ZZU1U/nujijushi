@@ -799,6 +799,7 @@ test('settings groups its sections and jumps between them', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Reclaim mirrored media', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Undo-history cleanup', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Rejected post media', exact: true })).toBeVisible()
   for (const card of ['Build', 'Scheduler', 'Telegram', 'Access', 'Storage', 'Instance']) {
     await expect(page.getByRole('heading', { name: card, exact: true })).toBeVisible()
   }
@@ -1041,6 +1042,65 @@ test('reclaim mirrored media stays disabled without a restorable sink', async ({
   await expect(section.getByText(/0 eligible posts · 0 files/)).toBeVisible()
   await expect(section.getByRole('button', { name: 'Reclaim local media' })).toBeDisabled()
   await expect(section.getByText(/No eligible candidates yet/)).toHaveCount(0)
+})
+
+test('clearing rejected media keeps the rejected record and empties its gallery', async ({ page }) => {
+  const id = await browserPost('Rejected media cleanup example', [12, 14])
+  cli('reject', String(id))
+  let submitted: URLSearchParams | undefined
+  let posts = 0
+  page.on('request', (request) => {
+    if (request.method() !== 'POST' || !request.url().endsWith('/api/v1/storage/rejected-media')) return
+    posts += 1
+    submitted = new URLSearchParams(request.postData() ?? '')
+  })
+
+  await signIn(page, '/settings')
+  const section = page.locator('.settings-subsection')
+    .filter({ has: page.getByRole('heading', { name: 'Rejected post media' }) })
+  const preview = section.getByRole('button', { name: 'Preview rejected media' })
+  await expect(preview).toBeVisible()
+  await expect(section.getByText(/Shows how many rejected posts still have saved artwork/)).toBeVisible()
+  await preview.click()
+  await expect(section.getByText(/[1-9]\d* rejected posts? with saved artwork · their galleries will be emptied/)).toBeVisible()
+  await expect(section.getByText(/independently archived or shared media stay/)).toBeVisible()
+  const clear = section.getByRole('button', { name: 'Clear rejected media' })
+  await expect(clear).toBeEnabled()
+
+  page.once('dialog', (dialog) => void dialog.dismiss())
+  await clear.click()
+  await expect(clear).toBeVisible()
+  await expect.poll(() => posts).toBe(0)
+
+  let confirmation = ''
+  page.once('dialog', async (dialog) => {
+    confirmation = dialog.message()
+    await dialog.accept()
+  })
+  await clear.click()
+  await expect.poll(() => confirmation).toMatch(/saved galler(?:y|ies) of [1-9]\d* rejected posts? from the archive/)
+  await expect.poll(() => confirmation).toContain('independently archived or shared media stay')
+  await expect.poll(() => posts).toBe(1)
+  expect(submitted?.get('revision')).toMatch(/^[0-9a-f]{64}$/)
+  expect(submitted?.get('csrf')).toBeTruthy()
+
+  const result = section.getByRole('region', { name: 'Latest run' })
+  await expect(result.getByRole('listitem')).toHaveAttribute('data-tone', 'success', { timeout: 15_000 })
+  await expect(result).toContainText(/Cleared media from [1-9]\d* rejected posts?/)
+
+  const detail: PostDetailPage = await (await page.request.get(base + '/api/v1/posts/' + id)).json()
+  expect(detail.post.state).toBe('rejected')
+  expect(detail.media).toHaveLength(0)
+
+  await page.goto(base + '/posts?state=rejected&search=Rejected+media+cleanup')
+  const card = page.locator('[data-post-card="' + id + '"]')
+  await expect(card).toHaveCount(1)
+  await expect(card.locator('.capsule')).toHaveAttribute('aria-label', /Rejected/)
+
+  await page.goto(base + '/posts/' + id)
+  await expect(page.locator('.post-heading .post-state-menu summary')).toHaveAccessibleName('Post state: Rejected')
+  await expect(page.getByText('No media archived for this post.')).toBeVisible()
+  await expect(page.locator('.media-grid figure')).toHaveCount(0)
 })
 
 test('the active navigation underline slides to the current page', async ({ page }) => {
@@ -2396,7 +2456,8 @@ test('job history explains each kind and updates elapsed runtime from live statu
 
   await page.getByText('Job types', { exact: true }).click()
   const kinds = page.locator('.job-kinds')
-  await expect(kinds.locator('dt')).toHaveCount(13)
+  await expect(kinds.locator('dt')).toHaveCount(14)
+  await expect(kinds.getByText('Clear rejected media', { exact: true })).toBeVisible()
   await expect(kinds.getByText('Target: Queue item', { exact: true })).toBeVisible()
 })
 
@@ -2541,7 +2602,7 @@ function browserJob(id: number, changes: Partial<Job> = {}): Job {
 
 function settingsFixture(overrides: Partial<SettingsPage['system']> = {}): SettingsPage {
   return {
-    channels: [], default_channel: null, cleanup_job: null, prune_job: null,
+    channels: [], default_channel: null, cleanup_job: null, prune_job: null, rejected_media_job: null,
     system: {
       version: 'test', revision: null, dirty: null,
       scheduler: { last_tick: null, age_secs: null, age: 'never', stale: false },
