@@ -6,14 +6,12 @@ import {
   api, expired, friendly,
   type ActionFields, type Card, type CardsPage, type PostsPage,
 } from '../../api'
-import { AiGeneratedBadge } from '../../components/AiGenerated'
-import { Badge } from '../../components/Badge'
-import { StatusBadge } from '../../components/StatusBadge'
+import { Capsule } from '../../components/Capsule'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { Actions, useActions } from '../../context'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
-import { ACTION, postStateLabel, ratingLabel } from '../../labels'
+import { ACTION, postStateLabel } from '../../labels'
 import { AppLink, AppThumb, Empty, FilterChip } from '../components'
 import { formatShortDateTime } from '../../time'
 
@@ -199,6 +197,7 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
   const timer = useRef(0)
   const origin = useRef<{ x: number; y: number } | null>(null)
   const longPressed = useRef(false)
+  const [revealed, setRevealed] = useState(false)
 
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
@@ -248,17 +247,24 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
     onContextMenu={(event) => { if (selecting || longPressed.current) event.preventDefault() }}>
     {selecting && <button type="button" className="app-select-dot"
       aria-label={'Select post #' + card.id} aria-pressed={selected}>{selected ? '✓' : ''}</button>}
-    <AppLink className="app-post-thumb" to={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
-      {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">No media</span>}
-      {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}
-      {card.nsfw && <Badge tone="red" className="app-corner">NSFW</Badge>}
-      {card.ai_generated && <AiGeneratedBadge className="ai-corner" />}
-    </AppLink>
+    <div className="app-post-thumb">
+      <AppLink className="app-post-thumb-link" to={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
+        {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">No media</span>}
+        {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}
+      </AppLink>
+      {card.nsfw && (revealed
+        ? <button type="button" className="app-thumb-toggle" aria-label={'Hide NSFW thumbnail for post #' + card.id}
+          onClick={() => setRevealed(false)}>Hide</button>
+        : <div className="app-thumb-cover">
+          <span>Sensitive</span>
+          <button type="button" aria-label={'Show NSFW thumbnail for post #' + card.id}
+            onClick={() => setRevealed(true)}>Show</button>
+        </div>)}
+    </div>
     <div className="app-post-meta">
       <div className="app-row">
         <AppLink className="app-post-id" to={'/posts/' + card.id}>#{card.id}</AppLink>
-        <StatusBadge state={card.state} />
-        <Badge>{ratingLabel(card.rating)}</Badge>
+        <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
       <div className="hint">{card.artist || card.source}</div>
       <div className="app-snippet">{card.snippet}</div>
