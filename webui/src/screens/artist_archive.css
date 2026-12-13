@@ -39,8 +39,29 @@
 .artist-archive-tabs a[aria-current] { border-bottom-color: var(--accent); }
 .artist-archive-gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
   gap: .75rem;
+}
+.artist-feed-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: .5rem; flex-wrap: wrap; margin: 0 0 .75rem;
+}
+.artist-feed-head h2 { margin: 0; font-size: 1.15rem; }
+.artist-feed-title { display: flex; align-items: center; gap: .4rem; }
+.artist-saved-statusline {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+}
+.artist-saved-title {
+  margin: .1rem 0 0; font: 500 1.35rem/1.22 var(--font-serif);
+  letter-spacing: -.02em; overflow-wrap: anywhere;
+}
+.artist-saved-title a { color: var(--text); text-decoration-color: var(--line); }
+.artist-saved-title a:hover { text-decoration-color: var(--accent); }
+.artist-saved-byline { color: var(--muted); font-size: .82rem; }
+.artist-saved-tags {
+  display: flex; flex-wrap: wrap; gap: .3rem .7rem;
+  margin-top: .2rem; padding-top: .45rem; border-top: 1px solid var(--line);
+  color: var(--muted); font: .75rem var(--font-mono);
 }
 .artist-archive[data-mobile] .artist-archive-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (min-width: 620px) {
@@ -58,7 +79,7 @@
   place-items: center;
   align-content: center;
   gap: .35rem;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 8 / 5;
   border-radius: var(--radius) var(--radius) 0 0;
   overflow: hidden;
   background: var(--media-bg);

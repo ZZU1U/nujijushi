@@ -842,7 +842,7 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
 .post-card-body { display: flex; flex: 1 1 auto; flex-direction: column; gap: .35rem; padding: .7rem .8rem .8rem; }
 .post-card-status { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .post-card-id { color: var(--muted); font: .7rem var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
-.post-card-title { margin: .1rem 0 0; font: 500 1.16rem/1.22 var(--font-serif); letter-spacing: -.02em; }
+.post-card-title { margin: .1rem 0 0; font: 500 1.35rem/1.22 var(--font-serif); letter-spacing: -.02em; }
 .post-card-title a { color: var(--text); text-decoration-color: var(--line); }
 .post-card-title a:hover { text-decoration-color: var(--accent); }
 .post-card-title a, .post-card-byline a, .post-card-delivery a, .post-card-tags a {
