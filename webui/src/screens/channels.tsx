@@ -8,6 +8,7 @@ import { Field } from '../components/Field'
 import { FormActions } from '../components/FormActions'
 import { SwitchField } from '../components/Switch'
 import { NSFW_POLICY_OPTIONS, nsfwPolicyLabel } from '../labels'
+import { PageHeader } from '../components/PageHeader'
 
 const columns: Column<ChannelSummaryRow>[] = [
   {
@@ -39,8 +40,9 @@ export function Channels({ data }: { data: ChannelsPage }) {
   const { channels, timezones, templates } = data
   const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin'
   return <>
+    <PageHeader title="Channels"
+      description="Each channel has its own schedule, NSFW policy and caption template." />
     <section className="panel">
-      <h2>Channels</h2>
       <DataTable label="Channels" rows={channels} columns={columns} rowKey={(channel) => channel.id}
         empty={<p className="hint">None yet — add one below.</p>} />
     </section>

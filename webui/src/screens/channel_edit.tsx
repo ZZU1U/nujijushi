@@ -5,6 +5,7 @@ import { Badge } from '../components/Badge'
 import { CopyCaption } from '../components/CopyCaption'
 import { DataTable, type Column } from '../components/DataTable'
 import { SwitchField } from '../components/Switch'
+import { PageHeader } from '../components/PageHeader'
 import { formatDateTimeInZone } from '../time'
 import { plural } from '../utils'
 import { ACTION, attributionLabel, nsfwPolicyOptionLabel, parseModeLabel } from '../labels'
@@ -72,9 +73,10 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
     }
   }, [channel.id, csrf, template, templateName])
   return <>
+    <PageHeader title={channel.title}
+      description={channel.tg_id + ' · ' + channel.alias} />
     <div className="cols wide-left">
       <section className="panel">
-        <h2>{channel.title}{" "}<span className="hint">{channel.tg_id}</span>{" "}<code>{channel.alias}</code></h2>
         <p className="hint">
           <PageLink href={text("/channels/", channel.id, "/queue")}>{ACTION.viewQueue}</PageLink> ·{' '}
           <PageLink href={text("/channels/", channel.id, "/preview")}>Preview next slots</PageLink>
