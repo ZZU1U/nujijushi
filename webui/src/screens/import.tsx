@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ActionForm, TextArea, TextField, PageLink } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
+import { Field } from '../components/Field'
 import { InfoTip } from '../components/InfoTip'
 import { PageHeader } from '../components/PageHeader'
 import { JobTable, LoadOlderJobs, useJobPages } from '../components/JobTable'
@@ -54,13 +55,13 @@ export function Import({ data }: { data: ImportPage }) {
         <p className="hint">Each line is one job; the worker picks it up within seconds.</p>
         {createSavedPost ? (
           <div className="grid-form">
-            <label>After import
+            <Field label="After import">
               <ChannelSelect channels={data.channels ?? []} name="channel" value={channel}
                 emptyLabel="Do not queue" onChange={(event) => setChannel(event.target.value)} />
-            </label>
-            <label>Queue priority
+            </Field>
+            <Field label="Queue priority">
               <TextField name="priority" type="number" defaultValue={0} min="0" disabled={!channel} />
-            </label>
+            </Field>
           </div>
         ) : (
           <p className="hint">

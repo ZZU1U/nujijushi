@@ -801,3 +801,7 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
 }
 .page-header .hint { margin: .2rem 0 0; }
 .page-header-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.field { display: grid; align-content: start; gap: .25rem; font-weight: 600; }
+.field-label { font-size: .85rem; color: var(--muted); }
+.field .field-hint { margin: 0; font-weight: 400; }
+.field-error { font-size: .8rem; font-weight: 400; color: var(--err); }
