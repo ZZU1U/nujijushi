@@ -40,7 +40,7 @@ export function PostTags({ data, editor }: { data: PostDetailPage; editor: PostA
         <AiGeneratedControls postId={post.id} marked={aiMarked}
           save={() => editor.changeTags({ action: 'add', tags: 'ai_generated' })} />
         {(editable || additions.length > 0) && <button type="button" className="small ghost" disabled={clearing}
-          onClick={() => editor.changeTags({ action: 'remove_all' })}>
+          onClick={() => { window.setTimeout(() => editor.changeTags({ action: 'remove_all' }), 120) }}>
           {inherited ? 'Remove all source and manual tags' : 'Remove all tags'}
         </button>}
         {enabled && <ActionForm action={endpoint} beforeSubmit={editor.flush} feedback="inline">
