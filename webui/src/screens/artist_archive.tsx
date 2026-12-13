@@ -7,6 +7,7 @@ import { ArtistWatchSources } from '../components/ArtistWatchSources'
 import { Badge } from '../components/Badge'
 import { ExternalLink } from '../components/ExternalLink'
 import { Capsule } from '../components/Capsule'
+import { InfoTip } from '../components/InfoTip'
 import { PageLink } from '../components/PageLink'
 import { Thumbnail } from '../components/Thumbnail'
 import { Actions, useActions } from '../ui'
@@ -14,7 +15,7 @@ import { postStateLabel, ratingLabel, sourceLabel } from '../labels'
 import { Resource } from '../resource'
 import { postPath } from '../routes'
 import { formatShortDateTime } from '../time'
-import { externalUrl } from '../utils'
+import { externalUrl, plural } from '../utils'
 import './artist_archive.css'
 
 function ArchiveLink({ href, mobile, ...props }: ComponentProps<'a'> & { href: string; mobile: boolean }) {
@@ -56,12 +57,6 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
             Saved artwork, source records, and watched sources for this artist.
           </p>
         </header>
-        <ArtistAccounts key={artist.id} artistId={artist.id} accounts={data.accounts}
-          path={path} view={view} loading={!current} />
-        <ArtistPageTags artistId={artist.id} artistName={artist.name} artistTags={data.artist_tags}
-          canEditTags={data.can_edit_tags} mobile={mobile} />
-        <ArtistWatchSources artistId={artist.id} watches={data.watches} view={view} mobile={mobile}
-          reload={reload} />
         <nav className="artist-archive-tabs" aria-label="Artist archive views">
           <ArchiveLink mobile={mobile} href={archiveHref('saved')}
             aria-current={view === 'saved' ? 'page' : undefined}>Saved posts</ArchiveLink>
@@ -69,6 +64,19 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
             aria-current={view === 'sources' ? 'page' : undefined}>Source archive</ArchiveLink>
         </nav>
         {current && <>
+          <div className="artist-feed-head">
+            <div className="artist-feed-title">
+              <h2>{data.view === 'saved' ? 'Saved posts' : 'Source archive'}</h2>
+              {data.view === 'saved' && <InfoTip label="Capsule legend">
+                <p><b>State:</b> dot New · check Approved · cross Rejected.</p>
+                <p><b>Fixed slots:</b> Sent, NSFW and AI fill in place; empty slots stay tinted.</p>
+                <p>Hover a slot for its name. Post detail and queue keep the words.</p>
+              </InfoTip>}
+            </div>
+            <span className="hint">{data.view === 'saved'
+              ? plural(data.saved.length, 'post')
+              : plural(data.sources.length, 'record')}</span>
+          </div>
           {data.view === 'saved'
             ? data.saved.length > 0
               ? <div className="artist-archive-gallery">
@@ -87,6 +95,12 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
               href={archiveHref(view, data.next_cursor)} rel="next">Next page</ArchiveLink>}
           </nav>}
         </>}
+        <ArtistAccounts key={artist.id} artistId={artist.id} accounts={data.accounts}
+          path={path} view={view} loading={!current} />
+        <ArtistPageTags artistId={artist.id} artistName={artist.name} artistTags={data.artist_tags}
+          canEditTags={data.can_edit_tags} mobile={mobile} />
+        <ArtistWatchSources artistId={artist.id} watches={data.watches} view={view} mobile={mobile}
+          reload={reload} />
       </Actions.Provider>
     }}</Resource>
   </div>
@@ -106,13 +120,19 @@ function SavedCard({ card, mobile, canViewThumbnails }: { card: Card; mobile: bo
         onClick={() => setRevealed(!revealed)}>{revealed ? 'Hide' : 'Show'}</button>}
     </div>
     <div className="artist-archive-card-detail">
-      <div className="artist-archive-row">
-        <ArchiveLink href={postPath(card.id)} mobile={mobile} aria-label={label}>#{card.id}</ArchiveLink>
-        <ArtistPlatform source={card.source} />
+      <div className="artist-saved-statusline">
+        <span className="hint">Post / #{card.id}</span>
         <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
-      {card.snippet && <p className="artist-archive-snippet">{card.snippet}</p>}
-      <time className="hint" dateTime={card.imported_at}>{formatShortDateTime(card.imported_at)}</time>
+      <h3 className="artist-saved-title">
+        <ArchiveLink href={postPath(card.id)} mobile={mobile} aria-label={label}>
+          {card.title || 'Post #' + card.id}
+        </ArchiveLink>
+      </h3>
+      <div className="artist-saved-byline"><ArtistPlatform source={card.source} /></div>
+      {card.tags.length > 0 && <div className="artist-saved-tags">
+        {card.tags.map((tag) => <span key={tag.name}>#{tag.name}</span>)}
+      </div>}
     </div>
   </article>
 }

@@ -400,7 +400,7 @@ label input, label select, label textarea { margin-top: .25rem; color: var(--tex
 
 /* every card in a row (and every row) is the same height: the thumbnail box and
    the two-line snippet are fixed, the meta block takes up the rest */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .9rem; grid-auto-rows: 1fr; align-items: stretch; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: .9rem; grid-auto-rows: 1fr; align-items: stretch; }
 .card.post {
   position: relative; background: var(--panel); border: 1px solid var(--line);
   border-radius: var(--radius); overflow: hidden; margin: 0; padding: 0;
