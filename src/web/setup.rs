@@ -170,6 +170,7 @@ pub(super) async fn held_preview(app: &AppState, channel: &Channel) -> Result<Op
     } else {
         decision.reason.clone()
     };
+    app.resolve_artist_gallery_base().await;
     let plan = build_plan(app, channel, &post, item.id, decision)?;
     let media = plan.media_count();
     Ok(Some(HeldPreview {

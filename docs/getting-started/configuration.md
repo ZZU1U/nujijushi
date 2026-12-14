@@ -45,19 +45,26 @@ alone doesn't create a Mini App link. Add the Telegram link under `[telegram]`
 in `config.toml` and restart nujijushi:
 
 ```toml
-artist_gallery_url = "https://t.me/{bot_username}/{shortname}"
+artist_gallery_url = "https://t.me/{bot_username}"
 ```
 
-For a Main Mini App use `https://t.me/{bot_username}` instead. Replace the
-placeholders, omit the `@`, and don't include credentials, a port, a query or a
-fragment. nujijushi adds `?startapp=artist_{channel_id}_{author_id}` using the
+Keep `{bot_username}` as written: nujijushi asks the Bot API (`getMe`) which bot
+the configured token belongs to and fills in its real username, so there is no
+second copy of the bot's identity to maintain. For a named Mini App append its
+short name, for example `https://t.me/{bot_username}/art`; replace only the short
+name. A concrete link such as `https://t.me/my_archive_bot` is also accepted: it
+needs no Bot API lookup and works in offline previews. Omit the `@`, and don't
+include credentials, a port, a query or a fragment. nujijushi adds
+`?startapp=artist_{channel_id}_{author_id}` using the
 archive's channel ID and the original source account ID. Signed-in admins and
 guests open [Browse](../using/mobile-app.md#browse-channels) with the channel and
 artist selected. The link grants no extra access.
 
-This setting is off by default. An artist's selected main source takes precedence.
-Run `nujijushi doctor --offline` to check the configured link, then preview a
-queued post with an identified artist before publishing.
+This setting is off by default. The username is cached for the life of the
+process; if the lookup fails, captions stay plain text and the next render
+retries. An artist's selected main source takes precedence. `nujijushi doctor`
+reports the resolved link, then preview a queued post with an identified artist
+before publishing.
 
 ## Saved posts
 

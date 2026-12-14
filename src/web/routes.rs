@@ -2254,6 +2254,7 @@ async fn post_page(
     let now = chrono::Utc::now();
     let tag_review = tag_review.map(|review| super::tag_suggestions::review_view(review, now));
     let mut eta_by_channel = HashMap::new();
+    ws.app.resolve_artist_gallery_base().await;
     let mut captions = Vec::new();
     for channel in &channels {
         let decision = crate::nsfw::evaluate(&outgoing, channel, &rules);

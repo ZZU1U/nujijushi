@@ -804,8 +804,9 @@ impl Config {
 # Optional Bot API endpoint for a self-hosted telegram-bot-api server.
 # Leave it unset for the official cloud API.
 # api_url = "http://127.0.0.1:8081"
-# Optional artist links in captions. Omit /{{shortname}} for a Main Mini App.
-# artist_gallery_url = "https://t.me/{{bot_username}}/{{shortname}}"
+# Optional artist links in captions. {{bot_username}} is filled from the bot token.
+# Omit /{{shortname}} for a Main Mini App; otherwise use a named Mini App's short name.
+# artist_gallery_url = "https://t.me/{{bot_username}}"
 
 [web]
 bind = "{bind}"
@@ -974,15 +975,53 @@ pub(crate) fn artist_gallery_base(raw: &str) -> Option<&str> {
     parts.next().is_none().then_some(base)
 }
 
+/// Stands in for the bot's username in a configured gallery link. The real
+/// username comes from getMe at runtime, because a bot token does not contain
+/// it and must not be sent to a public web page.
+pub(crate) const BOT_USERNAME_PLACEHOLDER: &str = "{bot_username}";
+
+/// Fill the username placeholder using a bot identity returned by getMe, or
+/// return a concrete configured link unchanged. Anything that is not a valid
+/// `https://t.me/<bot>[/<shortname>]` afterwards is unusable.
+pub(crate) fn artist_gallery_for_bot(raw: &str, me: &str) -> Option<String> {
+    if let Some(base) = artist_gallery_base(raw) {
+        return Some(base.to_owned());
+    }
+    let username = me.trim().trim_start_matches('@');
+    let filled = raw
+        .trim()
+        .trim_end_matches('/')
+        .replace(BOT_USERNAME_PLACEHOLDER, username);
+    artist_gallery_base(&filled).map(str::to_owned)
+}
+
 fn parse_artist_gallery_url(raw: Option<&str>) -> Result<Option<String>> {
     let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) else {
         return Ok(None);
     };
-    let base = artist_gallery_base(raw).ok_or_else(|| {
-        Error::config(
+    let raw = raw.trim();
+    let base = raw.strip_suffix('/').unwrap_or(raw);
+    // The placeholder is only accepted in the bot username position. Substitute
+    // a valid sample name to check the rest of the syntax with the same rules.
+    let syntax = base.strip_prefix("https://t.me/").is_some_and(|rest| {
+        let (bot, app) = rest
+            .split_once('/')
+            .map_or((rest, None), |(bot, app)| (bot, Some(app)));
+        if bot == BOT_USERNAME_PLACEHOLDER {
+            let sample = format!(
+                "https://t.me/sample_bot{}",
+                app.map(|app| format!("/{app}")).unwrap_or_default()
+            );
+            artist_gallery_base(&sample).is_some()
+        } else {
+            artist_gallery_base(raw).is_some()
+        }
+    });
+    if !syntax {
+        return Err(Error::config(
             "invalid [telegram] artist_gallery_url: expected https://t.me/{bot_username} or https://t.me/{bot_username}/{shortname} without a query string or fragment",
-        )
-    })?;
+        ));
+    }
     Ok(Some(base.to_owned()))
 }
 
@@ -1348,6 +1387,14 @@ mod tests {
                 " https://t.me/Test_Bot/art_2/ ",
                 Some("https://t.me/Test_Bot/art_2"),
             ),
+            (
+                "https://t.me/{bot_username}",
+                Some("https://t.me/{bot_username}"),
+            ),
+            (
+                "https://t.me/{bot_username}/art_2/",
+                Some("https://t.me/{bot_username}/art_2"),
+            ),
         ] {
             std::fs::write(&file, format!("[telegram]\nartist_gallery_url = {raw:?}\n")).unwrap();
             let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
@@ -1373,6 +1420,10 @@ mod tests {
             "https://t.me/test_bot//app",
             "https://t.me/test_bot/../other",
             "https://t.me/test_bot/art%2Fapp",
+            "https://t.me/{bot_username}x",
+            "https://t.me/x{bot_username}",
+            "https://t.me/Test_Bot/{bot_username}",
+            "https://t.me/{bot_username}/app/extra",
         ] {
             std::fs::write(&file, format!("[telegram]\nartist_gallery_url = {raw:?}\n")).unwrap();
             let err = Config::load_from_home(dir.path().to_path_buf())
@@ -1381,6 +1432,32 @@ mod tests {
             assert!(err.contains("[telegram] artist_gallery_url"), "{err}");
             assert!(!err.contains("secret"), "{err}");
         }
+    }
+
+    #[test]
+    fn artist_gallery_url_fills_the_bot_username_from_get_me() {
+        assert_eq!(
+            artist_gallery_for_bot("https://t.me/{bot_username}", "@mock_bot").as_deref(),
+            Some("https://t.me/mock_bot")
+        );
+        assert_eq!(
+            artist_gallery_for_bot("https://t.me/{bot_username}/gallery", "mock_bot").as_deref(),
+            Some("https://t.me/mock_bot/gallery")
+        );
+        // A concrete URL never depends on the lookup.
+        assert_eq!(
+            artist_gallery_for_bot("https://t.me/explicit_bot", "@mock_bot").as_deref(),
+            Some("https://t.me/explicit_bot")
+        );
+        // Telegram's username-less fallback is a numeric id, not a link.
+        assert_eq!(
+            artist_gallery_for_bot("https://t.me/{bot_username}", "@123456"),
+            None
+        );
+        assert_eq!(
+            artist_gallery_for_bot("https://t.me/{bot_username}", "@bad-name"),
+            None
+        );
     }
 
     #[test]

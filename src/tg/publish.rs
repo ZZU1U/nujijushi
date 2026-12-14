@@ -191,7 +191,7 @@ fn caption_context(
         decision.nsfw,
         decision.spoiler(),
         state.cfg.caption_limit,
-        state.cfg.artist_gallery_url.as_deref(),
+        state.artist_gallery_base(),
     )
 }
 
@@ -413,6 +413,7 @@ pub async fn publish_channel(
     dry_run: bool,
     force: bool,
 ) -> Result<PublishOutcome> {
+    state.resolve_artist_gallery_base().await;
     let now = Utc::now();
     let sent_today = {
         let since = scheduler::local_day_start(channel, now);
@@ -657,6 +658,7 @@ async fn publish_queued_item(
     item: &QueueItem,
     dry_run: bool,
 ) -> Result<PublishOutcome> {
+    state.resolve_artist_gallery_base().await;
     let queue_id = item.id;
     let Some((post, revision)) = outgoing_snapshot(state, item.post_id).await? else {
         return Ok(PublishOutcome::AllSkipped(vec![format!(
@@ -1164,6 +1166,7 @@ pub async fn preview_channel(
     channel: &Channel,
     count: usize,
 ) -> Result<Vec<PreviewItem>> {
+    state.resolve_artist_gallery_base().await;
     let mut out = Vec::new();
     for (item, post, decision, slot) in plan_ahead(state, channel, count).await? {
         let (caption, messages) = preview_caption(state, channel, &post, &decision)?;
@@ -1213,6 +1216,7 @@ pub struct TemplatePreview {
 }
 
 pub async fn preview_template(state: &AppState, channel: &Channel) -> Result<TemplatePreview> {
+    state.resolve_artist_gallery_base().await;
     if let Some((_, post, decision, _)) = plan_ahead(state, channel, 1).await?.into_iter().next() {
         let (caption, messages) = preview_caption(state, channel, &post, &decision)?;
         return Ok(TemplatePreview {

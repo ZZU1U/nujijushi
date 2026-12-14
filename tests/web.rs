@@ -8223,6 +8223,32 @@ async fn artist_gallery_caption_link_names_its_channel_and_source_account() {
 }
 
 #[tokio::test]
+async fn artist_gallery_url_fills_the_bot_username_from_the_transport() {
+    let h = harness_with("", |cfg| {
+        cfg.artist_gallery_url = Some("https://t.me/{bot_username}/gallery".into());
+    });
+    let channel = h.add_channel().await;
+    let post = h.post_only("gallery-resolved-link").await;
+    let detail = h.page(&format!("/posts/{post}")).await;
+    let caption = detail["captions"][0]["caption"].as_str().unwrap();
+    let expected = format!(
+        "<a href=\"https://t.me/mock_bot/gallery?startapp=artist_{}_{}\">Test Artist</a>",
+        channel.id,
+        detail["post"]["artist_id"].as_i64().unwrap()
+    );
+    assert!(
+        caption.contains(&expected),
+        "{caption} should link through the getMe identity"
+    );
+    // The resolved username is cached for later previews.
+    let again = h.page(&format!("/posts/{post}")).await;
+    assert_eq!(
+        again["captions"][0]["caption"],
+        detail["captions"][0]["caption"]
+    );
+}
+
+#[tokio::test]
 async fn artist_page_quick_watch_uses_supported_account_profiles() {
     use nujijushi::db::{posts, watches};
 

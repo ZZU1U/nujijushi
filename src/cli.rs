@@ -1306,10 +1306,21 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
             }
         }
     });
+    let gallery_check = checks.len();
+    let gallery_uses_username = cfg
+        .artist_gallery_url
+        .as_deref()
+        .is_some_and(|raw| crate::config::artist_gallery_base(raw).is_none());
     checks.push(Check {
         level: Level::Ok,
         label: "artist gallery".into(),
-        detail: cfg.artist_gallery_url.as_deref().unwrap_or("off").into(),
+        detail: match cfg.artist_gallery_url.as_deref() {
+            Some(raw) if gallery_uses_username => {
+                format!("{raw} (username resolved from the bot token)")
+            }
+            Some(raw) => raw.into(),
+            None => "off".into(),
+        },
     });
     checks.push(Check {
         level: if cfg.ui_token.is_some() {
@@ -1578,18 +1589,32 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
     } else {
         match tg::build_transport(&cfg) {
             Ok(Some(transport)) => {
-                checks.push(match transport.me().await {
-                    Ok(me) => Check {
-                        level: Level::Ok,
-                        label: "telegram api".into(),
-                        detail: format!("authenticated as {me}"),
-                    },
-                    Err(err) => Check {
+                match transport.me().await {
+                    Ok(me) => {
+                        checks.push(Check {
+                            level: Level::Ok,
+                            label: "telegram api".into(),
+                            detail: format!("authenticated as {me}"),
+                        });
+                        if gallery_uses_username
+                            && let Some(base) = cfg
+                                .artist_gallery_url
+                                .as_deref()
+                                .and_then(|raw| crate::config::artist_gallery_for_bot(raw, &me))
+                        {
+                            checks[gallery_check] = Check {
+                                level: Level::Ok,
+                                label: "artist gallery".into(),
+                                detail: base,
+                            };
+                        }
+                    }
+                    Err(err) => checks.push(Check {
                         level: Level::Fail,
                         label: "telegram api".into(),
                         detail: err.to_string(),
-                    },
-                });
+                    }),
+                }
                 checks.push(check_channel_rights(&channels, transport.as_ref()).await);
                 let mode = cfg.bot_mode;
                 let target = crate::bot::webhook_target(&cfg);
@@ -2093,6 +2118,7 @@ async fn cmd_show(state: &AppState, id: i64, channel: Option<String>, raw: bool)
             .call(move |conn| crate::db::media_merges::outgoing_post(conn, id))
             .await?;
         let decision = crate::nsfw::evaluate(&post, &channel, &rules);
+        state.resolve_artist_gallery_base().await;
         let plan = crate::tg::publish::build_plan(state, &channel, &post, 0, decision.clone())?;
         println!(
             "\n--- caption for {} ({}) ---",
