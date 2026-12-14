@@ -3,7 +3,8 @@ import type { ArtistArchivePage, ArtistArchiveView, ArtistSourceRecord, Card } f
 import { AppLink, AppThumb } from '../app/components'
 import { ArtistAccounts, ArtistPlatform } from '../components/ArtistAccounts'
 import { ArtistPageTags } from '../components/ArtistPageTags'
-import { ArtistWatchSources } from '../components/ArtistWatchSources'
+import { ArtistProfile } from '../components/ArtistProfile'
+import { ArtistWatchSources, ArtistWatchSuggestions } from '../components/ArtistWatchSources'
 import { Badge } from '../components/Badge'
 import { ExternalLink } from '../components/ExternalLink'
 import { Capsule } from '../components/Capsule'
@@ -11,7 +12,7 @@ import { InfoTip } from '../components/InfoTip'
 import { PageLink } from '../components/PageLink'
 import { Thumbnail } from '../components/Thumbnail'
 import { TagAutocomplete } from '../components/TagAutocomplete'
-import { Actions, useActions } from '../ui'
+import { useActions } from '../ui'
 import { postStateLabel, ratingLabel, sourceLabel } from '../labels'
 import { Resource } from '../resource'
 import { postPath } from '../routes'
@@ -26,8 +27,6 @@ function ArchiveLink({ href, mobile, ...props }: ComponentProps<'a'> & { href: s
 export function ArtistArchive({ path, search, mobile = false, canViewThumbnails = true }: {
   path: string; search: string; mobile?: boolean; canViewThumbnails?: boolean
 }) {
-  // The shells provide a no-op refresh; panels on this page need the archive
-  // resource's own reload when an action lands back on the same URL.
   const shell = useActions()
   const params = new URLSearchParams(search)
   const view: ArtistArchiveView = params.get('view') === 'sources' ? 'sources' : 'saved'
@@ -74,22 +73,14 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
   }
 
   return <div className="artist-archive" data-mobile={mobile || undefined}>
-    <ArchiveLink href="/posts" mobile={mobile} className="hint">← Posts</ArchiveLink>
-    <Resource<ArtistArchivePage> path={archiveHref(view, cursor)}>{(data, reload, current) => {
-      const artist = data.artist
-      return <Actions.Provider value={{ ...shell, refresh: () => { void reload() } }}>
-        <header className="artist-archive-heading">
-          <span className="hint">Artist archive</span>
-          <h1>{artist.name}</h1>
-          <div className="artist-archive-row hint">
-            <span>{artist.source === 'manual'
-              ? 'Created in this archive; no upstream profile.'
-              : 'Archive attribution: ' + sourceLabel(artist.source) + ' / ' + artist.source_id}</span>
-          </div>
-          <p className="hint artist-archive-note">
-            Saved artwork, source records, and watched sources for this artist.
-          </p>
-        </header>
+    <div className="artist-archive-row">
+      <ArchiveLink href="/artists" mobile={mobile} className="hint">← Artists</ArchiveLink>
+      <ArchiveLink href="/posts" mobile={mobile} className="hint">← Posts</ArchiveLink>
+    </div>
+    <Resource<ArtistArchivePage> path={archiveHref(view, cursor)}>{(data, reload, current) =>
+      <>
+        <ArtistProfile key={data.artist.id} data={data} path={path} />
+        <ArtistWatchSuggestions suggestions={data.watch_suggestions} view={data.view} />
         {current && <>
           <div className="artist-feed-head">
             <div className="artist-feed-title">
@@ -202,14 +193,15 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
               href={archiveHref(view, data.next_cursor)} rel="next">Next page</ArchiveLink>}
           </nav>}
         </>}
-        <ArtistAccounts key={artist.id} artistId={artist.id} accounts={data.accounts}
-          path={path} view={view} loading={!current} />
-        <ArtistPageTags artistId={artist.id} artistName={artist.name} artistTags={data.artist_tags}
-          canEditTags={data.can_edit_tags} mobile={mobile} />
-        <ArtistWatchSources artistId={artist.id} watches={data.watches} view={view} mobile={mobile}
-          reload={reload} />
-      </Actions.Provider>
-    }}</Resource>
+        <div className="artist-settings">
+          <div>
+            <ArtistAccounts accounts={data.accounts} path={path} view={view} loading={!current} />
+            {data.can_edit_tags && data.artist_tags && <ArtistPageTags path={path} artistTags={data.artist_tags} />}
+          </div>
+          <ArtistWatchSources path={path} watches={data.watches} view={view} mobile={mobile} reload={reload} />
+        </div>
+      </>}
+    </Resource>
   </div>
 }
 

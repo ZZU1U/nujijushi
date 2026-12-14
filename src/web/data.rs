@@ -261,7 +261,7 @@ pub(super) struct WatchesPage {
     pub watches: Vec<WatchView>,
 }
 
-/// One page of the Artists hub: archive accounts with their post, source and
+/// One page of the Artists hub: profiles with their combined post, source and
 /// watch counts, plus the watched feeds still waiting for an artist.
 #[derive(Serialize)]
 pub(super) struct ArtistIndexPage {
@@ -275,6 +275,7 @@ pub(super) struct ArtistIndexView {
     pub id: i64,
     pub name: String,
     pub source: String,
+    pub sources: Vec<String>,
     pub source_id: String,
     pub url: Option<String>,
     pub saved: i64,

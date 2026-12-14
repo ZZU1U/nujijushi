@@ -49,7 +49,7 @@ fn unique() -> String {
 
 fn smoke(db: &Db, backend: &str) {
     assert!(
-        db.schema_version().unwrap() >= 5,
+        db.schema_version().unwrap() >= 8,
         "{backend} schema version"
     );
 
@@ -439,7 +439,13 @@ fn assert_artist_archive(
         artists::search_accounts(conn, &artist, "Smoke Second")?.len(),
         1
     );
+    tags::replace_artist_tags_for_author(conn, artist.id, "shared, inks")?;
+    tags::replace_artist_tags(conn, second_post, "paint, shared")?;
     artists::link_account(conn, artist.id, second_author.id)?;
+    let mut inherited = tags::for_post(conn, second_post)?;
+    inherited.sort();
+    assert_eq!(inherited, ["inks", "paint", "shared"]);
+    assert_eq!(tags::for_artist(conn, artist.id)?, inherited);
     let combined = artists::accounts(conn, &artist)?;
     assert_eq!(combined.len(), 2, "linked accounts");
     let grouped_saved = artists::saved(conn, &combined, None, 10)?;
@@ -450,7 +456,10 @@ fn assert_artist_archive(
         3,
         "grouped records: primary linked + standalone + second account"
     );
+    tags::replace_artist_tags(conn, second_post, "palette")?;
     artists::unlink_account(conn, artist.id, second_author.id)?;
+    assert_eq!(tags::for_artist(conn, artist.id)?, ["palette"]);
+    assert_eq!(tags::for_artist(conn, second_author.id)?, ["palette"]);
     assert_eq!(artists::accounts(conn, &artist)?.len(), 1);
     assert_eq!(artists::saved(conn, &accounts, None, 10)?.len(), 1);
     let left = conn.query_row("SELECT COUNT(*) FROM artist_groups", [], |row| {

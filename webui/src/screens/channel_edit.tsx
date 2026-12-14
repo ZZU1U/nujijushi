@@ -155,7 +155,7 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
                 onChange={(event) => setTemplate(event.target.value)}></TextArea>
             </label>
             <p className="hint">
-              Available: <code>author.label</code>, <code>author.name</code>, <code>author.given</code>,
+              Available: <code>author.credit</code>, <code>author.label</code>, <code>author.name</code>, <code>author.given</code>,
               <code>author.handle</code>, <code>author.mention</code>, <code>author.url</code>,
               <code>post.title</code>, <code>post.description</code>, <code>post.url</code>,
               <code>post.date</code>, <code>post.media_count</code>, <code>post.source</code>,

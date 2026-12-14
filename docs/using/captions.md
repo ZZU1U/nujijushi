@@ -15,21 +15,37 @@ via <a href="https://www.pixiv.net/artworks/{post_id}">Pixiv</a>
 Per-channel template (UI → channel → *caption template*, or `--template-file`):
 
 ```jinja
-<b>{{ author.label }}</b>{% if author.given and author.handle %} ({{ author.handle }}){% endif %}
+<b>{{ author.credit }}</b>{% if author.given and author.handle %} ({{ author.handle }}){% endif %}
 {{ post.description | truncate_words(180) }}
 {{ hashtags }}
 ```
 
 Context: `post.{id,source,source_id,url,title,description,rating,date,media_count}`,
-`author.{label,given,handle,mention,url}`, `channel.{id,title,tg_id}`, `tags`, `hashtags`,
+`author.{credit,label,name,given,handle,mention,url}`, `channel.{id,title,tg_id}`, `tags`, `hashtags`,
 `source_label`, `source_link`, `attribution_inline`, `attribution_footer`, `nsfw`, `spoiler`, `ai_generated`.
-`author.label` is the name, else the handle, else "unknown artist"; `author.given` is the
-real display name only (empty for a handle-only account), and the duplicate `(handle)` is
-dropped when the two are the same word. `author.name` is kept as an alias of `label`.
+
+## Artist links
+
+Default, Compact and Detailed use `{{ author.credit }}`. It links the artist's name to
+their selected main source. If there's no main source, an identified artist can link
+to [their gallery in the Telegram Mini App](../getting-started/configuration.md#artist-gallery-links)
+instead. Without either destination the name is plain text. The artwork link is
+separate: `--attribution none` hides `source_link`, not the artist link.
+
+In custom templates, use `{{ author.credit }}` as-is, without an extra `<a>` tag.
+Use `{{ author.label }}` for plain text. `author.url` is the selected main source URL
+or the original account URL, not the Mini App link.
+
+`author.label` (also `author.name`) is the artist's chosen name or group name,
+then the imported display name, the handle, or "unknown artist". `author.given` is
+empty for a handle-only account. `author.handle` is empty when a chosen name or
+group name replaces the imported one, or the handle repeats the display name.
 `author.handle` has **no** `@`: in Telegram `@name` is a *mention*, which pings whoever owns
 that username (and a twitter/pixiv handle is not a Telegram username at all), so the caption
 carries the bare word. `author.mention` is the `@handle` form, for a template that really
 wants to ping someone.
+
+## Formatting and tags
 
 Filters: `truncate_words(n)`, `hashtags`, `tag_links(base)`, `one_line`.
 

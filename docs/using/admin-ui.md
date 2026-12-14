@@ -40,9 +40,11 @@ The platform and account ID under the artist's name, and the **Open profile** li
 
 ### Link artist accounts
 
-If an artist posts on several sites, open **Artist accounts** on their archive page and use **Link artist account**. Search by name, handle, source, account ID, or profile URL, then check the source and identity before linking. The account needs to be known to the archive, but it doesn't need to have saved posts: an archive-only import with an identified artist is enough.
+If an artist posts on several sites, open **Artist accounts** on their archive page and use **Link artist account**. Search by name, handle, source, account ID, profile URL, watched-feed name or the shared artist name, then check the source and identity before linking. The account needs to be known to the archive, but it doesn't need to have saved posts: an archive-only import with an identified artist is enough.
 
-Opening any linked account shows the group's **Saved posts**, with each entry's original source; **Source archive** is one link away in the feed heading. Matching names never link accounts automatically. Use **Unlink** to take an account out of the group. If an account is already in a different group, unlink it there before adding it here. Linking and unlinking do not change post attribution, artist tags, recurring-media rules, or queues.
+Opening any linked account shows the same **Saved posts** with each entry's original source; **Source archive** is one link away in the feed heading. Matching names never link accounts automatically. Use **Unlink** to take an account out of the group. If an account is already in a different group, unlink it there before adding it here. Linking does not change post attribution, queues or storage paths, and unlinking keeps the shared tags already saved. Unlinking the account that supplied the profile, a caption link or a watched feed clears a selection that pointed at it.
+
+**Artist tags** are shared by the whole group. Saving a list from any linked account applies it to every existing and future post from all of them. Unlinking an account keeps its copy, so no artwork unexpectedly loses tags.
 
 The post gallery loads full-resolution images as you scroll. Click an image to open it in an in-page preview; arrows move through the gallery, Escape or the backdrop closes it, and **Open original in new tab** is there when you need the file itself. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the preview. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
@@ -66,11 +68,25 @@ When `[import] create_saved_post = false`, the queue options disappear. An impor
 
 ## Artists
 
-**Artists** lists one row per archived artist account, both imported accounts and ones created by hand — search by name, handle, platform, account id or profile URL. Each row shows how many saved posts and source records the account has, how many feeds watch it, and whether those feeds are watching, paused or mixed. Open a row for the artist's [archive page](#link-artist-accounts) with their saved posts, source records, linked accounts, artist tags and watched feeds.
+**Artists** lists one row per artist, whether created by hand or built from imported accounts, with all linked accounts combined. Search by artist name, account name or handle, platform, account id, profile URL or watched-feed name; a linked group matches once, however you find it. Each row shows the combined saved posts and source records, the distinct platforms, how many feeds watch the artist, and whether those feeds are watching, paused or mixed. Open a row for the artist's archive page with saved posts, source records, linked accounts, shared tags and watched feeds.
 
-Use **Create artist** to make a name-only artist before any artwork is imported. It receives its own stable archive identity; add watched sources on the page that opens. This is useful for setting up feeds first, or for grouping accounts that are imported later. A manual artist has no upstream profile and no artist-tag editor, because its tags could never apply to imported artwork; edit tags on an imported account after linking it. Linking imported accounts does not move posts, queues, or existing tags.
+### Artist profile
 
-A watched source only checks for and imports new posts; it does not reattribute them. The posts keep their own source author, which appears as its own artist account in **Artists**. Link that account from **Artist accounts** when you want its artwork browsed together under the manual artist. Adding a source is not the same as linking an account.
+Use **Edit profile** at the top of an artist page to set the shared identity:
+
+* **Artist name** replaces the name shown in the archive, search and Browse. Leave it blank to use the original account name. Imports never overwrite it.
+* **Private description** is for admins only and never appears in captions or the guest catalogue.
+* **Caption link** chooses where the artist's name links in outgoing captions: a linked account's profile, a watched feed's URL, or the default. With no choice, captions use the [configured gallery link](captions.md#artist-links) when it is set, otherwise plain text. The artwork's own source link stays independent.
+
+The profile belongs to the artist group, not to one account. Opening another linked account shows the same name, description and caption link.
+
+Use **Create artist** to make a name-only artist before any artwork is imported. It receives its own stable archive identity; add watched sources on the page that opens. This is useful for setting up feeds first, or for grouping accounts that are imported later. Imported accounts can be linked to it afterwards.
+
+A watched source only checks for and imports new posts; it does not reattribute them. The posts keep their own source account, which appears as its own artist account in **Artists**. Link that account from **Artist accounts** when you want its artwork browsed together under the manual artist. Adding a source is not the same as linking an account.
+
+### Start watching an imported artist
+
+Supported accounts can be watched without retyping a feed URL. **From imported artwork** on the artist page lists each account whose profile maps to a feed (Pixiv, FANBOX, Patreon and Pawchive creators, and X, Bluesky or Patreon handles the archive can build safely). Adjust **First check limit**, then choose **Watch**. A matching feed that already exists but is attached to no artist appears as **Attach watch** instead, keeping its checkpoint and settings. The quick action only applies to the account shown; link the imported account separately from **Artist accounts** when you want its existing artwork gathered under the artist.
 
 Feeds that cannot be tied to an account automatically (X and Bluesky timelines, Danbooru or Gelbooru tag searches) appear under **Sources without an artist**. Use **Attach** to place one on any archived artist, or **Check now**, **Pause**/**Resume** and **Remove** directly from the panel. On an artist's page, each feed shows its last run, the next automatic check, and **checking now** while a check is active; **Pause all** and **Resume all** switch every feed on that page at once. A paused feed has no next run. See [Artist sources](../importing/watches.md) for per-platform URLs and cookies.
 

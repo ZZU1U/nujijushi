@@ -67,6 +67,7 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/posts/{id}", get(post_page).post(post_update))
         .route("/artists", get(artists_index).post(artist_create))
         .route("/artists/{id}", get(artist_page))
+        .route("/artists/{id}/profile", post(artist_profile_action))
         .route("/artists/{id}/tags", post(artist_tags_action))
         .route("/artists/{id}/watches", post(artist_watches_action))
         .route(
@@ -1216,7 +1217,9 @@ fn artist_saved_filter(query: &ArtistPageQuery, limit: i64) -> post_db::PostFilt
 #[derive(serde::Serialize)]
 struct ArtistArchivePage {
     artist: ArtistView,
+    profile: ArtistProfileView,
     accounts: Vec<ArtistView>,
+    watch_suggestions: Vec<WatchSuggestion>,
     /// Watched feeds attached to any account in the artist's group.
     watches: Vec<WatchView>,
     /// Shared artist tags, or null when the account cannot carry them.
@@ -1228,9 +1231,59 @@ struct ArtistArchivePage {
     next_cursor: Option<String>,
 }
 
-fn artist_archive_url(raw: Option<&str>) -> Option<String> {
-    super::browse::safe_author_url(raw)
-        .map(|url| crate::source::display_import_target(&url).into_owned())
+#[derive(serde::Serialize)]
+struct ArtistProfileView {
+    name: Option<String>,
+    description: String,
+    main_source: String,
+    gallery_enabled: bool,
+}
+
+#[derive(serde::Serialize)]
+struct WatchSuggestion {
+    account_id: i64,
+    name: String,
+    source: &'static str,
+    url: String,
+    watch_id: Option<i64>,
+}
+
+fn artist_watches(
+    conn: &Connection,
+    accounts: &[Author],
+    now: chrono::DateTime<chrono::Utc>,
+) -> crate::error::Result<(Vec<WatchView>, Vec<WatchSuggestion>)> {
+    let ids: Vec<_> = accounts.iter().map(|account| account.id).collect();
+    let mut seen = HashSet::new();
+    let mut suggestions: Vec<_> = accounts
+        .iter()
+        .filter_map(|account| {
+            let feed = crate::source::watch::Feed::for_author(account)?;
+            seen.insert(feed.url.clone()).then(|| WatchSuggestion {
+                account_id: account.id,
+                name: account.display().chars().take(100).collect(),
+                source: feed.source(),
+                url: feed.url,
+                watch_id: None,
+            })
+        })
+        .collect();
+    let urls: Vec<_> = suggestions.iter().map(|s| s.url.clone()).collect();
+    let mut watches = watch_db::for_artist(conn, &ids, &urls)?;
+    // Keep an unassigned feed's checkpoint and settings; don't offer to
+    // duplicate or silently take a feed already owned by another artist.
+    suggestions.retain_mut(|suggestion| {
+        let Some(existing) = watches.iter().find(|watch| watch.url == suggestion.url) else {
+            return true;
+        };
+        suggestion.watch_id = Some(existing.id);
+        existing.author_id.is_none()
+    });
+    watches.retain(|watch| watch.author_id.is_some_and(|id| ids.contains(&id)));
+    Ok((
+        super::curation::watch_views(conn, watches, now)?,
+        suggestions,
+    ))
 }
 
 fn artist_view(artist: &Author) -> ArtistView {
@@ -1239,7 +1292,7 @@ fn artist_view(artist: &Author) -> ArtistView {
         name: artist.display(),
         source: artist.source.clone(),
         source_id: artist.source_id.clone(),
-        url: artist_archive_url(artist.url.as_deref()),
+        url: artist_db::profile::account_url(artist),
     }
 }
 
@@ -1252,6 +1305,7 @@ async fn artist_page(
     // The filters only narrow the saved view; the sources view keeps its own
     // integer cursor. Both keep the historical all-posts feed when unset.
     let filter = artist_saved_filter(&query, limit + 1);
+    let gallery_enabled = ws.app.cfg.artist_gallery_url.is_some();
     let now = chrono::Utc::now();
     let page = ws
         .app
@@ -1260,22 +1314,24 @@ async fn artist_page(
             let tx = conn.transaction()?;
             let artist = artist_db::get(&tx, id)?;
             let accounts = artist_db::accounts(&tx, &artist)?;
-            let account_ids: Vec<i64> = accounts.iter().map(|account| account.id).collect();
-            let can_edit_tags = tag_db::is_taggable_artist(&artist.source, &artist.source_id);
-            let artist_tags = if can_edit_tags {
-                Some(tag_db::for_artist(&tx, artist.id)?)
+            let profile = artist_db::profile::load(&tx, id)?;
+            let owner = accounts
+                .iter()
+                .find(|a| a.id == profile.artist_id)
+                .ok_or_else(|| Error::other("Artist profile owner is not a member"))?;
+            let mut artist = artist_view(owner);
+            if let Some(name) = &profile.name {
+                artist.name.clone_from(name);
+            }
+            let (watches, watch_suggestions) = artist_watches(&tx, &accounts, now)?;
+            let main_source = if let Some(account) = profile.main_account_id {
+                format!("account:{account}")
+            } else if let Some(watch) = profile.main_watch_id {
+                format!("watch:{watch}")
             } else {
-                None
+                String::new()
             };
-            let grouped_watches = watch_db::list(&tx)?
-                .into_iter()
-                .filter(|watch| {
-                    watch
-                        .author_id
-                        .is_some_and(|author| account_ids.contains(&author))
-                })
-                .collect::<Vec<_>>();
-            let watches = super::curation::watch_views(&tx, grouped_watches, now)?;
+            let artist_tags = tag_db::for_artist(&tx, artist.id)?;
             let invalid_cursor =
                 || Error::invalid("Invalid artist archive cursor. Reload and try again.");
             let (saved, sources, next_cursor) = match query.view {
@@ -1319,7 +1375,7 @@ async fn artist_page(
                             source: source.source,
                             source_id: source.source_id,
                             title: source.title.as_deref().map(crate::text::plain_if_markup),
-                            url: artist_archive_url(source.url.as_deref()),
+                            url: crate::source::safe_author_url(source.url.as_deref()),
                             rating: source.rating,
                             imported_at: source.imported_at,
                             archive_only: source.saved_post_id.is_none(),
@@ -1331,11 +1387,18 @@ async fn artist_page(
             };
             tx.commit()?;
             Ok(ArtistArchivePage {
-                artist: artist_view(&artist),
+                artist,
+                profile: ArtistProfileView {
+                    name: profile.name,
+                    description: profile.description,
+                    main_source,
+                    gallery_enabled,
+                },
                 accounts: accounts.iter().map(artist_view).collect(),
+                watch_suggestions,
                 watches,
-                artist_tags,
-                can_edit_tags,
+                artist_tags: Some(artist_tags),
+                can_edit_tags: true,
                 view: query.view,
                 saved,
                 sources,
@@ -1344,6 +1407,58 @@ async fn artist_page(
         })
         .await?;
     Ok(Json(page))
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistProfileForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    main_source: String,
+    #[serde(default)]
+    view: ArtistArchiveView,
+}
+
+async fn artist_profile_action(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Form(form): Form<ArtistProfileForm>,
+) -> WebResult<Response> {
+    use artist_db::profile::MainSource;
+    check_csrf(&ws, &form.csrf)?;
+    let main = if form.main_source.is_empty() {
+        MainSource::Default
+    } else {
+        let invalid = || Error::invalid("Invalid artist caption link");
+        let (kind, raw) = form.main_source.split_once(':').ok_or_else(invalid)?;
+        let id = raw
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(invalid)?;
+        match kind {
+            "account" => MainSource::Account(id),
+            "watch" => MainSource::Watch(id),
+            _ => return Err(invalid().into()),
+        }
+    };
+    let owner = ws
+        .app
+        .db
+        .call(move |conn| artist_db::profile::save(conn, id, &form.name, &form.description, main))
+        .await?;
+    let query = match form.view {
+        ArtistArchiveView::Saved => "",
+        ArtistArchiveView::Sources => "?view=sources",
+    };
+    Ok(action_result(
+        &format!("/artists/{owner}{query}"),
+        "Artist profile saved",
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -1488,8 +1603,9 @@ async fn artists_index(
             id: row.id,
             name: crate::model::display_author(row.name.as_deref(), row.handle.as_deref()),
             source: row.source,
+            sources: row.sources,
             source_id: row.source_id,
-            url: artist_archive_url(row.url.as_deref()),
+            url: crate::source::safe_author_url(row.url.as_deref()),
             saved: row.saved,
             source_records: row.source_records,
             watches: row.watches,
@@ -1518,37 +1634,22 @@ struct ArtistTagsForm {
     tags: String,
 }
 
-/// Replace the opened account's shared artist tags. Grouped accounts keep
-/// their own tags: linking is for browsing, not for merging curation.
+/// A save explicitly replaces the shared list for all linked accounts.
 async fn artist_tags_action(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
     Form(form): Form<ArtistTagsForm>,
 ) -> WebResult<Response> {
     check_csrf(&ws, &form.csrf)?;
-    // The form carries an explicit action so future kinds stay additive; today
-    // this endpoint only replaces the opened account's list.
     let ArtistTagsAction::ReplaceArtistTags = form.action;
-    let message = ws
-        .app
+    ws.app
         .db
-        .call(move |conn| {
-            let artist = artist_db::get(conn, id)?;
-            if artist.source == artist_db::MANUAL_SOURCE {
-                return Err(Error::invalid(
-                    "Manual artists do not carry shared tags; link an imported account and edit its tags there",
-                ));
-            }
-            if !tag_db::is_taggable_artist(&artist.source, &artist.source_id) {
-                return Err(Error::invalid(
-                    "This artist has no identified account for shared tags",
-                ));
-            }
-            artist_db::replace_tags(conn, artist.id, &form.tags)?;
-            Ok("artist tags saved")
-        })
+        .call(move |conn| tag_db::replace_artist_tags_for_author(conn, id, &form.tags))
         .await?;
-    Ok(action_result(&format!("/artists/{id}"), message))
+    Ok(action_result(
+        &format!("/artists/{id}"),
+        "artist tags saved",
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -2360,13 +2461,17 @@ async fn post_page(
                 .description
                 .as_deref()
                 .map(crate::text::plain_if_markup),
-            artist: post.author.as_ref().map(|a| a.display()),
+            artist: post.author.as_ref().map(Author::credit_label),
             artist_id: post
                 .author
                 .as_ref()
-                .filter(|a| artist_db::is_identified(&a.source, &a.source_id))
-                .map(|a| a.id),
-            artist_url: artist_archive_url(post.author.as_ref().and_then(|a| a.url.as_deref())),
+                .and_then(|a| a.credit.as_ref().map(|credit| credit.id)),
+            artist_url: post.author.as_ref().and_then(|a| {
+                a.credit
+                    .as_ref()
+                    .and_then(|credit| credit.url.clone())
+                    .or_else(|| crate::source::safe_author_url(a.url.as_deref()))
+            }),
             rating: post.rating.as_str(),
             state: post.state.as_str(),
             nsfw_override: match post.nsfw_override {

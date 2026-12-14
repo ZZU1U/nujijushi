@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { api, expired, friendly, type ArtistAccount, type ArtistAccountMatches, type ArtistArchiveView } from '../api'
 import { useActions } from '../context'
 import { sourceClass, sourceLabel } from '../labels'
+import { artistPath } from '../routes'
 import { externalUrl } from '../utils'
 import { ActionForm } from './ActionForm'
 import { Badge } from './Badge'
@@ -10,8 +11,8 @@ type Search = { state: 'idle' | 'loading' }
   | { state: 'found'; accounts: ArtistAccount[] }
   | { state: 'failed'; message: string }
 
-export function ArtistAccounts({ artistId, accounts, path, view, loading }: {
-  artistId: number; accounts: ArtistAccount[]; path: string; view: ArtistArchiveView; loading: boolean
+export function ArtistAccounts({ accounts, path, view, loading }: {
+  accounts: ArtistAccount[]; path: string; view: ArtistArchiveView; loading: boolean
 }) {
   const endpoint = path + '/accounts'
   const { expire } = useActions()
@@ -66,22 +67,16 @@ export function ArtistAccounts({ artistId, accounts, path, view, loading }: {
     }
   }
 
-  return <section className="artist-accounts" aria-labelledby={heading}>
+  return <section id="artist-accounts" tabIndex={-1} className="artist-accounts" aria-labelledby={heading}>
     <div className="artist-accounts-heading">
-      <div>
-        <h2 id={heading}>Artist accounts</h2>
-        <p className="hint">
-          The accounts this artwork is attributed to. Profile links are attribution, not watched
-          sources. Discovered posts keep their own source account; link that account here to
-          browse it under this artist. Linking leaves posts, queues, and artist tags in place.
-        </p>
-      </div>
+      <h2 id={heading}>Artist accounts</h2>
       <button type="button" className="small ghost" ref={toggle} aria-expanded={open} aria-controls={searchId}
         disabled={busy} onClick={() => open ? closeSearch() : setOpen(true)}>Link artist account</button>
     </div>
+    <p className="hint">Linked accounts share a profile and artist tags. Posts keep their original source.</p>
     <ul className="artist-accounts-list" aria-label="Accounts in this archive">
       {accounts.map((account) => <li key={account.id} className="artist-account-row" data-artist-account={account.id}>
-        <AccountSummary account={account} current={account.id === artistId} />
+        <AccountSummary account={account} current={accounts.length > 1 && artistPath(account.id) === path} />
         {accounts.length > 1 && <ActionForm action={endpoint} fields={{ action: 'unlink', account_id: account.id, view }}
           followLocationQuery onSaved={closeSearch} onBusyChange={setSaving}>
           <button type="submit" className="small ghost" disabled={busy}

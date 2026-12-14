@@ -8,6 +8,9 @@ bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
 # self-hosted telegram-bot-api server (run it with --local for 2 GB uploads and
 # downloads), optionally behind a reverse proxy with a base path.
 # api_url = "http://127.0.0.1:8081"
+# Optional artist links in captions when no main source is selected. Use the bot's
+# Telegram Mini App link without parameters. Omit /{shortname} for a Main Mini App.
+# artist_gallery_url = "https://t.me/{bot_username}/{shortname}"
 
 [web]
 # The admin UI binds here. Keep it on loopback unless you know what you are doing.

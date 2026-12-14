@@ -115,8 +115,11 @@ like SQLite migration 0034. Version 5 attaches watched feeds to artist
 accounts and backfills the deterministic creator URLs, like SQLite migration
 0035. Version 6 indexes job state by post for storage reclamation, like SQLite
 migration 0036. Version 7 adds the per-channel queue shuffle setting, like SQLite
-migration 0037. A schema change that must also apply to server databases adds a
-new numbered file to each directory. Renaming or editing an applied migration
+migration 0037. Version 8 adds the shared artist profile and ownership tables,
+backfills one owner per existing artist group, and resolves artist tags and the
+published-gallery artist filter through the new views, like SQLite migration 0038.
+A schema change that must also apply to server databases adds a new numbered
+file to each directory. Renaming or editing an applied migration
 is not an option for any backend.
 
 ## Troubleshooting

@@ -53,15 +53,20 @@ export interface Watch {
   last_run_at: string | null; next_run_at: string | null; job: Job | null
 }
 export interface ArtistIndexEntry {
-  id: number; name: string; source: string; source_id: string; url: string | null
+  id: number; name: string; source: string; source_id: string; url: string | null; sources: string[]
   saved: number; source_records: number; watches: number
   watch_state: 'none' | 'active' | 'paused' | 'mixed'
 }
 export interface ArtistsPage {
   artists: ArtistIndexEntry[]; unassigned: Watch[]; next_cursor: number | null
 }
+export interface ArtistWatchSuggestion {
+  account_id: number; name: string; url: string; source: string; watch_id: number | null
+}
 export interface ArtistArchivePage {
   artist: ArtistAccount; accounts: ArtistAccount[]
+  profile: { name: string | null; description: string; main_source: string; gallery_enabled: boolean }
+  watch_suggestions: ArtistWatchSuggestion[]
   watches: Watch[]; artist_tags: string[] | null; can_edit_tags: boolean
   view: ArtistArchiveView; saved: Card[]; sources: ArtistSourceRecord[]; next_cursor: string | null
 }

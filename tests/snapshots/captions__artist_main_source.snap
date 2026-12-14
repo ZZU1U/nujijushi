@@ -1,0 +1,10 @@
+---
+source: tests/captions.rs
+expression: caption
+---
+<b><a href="https://example.com/artist?x=1&amp;y=%22%3E%3Cb%3E">Wren &amp; &lt;i&gt;Finch&lt;/i&gt;</a></b> · <a href="https://www.pixiv.net/artworks/123456">Pixiv</a>
+
+Harbour at 4am, still water, one lamp still burning.
+Painted for the night shift crowd.
+
+#original #landscape #digital_art #harbour

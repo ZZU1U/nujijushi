@@ -351,6 +351,63 @@ test('artist accounts group Pixiv and FANBOX artwork without changing attributio
   }
 })
 
+test('an artist profile unifies the name and starts a watch from imported artwork', async ({ page }) => {
+  const home = join(directory, 'artist-profile-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const importArtwork = async (title: string, meta: Record<string, unknown>) => {
+    const path = await gallery(title, [19])
+    await writeFile(join(path, 'post.json'), JSON.stringify({ id: title, title, artist: 'Profile Artist', ...meta }))
+    run('import', path)
+  }
+  await importArtwork('Profile Pixiv artwork', {
+    source: 'pixiv', artist_id: '6001', artist_url: 'https://www.pixiv.net/users/6001',
+  })
+  const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+  const artistId = Number(db.prepare("SELECT id FROM authors WHERE source_id = '6001'").get()!.id)
+  const postId = Number(db.prepare("SELECT id FROM posts WHERE title = 'Profile Pixiv artwork'").get()!.id)
+  db.close()
+
+  const { child, url } = await startServer('', env)
+  try {
+    await page.goto(url + '/artists/' + artistId)
+    await page.getByLabel('Token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+
+    // Start watching from the imported account without retyping the URL.
+    await expect(page.getByRole('heading', { name: 'From imported artwork' })).toBeVisible()
+    const suggestion = page.locator('[data-watch-suggestion]').filter({ hasText: '6001' })
+    await expect(suggestion).toContainText('Pixiv')
+    await expect(suggestion.getByRole('link')).toHaveAttribute('href', 'https://www.pixiv.net/users/6001/artworks')
+    await expect(suggestion.getByRole('spinbutton', { name: 'First check limit' })).toHaveValue('10')
+    await suggestion.getByRole('button', { name: 'Watch', exact: true }).click()
+    const watch = page.locator('[data-watch]').filter({ hasText: '6001' })
+    await expect(watch.locator('.badge.source')).toHaveText('Pixiv')
+
+    // The curated name and the admin-only description persist across reloads.
+    await page.getByRole('button', { name: 'Edit profile' }).click()
+    await page.getByLabel('Artist name').fill('Unified Artist')
+    await page.getByLabel('Private description').fill('Notes for the curator')
+    await page.getByRole('button', { name: 'Save profile' }).click()
+    await expect(page.getByRole('heading', { name: 'Unified Artist', exact: true })).toBeVisible()
+    await expect(page.getByText('Notes for the curator')).toBeVisible()
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Unified Artist', exact: true })).toBeVisible()
+
+    // The index lists the artist once, under the curated name.
+    await page.goto(url + '/artists')
+    const row = page.locator('[data-artist-row]').filter({ hasText: 'Unified Artist' })
+    await expect(row).toHaveCount(1)
+    await expect(row.locator('.badge.source')).toHaveText('Pixiv')
+    // The post keeps its original source account but credits the curated name.
+    await page.goto(url + '/posts/' + postId)
+    await expect(page.locator('.post-source')).toContainText('Unified Artist')
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('users can be searched by name, handle or id', async ({ page }) => {
   const user = (tg_id: number, label: string) => ({
     tg_id, label, role: 'guest', db_role: 'guest', archived: 0, pushed: 0, sent: 0,

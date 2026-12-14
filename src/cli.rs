@@ -1307,6 +1307,11 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
         }
     });
     checks.push(Check {
+        level: Level::Ok,
+        label: "artist gallery".into(),
+        detail: cfg.artist_gallery_url.as_deref().unwrap_or("off").into(),
+    });
+    checks.push(Check {
         level: if cfg.ui_token.is_some() {
             Level::Ok
         } else {

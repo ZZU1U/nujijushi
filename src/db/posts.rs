@@ -7,7 +7,7 @@ use crate::db::sql::types::Value;
 use chrono::{DateTime, Utc};
 
 use crate::error::{Error, Result};
-use crate::model::{Author, MediaItem, Post, PostCard, PostState, Rating};
+use crate::model::{ArtistCredit, Author, MediaItem, Post, PostCard, PostState, Rating};
 use crate::source::NormalizedPost;
 
 use super::{fmt_ts, get_bool, get_ts, get_ts_required, tags};
@@ -79,12 +79,73 @@ pub struct PostFilter {
     pub offset: i64,
 }
 
+// Join by the original author for both single and batched reads. The owner's
+// profile is independent of every account's import metadata and storage key.
+pub(super) const CREDIT_JOINS: &str = "
+    LEFT JOIN artist_group_members gm ON gm.author_id = a.id
+    LEFT JOIN artist_group_owners goa ON goa.group_id = gm.group_id
+    LEFT JOIN authors rep ON rep.id = goa.author_id
+    LEFT JOIN artist_profiles ap ON ap.author_id = COALESCE(rep.id, a.id)
+    LEFT JOIN authors ma ON ma.id = ap.main_account_id
+    LEFT JOIN watched_sources wa ON wa.id = ap.main_watch_id";
+
+const ARTIST_JOINS: &str = "
+    LEFT JOIN authors a ON a.id = p.author_id
+    LEFT JOIN artist_group_members gm ON gm.author_id = a.id
+    LEFT JOIN artist_group_owners goa ON goa.group_id = gm.group_id
+    LEFT JOIN authors rep ON rep.id = goa.author_id
+    LEFT JOIN artist_profiles ap ON ap.author_id = COALESCE(rep.id, a.id)";
+
+/// Columns [`credited_post`] reads. A caller with its own projection adds
+/// these and [`CREDIT_JOINS`] rather than duplicating the credit rule.
+pub(super) const CREDIT_COLUMNS: &str = "
+    COALESCE(rep.id, a.id) AS artist_id,
+    COALESCE(ap.name, rep.name, rep.handle) AS credit_name,
+    COALESCE(wa.url, ma.url) AS credit_url, ma.source AS main_platform,
+    ma.source_id AS main_source_id, ma.handle AS main_handle";
+
 const POST_COLUMNS: &str = "
     p.id, p.source, p.source_id, p.url, p.title, p.description, p.rating, p.posted_at,
     p.imported_at, p.nsfw_override, p.state, p.notes, p.caption_url,
     a.id AS author_id, a.source AS author_source, a.source_id AS author_source_id,
     a.name AS author_name, a.handle AS author_handle, a.url AS author_url,
-    a.blocked AS author_blocked";
+    a.blocked AS author_blocked, COALESCE(rep.id, a.id) AS artist_id,
+    COALESCE(ap.name, rep.name, rep.handle) AS credit_name,
+    COALESCE(wa.url, ma.url) AS credit_url, ma.source AS main_platform,
+    ma.source_id AS main_source_id, ma.handle AS main_handle";
+
+fn post_select() -> String {
+    format!(
+        "SELECT {POST_COLUMNS} FROM posts p {ARTIST_JOINS}
+         LEFT JOIN authors ma ON ma.id = ap.main_account_id
+         LEFT JOIN watched_sources wa ON wa.id = ap.main_watch_id"
+    )
+}
+
+pub(super) fn credited_post(row: &Row) -> Result<Post> {
+    let mut post = post_from_row(row)?;
+    if let Some(author) = &mut post.author
+        && super::artists::is_identified(&author.source, &author.source_id)
+    {
+        let mut url =
+            crate::source::safe_author_url(row.get::<_, Option<String>>("credit_url")?.as_deref());
+        if url.is_none()
+            && let Some(source) = row.get::<_, Option<String>>("main_platform")?
+        {
+            url = crate::source::watch::inferred_profile(
+                &source,
+                &row.get::<_, String>("main_source_id")?,
+                row.get::<_, Option<String>>("main_handle")?.as_deref(),
+            );
+        }
+        author.credit = Some(ArtistCredit {
+            id: row.get("artist_id")?,
+            name: row.get("credit_name")?,
+            url,
+        });
+    }
+    Ok(post)
+}
 
 pub(super) fn post_from_row(row: &Row) -> Result<Post> {
     let author_id: Option<i64> = row.get("author_id")?;
@@ -97,6 +158,7 @@ pub(super) fn post_from_row(row: &Row) -> Result<Post> {
             handle: row.get("author_handle")?,
             url: row.get("author_url")?,
             blocked: get_bool(row, "author_blocked")?,
+            credit: None,
         }),
         None => None,
     };
@@ -439,11 +501,9 @@ fn upsert_author(
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Post> {
-    let sql = format!(
-        "SELECT {POST_COLUMNS} FROM posts p LEFT JOIN authors a ON a.id = p.author_id WHERE p.id = ?1"
-    );
+    let sql = format!("{} WHERE p.id = ?1", post_select());
     let mut post = conn
-        .query_row(&sql, [id], post_from_row)
+        .query_row(&sql, [id], credited_post)
         .optional()?
         .ok_or_else(|| Error::NotFound(format!("post {id}")))?;
 
@@ -470,12 +530,9 @@ pub(crate) fn get_many(
         return Ok(HashMap::new());
     }
     let slots = vec!["?"; ids.len()].join(", ");
-    let sql = format!(
-        "SELECT {POST_COLUMNS} FROM posts p LEFT JOIN authors a ON a.id = p.author_id
-         WHERE p.id IN ({slots})"
-    );
+    let sql = format!("{} WHERE p.id IN ({slots})", post_select());
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(ids), post_from_row)?;
+    let rows = stmt.query_map(params_from_iter(ids), credited_post)?;
     let mut posts = HashMap::with_capacity(ids.len());
     for row in rows {
         let post = row?;
@@ -574,8 +631,8 @@ pub fn find_by_source_id(conn: &Connection, source: &str, source_id: &str) -> Re
 fn card_select() -> String {
     format!(
         "
-    SELECT p.id, p.source, p.source_id, p.title, p.rating, p.state, p.author_id,
-           {author} AS author_name,
+    SELECT p.id, p.source, p.source_id, p.title, p.rating, p.state, COALESCE(rep.id, a.id) AS author_id,
+           COALESCE(ap.name, rep.name, rep.handle, a.name, a.handle) AS author_name,
            p.imported_at, p.description,
            COALESCE(p.nsfw_override, CASE WHEN {nsfw} THEN 1 ELSE 0 END) AS nsfw,
            (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) AS media_count,
@@ -589,9 +646,8 @@ fn card_select() -> String {
            p.submitted_by,
            {submitter} AS submitter,
            CASE WHEN {submitter_admin} THEN 1 ELSE 0 END AS submitter_admin
-    FROM posts p LEFT JOIN authors a ON a.id = p.author_id
+    FROM posts p {ARTIST_JOINS}
          LEFT JOIN users u ON u.tg_id = p.submitted_by",
-        author = crate::model::author_label_sql("a"),
         nsfw = Rating::nsfw_sql("p.rating"),
         delivered = crate::db::queue::DELIVERED_STATES,
         // a user we have no row for still counts as "not an admin": better a
@@ -751,14 +807,25 @@ fn filter_sql(dialect: crate::db::sql::Dialect, filter: &PostFilter) -> (String,
         && !search.trim().is_empty()
     {
         clauses.push(format!(
-            "(p.title {like} ? {escape} OR p.description {like} ? {escape} OR p.source_id = ?)",
+            "(p.title {like} ? {escape} OR p.description {like} ? {escape} OR p.source_id = ?
+              OR p.author_id IN (SELECT i.author_id FROM artist_identities i
+                 JOIN authors rep ON rep.id = i.artist_id
+                 LEFT JOIN artist_profiles ap ON ap.author_id = i.artist_id
+                 JOIN authors original ON original.id = i.author_id
+                 WHERE COALESCE(ap.name, rep.name, rep.handle) {like} ? {escape}
+                    OR original.name {like} ? {escape} OR original.handle {like} ? {escape}))",
             like = dialect.like(),
             escape = dialect.like_escape()
         ));
         let like = format!("%{}%", escape_like(search.trim()));
         values.push(Value::Text(like.clone()));
-        values.push(Value::Text(like));
+        values.push(Value::Text(like.clone()));
         values.push(Value::Text(search.trim().to_string()));
+        values.extend([
+            Value::Text(like.clone()),
+            Value::Text(like.clone()),
+            Value::Text(like),
+        ]);
     }
 
     let where_sql = if clauses.is_empty() {
@@ -900,12 +967,11 @@ pub fn submitted(
     let before_param = conn.dialect().as_int("?2");
     let sql = format!(
         "SELECT p.id, p.source, p.source_id, p.title, p.state, p.rating, p.imported_at, p.url,
-                {author} AS author_name,
+                COALESCE(ap.name, rep.name, rep.handle, a.name, a.handle) AS author_name,
                 (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) AS media_count
-           FROM posts p LEFT JOIN authors a ON a.id = p.author_id
+           FROM posts p {ARTIST_JOINS}
           WHERE p.submitted_by = ?1 AND ({before_param} IS NULL OR p.id < {before_param})
           ORDER BY p.id DESC LIMIT ?3",
-        author = crate::model::author_label_sql("a"),
     );
     let limit = limit.clamp(1, 50);
     let mut stmt = conn.prepare(&sql)?;
@@ -1282,8 +1348,8 @@ mod tests {
         let (sql, values) = filter_sql(crate::db::sql::Dialect::Sqlite, &filter);
         assert!(sql.starts_with(" WHERE p.state = ?"), "{sql}");
         assert!(sql.contains("p.title LIKE ?"), "{sql}");
-        // state + two LIKE patterns + the exact source_id match
-        assert_eq!(values.len(), 4);
+        // State, title, description, exact source id, profile and account aliases.
+        assert_eq!(values.len(), 7);
 
         // a tag filter is normalised before it reaches SQL
         let tagged = PostFilter {

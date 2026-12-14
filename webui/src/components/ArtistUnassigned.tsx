@@ -3,7 +3,7 @@ import { api, expired, friendly, type ArtistIndexEntry, type ArtistsPage, type W
 import { useActions } from '../context'
 import { externalUrl } from '../utils'
 import { ActionForm } from './ActionForm'
-import { artistIdentity, ArtistPlatform } from './ArtistAccounts'
+import { ArtistIndexIdentity } from './ArtistIndexSummary'
 import { WatchRow } from './WatchRow'
 
 type Search = { state: 'idle' | 'loading' }
@@ -12,7 +12,7 @@ type Search = { state: 'idle' | 'loading' }
 
 /**
  * Feeds watched before they had an artist page, or detached since. Each one can
- * be attached to an artist account found through the same bounded search the
+ * be attached to an artist found through the same bounded search the
  * index uses; the attach action then opens that artist's page.
  */
 export function ArtistUnassigned({ watches, mobile = false, loading = false }: {
@@ -99,9 +99,7 @@ function AttachWatch({ watch, mobile, loading }: { watch: Watch; mobile: boolean
         ? <ul className="artist-accounts-list" aria-label="Artists that can take this source">
           {search.artists.map((artist) => <li key={artist.id} className="artist-account-row" data-artist-attach-match={artist.id}>
             <div className="artist-archive-row">
-              <ArtistPlatform source={artist.source} />
-              <strong>{artist.name}</strong>
-              <span className="hint">{artistIdentity(artist.source, artist.source_id)}</span>
+              <ArtistIndexIdentity artist={artist} />
               {artist.url && externalUrl(artist.url)
                 && <a href={externalUrl(artist.url)} target="_blank" rel="noopener noreferrer">Open profile ↗</a>}
             </div>
@@ -113,7 +111,7 @@ function AttachWatch({ watch, mobile, loading }: { watch: Watch; mobile: boolean
             </ActionForm>
           </li>)}
         </ul>
-        : <p className="hint" role="status">No matching artist accounts.</p>)}
+        : <p className="hint" role="status">No matching artists.</p>)}
     </div>
   </div>
 }

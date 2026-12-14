@@ -172,6 +172,20 @@ pub async fn fetch_with(cfg: &Config, target: &str) -> Result<Vec<NormalizedPost
     )))
 }
 
+/// Only expose absolute, credential-free HTTP(S) artist links. Upstream
+/// metadata isn't trusted, even if an operator has selected the account.
+pub(crate) fn safe_author_url(raw: Option<&str>) -> Option<String> {
+    let url = url::Url::parse(raw?.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    Some(display_import_target(url.as_str()).into_owned())
+}
+
 /// Render an import target for logs and job views. RedNote links can contain
 /// an opaque share code or an access token, so retain only a display URL.
 pub fn display_import_target(target: &str) -> std::borrow::Cow<'_, str> {

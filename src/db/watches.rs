@@ -56,6 +56,27 @@ pub fn list(conn: &Connection) -> Result<Vec<Watch>> {
     stmt.query_map([], from_row)?.collect::<Result<_>>()
 }
 
+/// Load this artist's watches and check proposed feeds for collisions, without
+/// scanning every other watch each time the archive refreshes.
+pub(crate) fn for_artist(
+    conn: &Connection,
+    authors: &[i64],
+    urls: &[String],
+) -> Result<Vec<Watch>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT * FROM watched_sources WHERE author_id IN {} OR url IN {} ORDER BY name, id",
+        in_list(1, authors.len()),
+        in_list(authors.len() + 1, urls.len()),
+    ))?;
+    let values = authors
+        .iter()
+        .copied()
+        .map(Value::Integer)
+        .chain(urls.iter().cloned().map(Value::Text));
+    stmt.query_map(params_from_iter(values), from_row)?
+        .collect()
+}
+
 /// Watches that no artist account owns yet.
 pub fn unassigned(conn: &Connection) -> Result<Vec<Watch>> {
     let mut stmt =
@@ -123,13 +144,21 @@ pub fn set_enabled(conn: &Connection, id: i64, enabled: bool) -> Result<()> {
 
 /// Attach a watch to an artist account, or detach it with `None`.
 pub fn set_author(conn: &Connection, watch_id: i64, author_id: Option<i64>) -> Result<()> {
-    get(conn, watch_id)?;
-    ensure_author(conn, author_id)?;
-    conn.execute(
-        "UPDATE watched_sources SET author_id = ?2 WHERE id = ?1",
-        params![watch_id, author_id],
-    )?;
-    Ok(())
+    super::artists::locked_mutation(conn, |conn| {
+        if get(conn, watch_id)?.author_id == author_id {
+            return Ok(());
+        }
+        ensure_author(conn, author_id)?;
+        conn.execute(
+            "UPDATE artist_profiles SET main_watch_id = NULL WHERE main_watch_id = ?1",
+            [watch_id],
+        )?;
+        conn.execute(
+            "UPDATE watched_sources SET author_id = ?2 WHERE id = ?1",
+            params![watch_id, author_id],
+        )?;
+        Ok(())
+    })
 }
 
 /// Pause or resume every watch owned by the given artist accounts. Returns the

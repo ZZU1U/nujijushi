@@ -27,7 +27,8 @@ export function ArtistTags({ post, beforeSubmit }: {
   return <div className="artist-tags">
     <h3>Artist tags</h3>
     <p className="hint">
-      Applies to every existing and future post by {post.artist ?? 'this artist'}. Comma-separate tags; save an empty field to clear.
+      Applies to every existing and future post by {post.artist ?? 'this artist'} across all linked accounts.
+      Separate tags with commas; save an empty list to clear.
     </p>
     <ActionForm action={'/posts/' + post.id + '/tags'} fields={{ action: 'replace_artist_tags' }}
       beforeSubmit={beforeSubmit} feedback="inline" className="artist-tags-form">

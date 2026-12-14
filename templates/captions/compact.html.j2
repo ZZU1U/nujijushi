@@ -2,7 +2,7 @@
 <b>{{ post.title }}</b>
 {% endif -%}
 {%- if author.given or author.handle -%}
-{{ author.label }}{% if source_link and attribution_inline %} · {{ source_link }}{% endif %}
+{{ author.credit }}{% if source_link and attribution_inline %} · {{ source_link }}{% endif %}
 {% elif source_link and attribution_inline -%}
 {{ source_link }}
 {% endif -%}

@@ -7790,9 +7790,9 @@ async fn artist_archive_groups_accounts_across_platforms_and_unlinks_them() {
     );
     assert!(artist_account_ids(&h.page(&format!("{accounts}?q=fanbox-story")).await).is_empty());
 
-    for (path, visited) in [(&pixiv_path, pixiv), (&fanbox_path, fanbox)] {
+    for path in [&pixiv_path, &fanbox_path] {
         let page = h.page(&format!("{path}?limit=1")).await;
-        assert_eq!(page["artist"]["id"], visited);
+        assert_eq!(page["artist"]["id"], pixiv);
         assert_eq!(artist_account_ids(&page), [pixiv, fanbox]);
         assert_eq!(page["saved"][0]["id"], fanbox_saved);
         let cursor = url_form(&[("cursor", page["next_cursor"].as_str().unwrap())]);
@@ -8053,6 +8053,270 @@ async fn artists_index_lists_counts_search_and_unassigned_watches() {
 }
 
 #[tokio::test]
+async fn artist_profile_is_shared_across_linked_accounts_and_cleared_on_unlink() {
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let (pixiv, fanbox, pixiv_post) = h
+        .state
+        .db
+        .with(|conn| {
+            let mut fixture = |source: &str,
+                               post_id: &str,
+                               account: &str,
+                               url: &str|
+             -> nujijushi::error::Result<i64> {
+                let mut post = artist_archive_fixture(source, post_id, account);
+                post.author.as_mut().unwrap().name = Some("Original Name".into());
+                post.author.as_mut().unwrap().url = Some(url.into());
+                let (id, _) = posts::upsert(conn, &post, &[])?;
+                Ok(id)
+            };
+            let pixiv_post = fixture("pixiv", "profile-a", "42", "https://www.pixiv.net/users/42")?;
+            let fanbox_post = fixture(
+                "fanbox",
+                "profile-b",
+                "profile-creator",
+                "https://profile-creator.fanbox.cc",
+            )?;
+            let pixiv = posts::get(conn, pixiv_post)?.author.unwrap().id;
+            let fanbox = posts::get(conn, fanbox_post)?.author.unwrap().id;
+            Ok((pixiv, fanbox, pixiv_post))
+        })
+        .unwrap();
+    let hub = format!("/artists/{pixiv}");
+    let profile = format!("{hub}/profile");
+    let link = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "link"),
+        ("account_id", &fanbox.to_string()),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("{hub}/accounts"), &link))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let page = h.page(&hub).await;
+    assert_eq!(page["profile"]["name"], serde_json::Value::Null);
+    assert_eq!(page["profile"]["description"], "");
+    assert_eq!(page["profile"]["main_source"], "");
+    assert_eq!(page["profile"]["gallery_enabled"], false);
+    let suggestions = page["watch_suggestions"].as_array().unwrap();
+    assert!(suggestions.iter().any(|suggestion| {
+        suggestion["url"] == "https://www.pixiv.net/users/42/artworks"
+            && suggestion["source"] == "pixiv"
+            && suggestion["watch_id"].is_null()
+    }));
+
+    let save = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("name", "  Grouped Name  "),
+        ("description", "Only admins see this"),
+        ("main_source", &format!("account:{fanbox}")),
+    ]);
+    let saved = h.send(h.post(&profile, &save)).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&saved), "Artist profile saved");
+    assert_eq!(Harness::json(&saved)["location"], hub);
+
+    // Any linked account opens the same profile; the representative stays fixed.
+    let alias = h.page(&format!("/artists/{fanbox}")).await;
+    assert_eq!(alias["artist"]["id"], pixiv);
+    assert_eq!(alias["artist"]["name"], "Grouped Name");
+    assert_eq!(alias["profile"]["name"], "Grouped Name");
+    assert_eq!(alias["profile"]["description"], "Only admins see this");
+    assert_eq!(alias["profile"]["main_source"], format!("account:{fanbox}"));
+    assert_eq!(
+        alias["accounts"].as_array().unwrap().len(),
+        2,
+        "the alias page lists the whole group"
+    );
+
+    // Only accounts in this group and selectable URLs are accepted.
+    for main in [
+        "account:999999",
+        "watch:999999",
+        "gallery:1",
+        "account:",
+        "junk",
+    ] {
+        let bad = url_form(&[
+            ("csrf", &h.ws.csrf),
+            ("name", "Grouped Name"),
+            ("description", "Only admins see this"),
+            ("main_source", main),
+        ]);
+        assert_eq!(
+            h.send(h.post(&profile, &bad)).await.status(),
+            StatusCode::BAD_REQUEST,
+            "{main}"
+        );
+    }
+    let stale = url_form(&[("csrf", "stale"), ("name", "Grouped Name")]);
+    assert_eq!(
+        h.send(h.post(&profile, &stale)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // The selected main source is the caption credit, independent of the
+    // artwork's own source link.
+    h.add_channel().await;
+    let detail = h.page(&format!("/posts/{pixiv_post}")).await;
+    let caption = detail["captions"][0]["caption"].as_str().unwrap();
+    assert!(
+        caption.contains("<a href=\"https://profile-creator.fanbox.cc/\">Grouped Name</a>"),
+        "{caption}"
+    );
+
+    // Clearing the name restores the original account name.
+    let clear = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("name", ""),
+        ("description", ""),
+        ("main_source", ""),
+    ]);
+    assert_eq!(
+        h.send(h.post(&profile, &clear)).await.status(),
+        StatusCode::OK
+    );
+    let page = h.page(&hub).await;
+    assert_eq!(page["artist"]["name"], "Original Name");
+    assert_eq!(page["profile"]["name"], serde_json::Value::Null);
+    assert_eq!(page["profile"]["main_source"], "");
+    let detail = h.page(&format!("/posts/{pixiv_post}")).await;
+    let caption = detail["captions"][0]["caption"].as_str().unwrap();
+    assert!(caption.contains("Original Name"), "{caption}");
+    assert!(!caption.contains("profile-creator.fanbox.cc"), "{caption}");
+}
+
+#[tokio::test]
+async fn artist_gallery_caption_link_names_its_channel_and_source_account() {
+    let h = harness_with("", |cfg| {
+        cfg.artist_gallery_url = Some("https://t.me/archive_bot".into());
+    });
+    let channel = h.add_channel().await;
+    let post = h.post_only("gallery-link").await;
+    let detail = h.page(&format!("/posts/{post}")).await;
+    let caption = detail["captions"][0]["caption"].as_str().unwrap();
+    let expected = format!(
+        "<a href=\"https://t.me/archive_bot?startapp=artist_{}_{}\">Test Artist</a>",
+        channel.id,
+        detail["post"]["artist_id"].as_i64().unwrap()
+    );
+    assert!(caption.contains(&expected), "{caption}");
+
+    // A selected main source wins over the channel gallery.
+    let artist = detail["post"]["artist_id"].as_i64().unwrap();
+    let save = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("name", ""),
+        ("description", ""),
+        ("main_source", &format!("account:{artist}")),
+    ]);
+    let refused = h
+        .send(h.post(&format!("/artists/{artist}/profile"), &save))
+        .await;
+    // The test artist has no plain profile URL, so the chart refuses it.
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn artist_page_quick_watch_uses_supported_account_profiles() {
+    use nujijushi::db::{posts, watches};
+
+    let h = harness();
+    let (pixiv, fanbox) = h
+        .state
+        .db
+        .with(|conn| {
+            let mut fixture = |source: &str,
+                               post_id: &str,
+                               account: &str,
+                               url: &str|
+             -> nujijushi::error::Result<i64> {
+                let mut post = artist_archive_fixture(source, post_id, account);
+                post.author.as_mut().unwrap().url = Some(url.into());
+                let (id, _) = posts::upsert(conn, &post, &[])?;
+                Ok(posts::get(conn, id)?.author.unwrap().id)
+            };
+            // Artist pages created by hand have no upstream account; imported
+            // accounts supply the profile URL the quick watch derives from.
+            let pixiv = fixture("pixiv", "quick-a", "77", "https://www.pixiv.net/users/77")?;
+            let fanbox = fixture(
+                "fanbox",
+                "quick-b",
+                "quick-creator",
+                "https://quick-creator.fanbox.cc",
+            )?;
+            watches::create(
+                conn,
+                "Loose pixiv",
+                "https://www.pixiv.net/users/77/artworks",
+                10,
+            )?;
+            Ok((pixiv, fanbox))
+        })
+        .unwrap();
+    let hub = format!("/artists/{pixiv}");
+    let link = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "link"),
+        ("account_id", &fanbox.to_string()),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("{hub}/accounts"), &link))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let page = h.page(&hub).await;
+    let suggestions = page["watch_suggestions"].as_array().unwrap();
+    let pixiv_suggestion = suggestions
+        .iter()
+        .find(|suggestion| suggestion["url"] == "https://www.pixiv.net/users/77/artworks")
+        .expect("pixiv suggestion");
+    assert_eq!(pixiv_suggestion["source"], "pixiv");
+    assert!(
+        pixiv_suggestion["watch_id"].as_i64().unwrap() > 0,
+        "the existing unattached feed is offered for attach"
+    );
+    let fanbox_suggestion = suggestions
+        .iter()
+        .find(|suggestion| suggestion["url"] == "https://quick-creator.fanbox.cc/posts")
+        .expect("fanbox suggestion");
+    assert_eq!(fanbox_suggestion["source"], "fanbox");
+    assert!(fanbox_suggestion["watch_id"].is_null());
+
+    let attach = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "attach"),
+        (
+            "watch_id",
+            &pixiv_suggestion["watch_id"].as_i64().unwrap().to_string(),
+        ),
+    ]);
+    let attached = h.send(h.post(&format!("{hub}/watches"), &attach)).await;
+    assert_eq!(attached.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&attached), "Watch attached to artist");
+
+    let add = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "add"),
+        ("url", "https://quick-creator.fanbox.cc/posts"),
+        ("name", "Quick creator"),
+        ("initial_batch", "25"),
+    ]);
+    let added = h.send(h.post(&format!("{hub}/watches"), &add)).await;
+    assert_eq!(added.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&added), "Watch added");
+    let page = h.page(&hub).await;
+    assert_eq!(page["watch_suggestions"], serde_json::json!([]));
+    assert_eq!(page["watches"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn artist_creation_makes_a_name_only_artist_ready_for_sources_and_tags() {
     use nujijushi::db::posts;
 
@@ -8098,8 +8362,8 @@ async fn artist_creation_makes_a_name_only_artist_ready_for_sources_and_tags() {
     assert!(page["artist"]["url"].is_null());
     assert_eq!(page["accounts"].as_array().unwrap().len(), 1);
     assert_eq!(page["accounts"][0]["id"], id);
-    assert_eq!(page["can_edit_tags"], false);
-    assert!(page["artist_tags"].is_null());
+    assert_eq!(page["can_edit_tags"], true);
+    assert_eq!(page["artist_tags"], serde_json::json!([]));
     assert_eq!(page["saved"], serde_json::json!([]));
     assert_eq!(page["sources"], serde_json::json!([]));
     assert_eq!(page["watches"], serde_json::json!([]));
@@ -8127,8 +8391,7 @@ async fn artist_creation_makes_a_name_only_artist_ready_for_sources_and_tags() {
     assert_eq!(page["watches"][0]["name"], feed);
     assert_eq!(page["watches"][0]["author_id"], id);
 
-    // Manual artist tags could never reach imported artwork, so the route
-    // rejects them; imported accounts keep their own tag lists.
+    // Tags can be set before the first account or import is linked.
     let tagged = url_form(&[
         ("csrf", &h.ws.csrf),
         ("action", "replace_artist_tags"),
@@ -8137,11 +8400,7 @@ async fn artist_creation_makes_a_name_only_artist_ready_for_sources_and_tags() {
     let saved = h
         .send(h.post(&format!("/artists/{id}/tags"), &tagged))
         .await;
-    assert_eq!(saved.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        Harness::message(&saved),
-        "Manual artists do not carry shared tags; link an imported account and edit its tags there"
-    );
+    assert_eq!(saved.status(), StatusCode::OK);
 
     // Adding a watched source does not reattribute what it discovers: imported
     // posts keep their own source author until an operator links that account.
@@ -8184,11 +8443,18 @@ async fn artist_creation_makes_a_name_only_artist_ready_for_sources_and_tags() {
     assert_eq!(page["saved"][0]["id"], imported_post);
     let imported_page = h.page(&format!("/artists/{imported}")).await;
     assert_eq!(imported_page["can_edit_tags"], true);
-    assert_eq!(imported_page["artist_tags"], serde_json::json!([]));
+    assert_eq!(
+        imported_page["artist_tags"],
+        serde_json::json!(["scenery", "sketch"])
+    );
+    assert_eq!(imported_page["artist"], page["artist"]);
+    let detail = h.page(&format!("/posts/{imported_post}")).await;
+    assert_eq!(detail["post"]["artist_tags"], imported_page["artist_tags"]);
+    assert_eq!(detail["post"]["artist_id"], id);
 }
 
 #[tokio::test]
-async fn artist_page_lists_grouped_watches_and_keeps_artist_tags_per_account() {
+async fn artist_page_combines_watches_and_shares_artist_tags() {
     use nujijushi::db::{posts, watches};
 
     let h = harness();
@@ -8269,10 +8535,32 @@ async fn artist_page_lists_grouped_watches_and_keeps_artist_tags_per_account() {
         page["artist_tags"],
         serde_json::json!(["landscape", "shared_source"])
     );
-    // Grouping is for browsing: the other account keeps its own tag list.
+    // Either account opens the same editable list and aggregate watch status.
     let sculptor_page = h.page(&format!("/artists/{sculptor}")).await;
     assert_eq!(sculptor_page["can_edit_tags"], true);
-    assert_eq!(sculptor_page["artist_tags"], serde_json::json!([]));
+    assert_eq!(sculptor_page["artist_tags"], page["artist_tags"]);
+    let paused = page["watches"][1]["id"].as_i64().unwrap();
+    h.state
+        .db
+        .with(|conn| watches::set_enabled(conn, paused, false))
+        .unwrap();
+    for search in [
+        "Page",
+        "Sculptor",
+        "page-sculptor",
+        "page_sculptor",
+        "fanbox",
+    ] {
+        let index = h.page(&format!("/artists?limit=1&q={search}")).await;
+        assert!(index["next_cursor"].is_null());
+        let row = &index["artists"][0];
+        assert_eq!(row["id"], painter);
+        assert_eq!(row["sources"], serde_json::json!(["pixiv", "fanbox"]));
+        assert_eq!(row["watches"], 2);
+        assert_eq!(row["watch_state"], "mixed");
+        assert_eq!(row["saved"], 2);
+        assert_eq!(row["source_records"], 2);
+    }
     // The saved post inherits the artist tag with artist provenance.
     let detail = h.page(&format!("/posts/{painter_saved}")).await;
     let inherited = detail["post"]["tags"]

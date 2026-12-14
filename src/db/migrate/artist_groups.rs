@@ -47,3 +47,19 @@ pub(super) fn backfill_sql(dialect: Dialect) -> String {
          ) {conflict}"
     )
 }
+
+/// Old groups had no anchor. Prefer a hand-created artist, breaking ties by
+/// account id. Never replace an owner already chosen by the operator on retry.
+pub(super) fn backfill_owners_sql(dialect: Dialect) -> String {
+    let source = match dialect {
+        Dialect::MySql => "CAST(a.source AS BINARY)",
+        _ => "a.source",
+    };
+    format!(
+        "INSERT INTO artist_group_owners (group_id, author_id)
+         SELECT m.group_id, COALESCE(MIN(CASE WHEN {source} = 'manual' THEN a.id END), MIN(a.id))
+         FROM artist_group_members m JOIN authors a ON a.id = m.author_id
+         LEFT JOIN artist_group_owners o ON o.group_id = m.group_id
+         WHERE o.group_id IS NULL GROUP BY m.group_id"
+    )
+}

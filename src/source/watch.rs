@@ -220,7 +220,48 @@ fn booru_tags(url: &Url, ordering: &str, prefix: &str) -> Option<String> {
     Some(tags.join(" "))
 }
 
+/// Some importers only return a native id or handle. Never turn a display
+/// name, a numeric X user id or a booru uploader into a guessed feed.
+pub(crate) fn inferred_profile(source: &str, id: &str, handle: Option<&str>) -> Option<String> {
+    let handle = handle.map(|h| h.trim().trim_start_matches('@'));
+    let profile = match source {
+        "pixiv" if numeric(id) => format!("https://www.pixiv.net/users/{id}"),
+        "patreon" if numeric(id) => format!("https://www.patreon.com/user?u={id}"),
+        "fanbox" => fanbox::creator_url(fanbox::creator_id(handle.unwrap_or(id))?),
+        "twitter" => format!("https://x.com/{}", handle.filter(|h| token(h))?),
+        "bluesky" => {
+            let actor_id = if id.starts_with("did:") {
+                id
+            } else {
+                handle.unwrap_or(id)
+            };
+            if !actor(actor_id) {
+                return None;
+            }
+            format!("https://bsky.app/profile/{actor_id}")
+        }
+        _ => return None,
+    };
+    (Feed::parse(&profile).ok()?.source() == source).then_some(profile)
+}
+
 impl Feed {
+    pub(crate) fn for_author(account: &crate::model::Author) -> Option<Self> {
+        let parse = |raw: &str| {
+            Self::parse(raw)
+                .ok()
+                .filter(|feed| feed.source() == account.source)
+        };
+        account.url.as_deref().and_then(parse).or_else(|| {
+            let profile = inferred_profile(
+                &account.source,
+                &account.source_id,
+                account.handle.as_deref(),
+            )?;
+            parse(&profile)
+        })
+    }
+
     pub fn parse(raw: &str) -> Result<Self> {
         let invalid = || {
             Error::invalid(

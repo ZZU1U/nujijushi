@@ -168,8 +168,7 @@ impl Rating {
 /// The one artist-label rule: name, else handle, else a placeholder.
 ///
 /// Both `Author` (stored) and `source::PostAuthor` (freshly normalized) need it,
-/// and they must not disagree: the label lands in captions *and* in the archive
-/// path.
+/// and they must not disagree: the original label is part of the archive path.
 pub fn display_author(name: Option<&str>, handle: Option<&str>) -> String {
     name.or(handle)
         .map(str::to_string)
@@ -197,6 +196,15 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{:.1} GiB", mib / STEP)
 }
 
+/// Curated attribution. Never substitute this for the source account when
+/// constructing storage paths, matching imports or applying account rules.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArtistCredit {
+    pub id: i64,
+    pub name: Option<String>,
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Author {
     pub id: i64,
@@ -206,11 +214,19 @@ pub struct Author {
     pub handle: Option<String>,
     pub url: Option<String>,
     pub blocked: bool,
+    pub credit: Option<ArtistCredit>,
 }
 
 impl Author {
     pub fn display(&self) -> String {
         display_author(self.name.as_deref(), self.handle.as_deref())
+    }
+
+    pub fn credit_label(&self) -> String {
+        self.credit
+            .as_ref()
+            .and_then(|credit| credit.name.clone())
+            .unwrap_or_else(|| self.display())
     }
 }
 

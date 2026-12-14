@@ -78,12 +78,77 @@ pub fn with_ai_disclosure(body: String) -> String {
     }
 }
 
+fn author_context(channel: &Channel, post: &Post, gallery_base: Option<&str>) -> Value {
+    let author = post.author.as_ref();
+    let profile = author.and_then(|a| a.credit.as_ref());
+    let artist_name = profile.and_then(|p| p.name.as_deref());
+    let given = artist_name.or_else(|| author.and_then(|a| a.name.as_deref()));
+    // A source handle isn't a Telegram username. Only `author.mention` opts in
+    // to the @ form, and a curated name never gets an unrelated account suffix.
+    let plain_handle = author
+        .and_then(|a| a.handle.as_deref())
+        .map(|h| h.trim().trim_start_matches('@'))
+        .filter(|h| !h.is_empty());
+    let handle = plain_handle.filter(|h| {
+        artist_name.is_none() && given.is_none_or(|name| !name.trim().eq_ignore_ascii_case(h))
+    });
+    let label = crate::model::display_author(given, plain_handle);
+    let main_url = crate::source::safe_author_url(profile.and_then(|p| p.url.as_deref()));
+    // Keep the imported URL available to custom templates. It is not a request
+    // to link this source in a preset.
+    let url = main_url
+        .clone()
+        .or_else(|| author.and_then(|a| a.url.clone()));
+    let target = main_url.or_else(|| {
+        let author = author?;
+        if profile.is_none() || channel.id <= 0 || author.id <= 0 {
+            return None;
+        }
+        let base = crate::config::artist_gallery_base(gallery_base?)?;
+        // The source account is stable even if the group representative changes.
+        Some(format!(
+            "{base}?startapp=artist_{}_{}",
+            channel.id, author.id
+        ))
+    });
+    let credit = match target {
+        Some(target) => Value::from_safe_string(format!(
+            "<a href=\"{}\">{}</a>",
+            escape(&target),
+            escape(&label)
+        )),
+        None => Value::from(label.as_str()),
+    };
+    minijinja::context! {
+        name => label.clone(),
+        label => label,
+        credit => credit,
+        given => given.unwrap_or_default(),
+        handle => handle.unwrap_or_default(),
+        url => url.unwrap_or_default(),
+        mention => plain_handle.map(|h| format!("@{h}")).unwrap_or_default(),
+    }
+}
+
 pub fn build_context(
     channel: &Channel,
     post: &Post,
     nsfw: bool,
     spoiler: bool,
     limit: usize,
+) -> CaptionContext {
+    build_context_with_gallery(channel, post, nsfw, spoiler, limit, None)
+}
+
+/// Shared by real-post previews and publishing. The gallery is opt-in; a
+/// selected artist source always wins over the channel's Mini App link.
+pub fn build_context_with_gallery(
+    channel: &Channel,
+    post: &Post,
+    nsfw: bool,
+    spoiler: bool,
+    limit: usize,
+    gallery_base: Option<&str>,
 ) -> CaptionContext {
     let tags = caption_tags(channel, post, spoiler);
     let hashtags = tag_block(&tags, channel.tag_style);
@@ -113,41 +178,6 @@ pub fn build_context(
             ),
             (Some(_), Attribution::None) | (None, _) => (Value::from(""), false, false),
         };
-
-    // A handle goes into the caption as plain text. In Telegram `@name` is a
-    // *mention*: it pings whoever owns that username, and a twitter/pixiv handle
-    // is not a Telegram username at all, so the `@` was either a ping or a dead
-    // link. `author.mention` keeps the `@` form for a template that wants one.
-    let given_name = post.author.as_ref().and_then(|a| a.name.clone());
-    let plain_handle = post
-        .author
-        .as_ref()
-        .and_then(|a| a.handle.as_deref())
-        .map(|h| h.trim().trim_start_matches('@').to_string())
-        .filter(|h| !h.is_empty());
-    let mention = plain_handle
-        .as_ref()
-        .map(|h| format!("@{h}"))
-        .unwrap_or_default();
-    // a handle identical to the name is dropped from the "(...)" suffix, but it
-    // still serves as the label when there is no display name at all
-    let handle = plain_handle
-        .clone()
-        .filter(|h| {
-            given_name
-                .as_deref()
-                .is_none_or(|name| !name.trim().eq_ignore_ascii_case(h))
-        })
-        .unwrap_or_default();
-    let author_label = given_name
-        .clone()
-        .or(plain_handle)
-        .unwrap_or_else(|| "unknown artist".to_string());
-    let author_url = post
-        .author
-        .as_ref()
-        .and_then(|a| a.url.clone())
-        .unwrap_or_default();
 
     let mut post_map = BTreeMap::new();
     post_map.insert("id".to_string(), Value::from(post.id));
@@ -182,28 +212,16 @@ pub fn build_context(
         ),
     );
 
-    let mut author_map = BTreeMap::new();
-    // `name` keeps its old meaning (name, else handle, else a placeholder) so
-    // custom templates keep working; `label` is the same rule under a clearer
-    // name, and `given` is the real display name (may be empty).
-    author_map.insert("name".to_string(), Value::from(author_label.clone()));
-    author_map.insert("label".to_string(), Value::from(author_label));
-    author_map.insert(
-        "given".to_string(),
-        Value::from(given_name.unwrap_or_default()),
-    );
-    author_map.insert("handle".to_string(), Value::from(handle));
-    author_map.insert("url".to_string(), Value::from(author_url));
-    // `@name` is a Telegram *mention* (a ping), so the caption gets the bare
-    // handle; a template that really wants to ping someone asks for this one.
-    author_map.insert("mention".to_string(), Value::from(mention));
     let mut channel_map = BTreeMap::new();
     channel_map.insert("id".to_string(), Value::from(channel.id));
     channel_map.insert("title".to_string(), Value::from(channel.title.clone()));
     channel_map.insert("tg_id".to_string(), Value::from(channel.tg_id.clone()));
     let mut root = BTreeMap::new();
     root.insert("post".to_string(), Value::from(post_map));
-    root.insert("author".to_string(), Value::from(author_map));
+    root.insert(
+        "author".to_string(),
+        author_context(channel, post, gallery_base),
+    );
     root.insert("channel".to_string(), Value::from(channel_map));
     root.insert("tags".to_string(), Value::from(tags.clone()));
     root.insert("hashtags".to_string(), Value::from(hashtags));
@@ -250,6 +268,7 @@ pub fn sample_context() -> CaptionContext {
             handle: Some("@sample".into()),
             url: Some("https://www.pixiv.net/users/42".into()),
             blocked: false,
+            credit: None,
         }),
         title: Some("Summer lights".into()),
         description: Some("A quiet street at dusk, hand painted. Thanks for looking!".to_string()),
@@ -310,6 +329,7 @@ mod tests {
                 handle: Some("sample".into()),
                 url: Some("https://www.pixiv.net/users/42".into()),
                 blocked: false,
+                credit: None,
             }),
             title: Some("Summer lights".into()),
             description: Some("A quiet street at dusk.".into()),

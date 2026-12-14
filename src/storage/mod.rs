@@ -749,6 +749,7 @@ pub mod tests_support {
                 handle: Some("nightjar".into()),
                 url: Some("https://www.pixiv.net/users/42".into()),
                 blocked: false,
+                credit: None,
             }),
             title: Some("Quiet harbour".into()),
             description: Some("4am".into()),

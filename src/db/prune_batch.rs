@@ -44,10 +44,14 @@ pub(crate) fn load(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, Candid
                 p.rating, p.posted_at, p.imported_at, p.nsfw_override, p.state, NULL AS notes,
                 p.caption_url, a.id AS author_id, a.source AS author_source,
                 a.source_id AS author_source_id, a.name AS author_name,
-                a.handle AS author_handle, a.url AS author_url, a.blocked AS author_blocked
-         FROM posts p LEFT JOIN authors a ON a.id = p.author_id WHERE p.id IN {list}"
+                a.handle AS author_handle, a.url AS author_url, a.blocked AS author_blocked,
+                {}
+         FROM posts p LEFT JOIN authors a ON a.id = p.author_id {}
+         WHERE p.id IN {list}",
+        posts::CREDIT_COLUMNS,
+        posts::CREDIT_JOINS,
     ))?;
-    let posts = stmt.query_map(params_from_iter(ids), posts::post_from_row)?;
+    let posts = stmt.query_map(params_from_iter(ids), posts::credited_post)?;
     let mut media = grouped(
         conn,
         &format!(

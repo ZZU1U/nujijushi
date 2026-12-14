@@ -36,6 +36,29 @@ Open `https://example.com/archive/`. API requests use `/archive/api/v1/…`, met
 
 If the proxy terminates TLS, set `secure_cookies = true` under `[web]`. The [webhook guide](../operating/webhook.md) has complete Caddy and nginx examples.
 
+## Artist gallery links
+
+To link artist names in [captions](../using/captions.md#artist-links) to their published
+work in the same channel, first register the [mobile app](../using/mobile-app.md)
+with @BotFather as your bot's Main Mini App or a named Mini App. A menu button
+alone doesn't create a Mini App link. Add the Telegram link under `[telegram]`
+in `config.toml` and restart nujijushi:
+
+```toml
+artist_gallery_url = "https://t.me/{bot_username}/{shortname}"
+```
+
+For a Main Mini App use `https://t.me/{bot_username}` instead. Replace the
+placeholders, omit the `@`, and don't include credentials, a port, a query or a
+fragment. nujijushi adds `?startapp=artist_{channel_id}_{author_id}` using the
+archive's channel ID and the original source account ID. Signed-in admins and
+guests open [Browse](../using/mobile-app.md#browse-channels) with the channel and
+artist selected. The link grants no extra access.
+
+This setting is off by default. An artist's selected main source takes precedence.
+Run `nujijushi doctor --offline` to check the configured link, then preview a
+queued post with an identified artist before publishing.
+
 ## Saved posts
 
 An import creates a saved post from the source by default. Set `create_saved_post = false` under `[import]` to archive source metadata and media without creating or updating a saved post. This applies to the CLI, WebUI, bot, and watches. Import-and-queue is unavailable while it is off, but saved posts already in the queue still publish normally. New guest imports in this mode do not enter saved-post review or earn suggestion points.

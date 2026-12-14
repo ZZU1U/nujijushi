@@ -10,7 +10,7 @@ use minijinja::{AutoEscape, Environment};
 
 use crate::error::{Error, Result};
 
-pub use caption::{CaptionContext, build_context};
+pub use caption::{CaptionContext, build_context, build_context_with_gallery};
 pub use truncate::{CAPTION_LIMIT, RenderedCaption};
 
 /// Bundled caption templates; a channel can also carry its own inline template.
@@ -190,7 +190,7 @@ mod tests {
             renderer
                 .template_source("default")
                 .unwrap()
-                .contains("author.label")
+                .contains("author.credit")
         );
         assert!(renderer.template_source("nope").is_err());
     }

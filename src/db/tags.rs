@@ -1,10 +1,11 @@
 //! Tag normalization, aliases and content rules.
-use crate::db::sql::{Connection, OptionalExtension, params_from_iter};
+use crate::db::artists;
+use crate::db::sql::{Connection, OptionalExtension, in_list, params_from_iter};
 
 use std::collections::HashMap;
 
-use crate::error::Result;
-use crate::model::TagRuleAction;
+use crate::error::{Error, Result};
+use crate::model::{Author, TagRuleAction};
 
 pub const AI_GENERATED: &str = "ai_generated";
 
@@ -238,68 +239,72 @@ fn parse_tag_input(raw: &str) -> Result<Vec<String>> {
 }
 
 /// A placeholder author can be shared by unrelated posts from the same source.
-pub(crate) fn is_taggable_artist(source: &str, source_id: &str) -> bool {
-    // A manual artist has no posts, so its tag list could never be inherited.
-    // Keep shared tags on imported accounts, where they apply to artwork.
-    source != super::artists::MANUAL_SOURCE
-        && !source_id.is_empty()
-        && source_id != "unknown"
-        && !(source == "telegram" && source_id.starts_with("hidden:"))
-}
+pub(crate) use artists::is_identified as is_taggable_artist;
 
 pub(crate) fn for_artist(conn: &Connection, author_id: i64) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT t.name FROM artist_tags at JOIN tags t ON t.id = at.tag_id
-         WHERE at.author_id = ?1 ORDER BY t.name",
+        "SELECT DISTINCT t.name FROM artist_tag_links a JOIN tags t ON t.id = a.tag_id
+         WHERE a.author_id = ?1 ORDER BY t.name",
     )?;
     let rows = stmt.query_map([author_id], |row| row.get(0))?;
     rows.collect()
 }
 
 pub(crate) fn replace_artist_tags(conn: &mut Connection, post_id: i64, raw: &str) -> Result<()> {
-    let author = conn
-        .query_row(
-            "SELECT a.id, a.source, a.source_id FROM posts p
-             JOIN authors a ON a.id = p.author_id WHERE p.id = ?1",
-            [post_id],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    let (author_id, _, _) = author
-        .filter(|(_, source, source_id)| is_taggable_artist(source, source_id))
-        .ok_or_else(|| crate::error::Error::invalid("This post has no identified artist"))?;
-    replace_artist_tags_for_author(conn, author_id, raw)
+    artists::locked_mutation(conn, |conn| {
+        let missing = || Error::invalid("This post has no identified artist");
+        let author_id = conn
+            .query_row(
+                "SELECT author_id FROM posts WHERE id = ?1",
+                [post_id],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+            .ok_or_else(missing)?;
+        let artist = artists::get(conn, author_id).map_err(|err| match err {
+            Error::NotFound(_) => missing(),
+            other => other,
+        })?;
+        replace_artist_tags_in(conn, &artist, raw)
+    })
 }
 
-/// Replace one artist account's tag list directly, without going through a
-/// post. The caller has already resolved and validated the account.
 pub(crate) fn replace_artist_tags_for_author(
     conn: &mut Connection,
     author_id: i64,
     raw: &str,
 ) -> Result<()> {
-    let tags = parse_tag_input(raw)?;
-    super::transaction(conn, |conn| {
-        let mut aliases = load_aliases(conn)?;
-        for name in for_artist(conn, author_id)? {
-            aliases.remove(&name);
-        }
-        let names = apply_aliases(normalize_all(tags), &aliases);
-        conn.execute("DELETE FROM artist_tags WHERE author_id = ?1", [author_id])?;
-        for name in names {
-            conn.execute(
-                "INSERT INTO artist_tags (author_id, tag_id) VALUES (?1, ?2)",
-                [author_id, upsert_tag(conn, &name)?],
-            )?;
-        }
-        Ok(())
+    artists::locked_mutation(conn, |conn| {
+        replace_artist_tags_in(conn, &artists::get(conn, author_id)?, raw)
     })
+}
+
+/// Linking only changes what we read. An explicit edit replaces every member's
+/// own list under the membership lock, so the edit survives a later unlink.
+fn replace_artist_tags_in(conn: &Connection, artist: &Author, raw: &str) -> Result<()> {
+    let tags = parse_tag_input(raw)?;
+    let mut aliases = load_aliases(conn)?;
+    for name in for_artist(conn, artist.id)? {
+        aliases.remove(&name);
+    }
+    let names = apply_aliases(normalize_all(tags), &aliases);
+    let accounts = artists::accounts(conn, artist)?;
+    let ids = accounts.iter().map(|account| account.id);
+    let members = in_list(1, accounts.len());
+    conn.execute(
+        &format!("DELETE FROM artist_tags WHERE author_id IN {members}"),
+        params_from_iter(ids.clone()),
+    )?;
+    let insert = format!(
+        "INSERT INTO artist_tags (author_id, tag_id) SELECT id, ?{} FROM authors WHERE id IN {members}",
+        accounts.len() + 1
+    );
+    for name in names {
+        let tag_id = upsert_tag(conn, &name)?;
+        conn.execute(&insert, params_from_iter(ids.clone().chain([tag_id])))?;
+    }
+    Ok(())
 }
 
 pub fn replace_manual(conn: &mut Connection, post_id: i64, raw: &[String]) -> Result<()> {
@@ -558,6 +563,109 @@ mod tests {
         assert_eq!(tags, [AI_GENERATED, "ai_art"]);
         let aliases = HashMap::from([(AI_GENERATED.into(), "other".into())]);
         assert_eq!(apply_aliases(tags, &aliases), [AI_GENERATED, "ai_art"]);
+    }
+
+    fn artist_post(conn: &mut Connection, work: &str, artist: &str) -> Result<(i64, i64)> {
+        use crate::db::posts;
+        use crate::source::{NormalizedPost, PostAuthor};
+
+        let mut post = NormalizedPost::new("pixiv", work);
+        post.author = Some(PostAuthor {
+            source_id: artist.into(),
+            name: None,
+            handle: None,
+            url: None,
+        });
+        let (id, _) = posts::upsert(conn, &post, &[])?;
+        Ok((id, posts::get(conn, id)?.author.unwrap().id))
+    }
+
+    #[test]
+    fn linking_reads_the_union_and_unlinking_restores_each_list() -> Result<()> {
+        crate::db::Db::open_in_memory()?.with(|conn| {
+            let (post, artist) = artist_post(conn, "first", "artist")?;
+            let manual = artists::create_manual(conn, "Manual")?;
+            refresh_source(conn, post, &["sky".into()])?;
+            add_manual(conn, post, &["sky".into()])?;
+            replace_artist_tags(conn, post, "sky,landscape")?;
+            replace_artist_tags_for_author(conn, manual, "sky, AI-generated")?;
+
+            artists::link_account(conn, manual, artist)?;
+            for account in [artist, manual] {
+                assert_eq!(for_artist(conn, account)?, [AI_GENERATED, "landscape", "sky"]);
+            }
+            let (later, _) = artist_post(conn, "later", "artist")?;
+            assert_eq!(for_post(conn, later)?, ["sky", "landscape", AI_GENERATED]);
+            assert_eq!(visible_count(conn, "sky")?, 2);
+            let tags = provenance(conn, post)?;
+            assert_eq!(tags.len(), 3);
+            assert_eq!(tags[0].name, "sky");
+            assert!(tags[0].source && tags[0].manual && tags[0].artist);
+            assert!(suppress_source(conn, post, tags[0].id)?);
+            let sky = &provenance(conn, post)?[0];
+            assert!(!sky.source && sky.manual && sky.artist);
+            let inherited: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM visible_post_tag_links WHERE post_id = ?1 AND origin = 'artist'",
+                [post],
+                |row| row.get(0),
+            )?;
+            assert_eq!(inherited, 3, "shared tags have only one inherited link");
+
+            artists::unlink_account(conn, manual, artist)?;
+            assert_eq!(for_artist(conn, manual)?, [AI_GENERATED, "sky"]);
+            assert_eq!(for_artist(conn, artist)?, ["landscape", "sky"]);
+            assert_eq!(visible_count(conn, AI_GENERATED)?, 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn artist_and_post_edits_replace_all_members_atomically() -> Result<()> {
+        crate::db::Db::open_in_memory()?.with(|conn| {
+            let (first, artist) = artist_post(conn, "first", "one")?;
+            let (second, other) = artist_post(conn, "second", "two")?;
+            let manual = artists::create_manual(conn, "Manual")?;
+            replace_artist_tags(conn, first, "sky")?;
+            artists::link_account(conn, artist, other)?;
+            artists::link_account(conn, artist, manual)?;
+            set_alias(conn, "sky", "clouds")?;
+            replace_artist_tags_for_author(conn, manual, "sky, art, art")?;
+            artists::unlink_account(conn, artist, manual)?;
+            assert_eq!(for_artist(conn, manual)?, ["art", "sky"]);
+            assert_eq!(for_post(conn, second)?, ["sky", "art"]);
+
+            // A failed insertion must roll back both the deletes and any earlier inserts.
+            conn.execute_batch(
+                "CREATE TEMP TRIGGER reject_artist_tag BEFORE INSERT ON artist_tags
+                 WHEN NEW.tag_id = (SELECT id FROM tags WHERE name = 'fail')
+                 BEGIN SELECT RAISE(ABORT, 'rejected tag'); END;",
+            )?;
+            assert!(replace_artist_tags(conn, second, "new,fail").is_err());
+            assert_eq!(for_artist(conn, artist)?, ["art", "sky"]);
+            replace_artist_tags(conn, second, "AI-generated")?;
+            artists::unlink_account(conn, artist, other)?;
+            assert_eq!(for_post(conn, first)?, [AI_GENERATED]);
+            assert_eq!(for_post(conn, second)?, [AI_GENERATED]);
+            assert_eq!(for_artist(conn, manual)?, ["art", "sky"]);
+            artists::link_account(conn, other, manual)?;
+            replace_artist_tags_for_author(conn, other, "")?;
+            assert!(for_artist(conn, manual)?.is_empty());
+            assert!(for_post(conn, second)?.is_empty());
+            assert_eq!(for_post(conn, first)?, [AI_GENERATED]);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn shared_tag_edits_reject_placeholder_accounts() -> Result<()> {
+        crate::db::Db::open_in_memory()?.with(|conn| {
+            let (post, anonymous) = artist_post(conn, "first", "unknown")?;
+            assert!(replace_artist_tags(conn, post, "hidden").is_err());
+            assert!(replace_artist_tags_for_author(conn, anonymous, "hidden").is_err());
+            assert!(for_post(conn, post)?.is_empty());
+            assert!(!is_taggable_artist("telegram_forward", "hidden:sender"));
+            Ok(())
+        })
     }
 
     #[test]

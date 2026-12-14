@@ -1,8 +1,10 @@
 //! Snapshot tests: the exact text sent to Telegram, per channel configuration.
 
 use nujijushi::db::tags::AI_GENERATED;
-use nujijushi::model::{Attribution, Channel, NsfwPolicy, Post, PostState, Rating, TagStyle};
-use nujijushi::render::{CAPTION_LIMIT, Renderer, build_context};
+use nujijushi::model::{
+    ArtistCredit, Attribution, Channel, NsfwPolicy, Post, PostState, Rating, TagStyle,
+};
+use nujijushi::render::{CAPTION_LIMIT, Renderer, build_context, build_context_with_gallery};
 
 fn post() -> Post {
     use nujijushi::model::{Author, MediaItem};
@@ -20,6 +22,7 @@ fn post() -> Post {
             handle: Some("nightjar_".into()),
             url: Some("https://www.pixiv.net/users/42".into()),
             blocked: false,
+            credit: None,
         }),
         title: Some("Quiet harbour".into()),
         description: Some(
@@ -69,6 +72,139 @@ fn render(channel: &Channel, post: &Post, nsfw: bool, spoiler: bool) -> String {
 fn default_caption() {
     let channel = Channel::new("night shift", "@night_shift");
     insta::assert_snapshot!("default_caption", render(&channel, &post(), false, false));
+}
+
+fn with_gallery(channel: &Channel, post: &Post) -> String {
+    let context = build_context_with_gallery(
+        channel,
+        post,
+        false,
+        false,
+        CAPTION_LIMIT,
+        Some("https://t.me/test_bot/gallery"),
+    );
+    Renderer::new()
+        .unwrap()
+        .render(channel, &context)
+        .unwrap()
+        .text
+}
+
+#[test]
+fn main_source_wins_without_replacing_artwork_attribution() {
+    let mut channel = Channel::new("night shift", "@night_shift");
+    channel.id = 8;
+    channel.attribution = Attribution::Link;
+    let mut post = post();
+    post.author.as_mut().unwrap().credit = Some(ArtistCredit {
+        id: 1,
+        name: Some("Wren & <i>Finch</i>".into()),
+        url: Some("https://example.com/artist?x=1&y=\"><b>".into()),
+    });
+    let caption = with_gallery(&channel, &post);
+    insta::assert_snapshot!("artist_main_source", caption);
+    for preset in ["default", "compact", "detailed"] {
+        channel.template_name = preset.into();
+        let text = with_gallery(&channel, &post);
+        assert!(
+            text.contains(concat!(
+                "<a href=\"https://example.com/artist?x=1&amp;y=%22%3E%3Cb%3E\">",
+                "Wren &amp; &lt;i&gt;Finch&lt;/i&gt;</a>"
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("nightjar_"));
+        assert!(!text.contains("startapp"));
+        assert!(text.contains(" · <a href=\"https://www.pixiv.net/artworks/123456\">Pixiv</a>"));
+    }
+}
+
+#[test]
+fn gallery_links_use_the_channel_and_original_account_not_the_group() {
+    let mut channel = Channel::new("night shift", "@night_shift");
+    channel.id = 8;
+    channel.attribution = Attribution::None;
+    let mut post = post();
+    let original = render(&channel, &post, false, false);
+    assert_eq!(with_gallery(&channel, &post), original, "unidentified");
+    post.author.as_mut().unwrap().credit = Some(ArtistCredit {
+        id: 1,
+        name: None,
+        url: None,
+    });
+    assert_eq!(render(&channel, &post, false, false), original, "opt-in");
+    let caption = with_gallery(&channel, &post);
+    insta::assert_snapshot!("artist_mini_app", caption);
+    assert!(caption.contains("?startapp=artist_8_3\""));
+    for (channel_id, author_id) in [(0, 3), (-8, 3), (8, 0), (8, -3)] {
+        channel.id = channel_id;
+        post.author.as_mut().unwrap().id = author_id;
+        assert_eq!(with_gallery(&channel, &post), original);
+    }
+}
+
+#[test]
+fn custom_template_keeps_unlinked_names_and_profile_urls() {
+    let mut channel = Channel::new("night shift", "@night_shift");
+    channel.id = 8;
+    channel.template = Some("{{ author.label }}|{{ author.credit }}|{{ author.handle }}".into());
+    let mut post = post();
+    let source = "https://example.com/artist";
+    for selected in [None, Some(source)] {
+        post.author.as_mut().unwrap().credit = Some(ArtistCredit {
+            id: 1,
+            name: Some("Wren <&>".into()),
+            url: selected.map(str::to_string),
+        });
+        let context = build_context_with_gallery(
+            &channel,
+            &post,
+            false,
+            false,
+            CAPTION_LIMIT,
+            Some("https://t.me/test_bot"),
+        );
+        let author = context.value.get_attr("author").unwrap();
+        assert_eq!(
+            author.get_attr("url").unwrap().as_str(),
+            selected.or(Some("https://www.pixiv.net/users/42"))
+        );
+        let target = selected.unwrap_or("https://t.me/test_bot?startapp=artist_8_3");
+        let text = Renderer::new()
+            .unwrap()
+            .render(&channel, &context)
+            .unwrap()
+            .text;
+        assert_eq!(
+            text,
+            format!("Wren &lt;&amp;&gt;|<a href=\"{target}\">Wren &lt;&amp;&gt;</a>|")
+        );
+    }
+}
+
+#[test]
+fn unsafe_credit_links_never_create_anchors_or_mentions() {
+    let mut channel = Channel::new("night shift", "@night_shift");
+    channel.attribution = Attribution::None;
+    let mut post = post();
+    for url in [
+        "tg://user?id=1",
+        "javascript:alert(1)",
+        "//example.com",
+        "https://user:secret@example.com",
+    ] {
+        let author = post.author.as_mut().unwrap();
+        author.name = None;
+        author.handle = Some("@nightjar".into());
+        author.credit = Some(ArtistCredit {
+            id: 1,
+            name: None,
+            url: Some(url.into()),
+        });
+        let caption = render(&channel, &post, false, false);
+        assert_eq!(caption.lines().next(), Some("<b>nightjar</b>"));
+        assert!(!caption.contains("<a "));
+    }
 }
 
 #[test]

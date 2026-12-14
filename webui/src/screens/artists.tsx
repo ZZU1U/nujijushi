@@ -1,21 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import type { ArtistIndexEntry, ArtistsPage } from '../api'
+import type { ArtistsPage } from '../api'
 import { ActionForm, Actions, PageLink, TextField, useActions } from '../ui'
-import { artistIdentity, ArtistPlatform } from '../components/ArtistAccounts'
+import { ArtistIndexSummary } from '../components/ArtistIndexSummary'
 import { ArtistUnassigned } from '../components/ArtistUnassigned'
-import { Badge } from '../components/Badge'
 import { PageHeader } from '../components/PageHeader'
 import { Field } from '../components/Field'
 import { plural } from '../utils'
 import { artistPath } from '../routes'
 import './artists.css'
-
-function WatchStateChip({ state }: { state: ArtistIndexEntry['watch_state'] }) {
-  if (state === 'active') return <Badge tone="green">Watching</Badge>
-  if (state === 'paused') return <Badge tone="amber">Paused</Badge>
-  if (state === 'mixed') return <Badge tone="accent">Mixed</Badge>
-  return <span className="hint">No sources</span>
-}
 
 export function Artists({ data, reload, path }: {
   data: ArtistsPage
@@ -62,7 +54,7 @@ export function Artists({ data, reload, path }: {
 
   return <Actions.Provider value={{ ...shell, refresh: () => { void reload() } }}>
     <PageHeader title="Artists"
-      description="Accounts with saved posts, source records and watched feeds."
+      description="Each artist has one profile for all linked accounts, artwork and watched sources."
       actions={<button type="button" className={creating ? 'small ghost' : 'small'} aria-expanded={creating}
         aria-controls="create-artist" onClick={() => setCreating(!creating)}>
         {creating ? 'Cancel' : 'Create artist'}
@@ -70,9 +62,7 @@ export function Artists({ data, reload, path }: {
     <section className="panel">
       {creating && <section className="artist-create" id="create-artist">
         <p className="hint">
-          Imported artwork with an identified artist adds one automatically. Create one to add
-          watched sources before the first import; imported accounts can be linked later from the
-          artist page.
+          Imports create profiles automatically. Create one now to watch a feed and link accounts later.
         </p>
         <ActionForm action="/artists" className="fieldrow">
           <Field label="Artist name">
@@ -83,7 +73,7 @@ export function Artists({ data, reload, path }: {
       </section>}
       <form className="filters" onSubmit={search}>
         <label>Search artists
-          <input type="search" name="q" value={draft} placeholder="Name, platform or account ID"
+          <input type="search" name="q" value={draft} placeholder="Name, handle, platform or watched feed"
             aria-label="Search artists" onChange={(event) => setDraft(event.target.value)} />
         </label>
         <button type="submit">Search</button>
@@ -91,22 +81,13 @@ export function Artists({ data, reload, path }: {
       </form>
       <p className="hint">
         {data.artists.length === 0
-          ? (q ? 'No artist accounts match this search.' : 'No artist accounts yet. Import artwork with an identified artist, or create one above.')
-          : plural(data.artists.length, 'account') + ' on this page.'
-            + (data.next_cursor ? ' Older accounts are on the next page.' : '')}
+          ? (q ? 'No artists match this search.' : 'No artists yet. Import artwork with an identified artist, or create one above.')
+          : plural(data.artists.length, 'artist') + ' on this page.'}
       </p>
-      {data.artists.length > 0 && <ul className="artist-index-list" aria-label="Artist accounts">
+      {data.artists.length > 0 && <ul className="artist-index-list" aria-label="Artists">
         {data.artists.map((artist) => <li key={artist.id}>
           <PageLink className="artist-index-row" href={artistPath(artist.id)} data-artist-row={artist.id}>
-            <span className="artist-index-main">
-              <ArtistPlatform source={artist.source} />
-              <strong>{artist.name}</strong>
-              <span className="hint">{artistIdentity(artist.source, artist.source_id)}</span>
-            </span>
-            <span className="artist-index-counts hint">
-              {plural(artist.saved, 'saved post')} · {plural(artist.source_records, 'source record')} · {plural(artist.watches, 'watched source')}
-            </span>
-            <WatchStateChip state={artist.watch_state} />
+            <ArtistIndexSummary artist={artist} />
           </PageLink>
         </li>)}
       </ul>}

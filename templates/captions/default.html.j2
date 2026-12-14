@@ -1,5 +1,5 @@
 {%- if author.given or author.handle -%}
-<b>{{ author.label }}</b>{% if author.given and author.handle %} ({{ author.handle }}){% endif %}{% if source_link and attribution_inline %} · {{ source_link }}{% endif %}
+<b>{{ author.credit }}</b>{% if author.given and author.handle %} ({{ author.handle }}){% endif %}{% if source_link and attribution_inline %} · {{ source_link }}{% endif %}
 {% endif -%}
 {%- if post.description -%}
 {% if author.given or author.handle %}

@@ -64,7 +64,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v37 via `PRAGMA user_version`)
+## Data model (SQLite, schema v38 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -99,12 +99,21 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0035_artist_watches.sql` | `watched_sources` | attach each watched feed to the archived artist account it follows, backfilled from deterministic creator URLs |
 | `0036_jobs_post_state.sql` | `jobs` | index active-job lookups by post during storage reclamation |
 | `0037_shuffle_queue.sql` | `channels` | optional artist-interleaved queue ordering |
+| `0038_artist_profiles.sql` | `artist_group_owners`, `artist_profiles`, `artist_identities`, `artist_tag_links`, `visible_post_tag_links` | one shared artist profile per group, a stable owner, and artist tags resolved across every linked account |
 
 An `authors` row still represents one `(source, source_id)` account. Grouping
-lets you browse the accounts together and treats them as one artist for the
-optional queue shuffle. Saved posts, source snapshots, artist tags and recurring
-rules keep their original accounts. Group membership changes are serialized and
-committed together.
+lets you browse the accounts together, share one editable profile (display name,
+private description, caption link) and one artist tag list, and treats them as
+one artist for the optional queue shuffle and the published-gallery filter. The
+account that created the group owns the profile row; `artist_identities` resolves
+any member to that owner, so old links and imports keep working and the owner can
+be reassigned without touching posts. Saved posts, source snapshots, storage
+paths and recurring rules keep their original accounts; `posts::get` attaches a
+display-only `ArtistCredit` (owner id, curated name, selected main-source URL)
+without rewriting the author. Tag reads union the group through `artist_tag_links`;
+an explicit tag save rewrites every member's list under the membership lock, so a
+later unlink keeps the tags. Group membership changes are serialized and committed
+together.
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. The metadata database
@@ -555,7 +564,7 @@ decides from the Bot API message, `is_retryable` drives the retry policy.
 | unit tests in each module | parsing, layout, scheduling math, truncation, access matrix, sinks |
 | `tests/flow.rs` | import → queue → publish, incl. idempotency, partial delivery, `publish_item` |
 | `tests/bot.rs` | roles, commands, discovery, t.me ingest, quotas, forwarding |
-| `tests/web.rs` | session/CSRF, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, watches, duplicate review, Mini App admin/guest sign-in, guest-scoped dashboard, media tickets and job pagination |
+| `tests/web.rs` | session/CSRF, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, artist profiles/shared tags/watch suggestions, watches, duplicate review, Mini App admin/guest sign-in, guest-scoped dashboard, media tickets and job pagination |
 | `tests/webhook.rs` | Telegram webhook authentication and update delivery |
 | `tests/storage.rs` | sinks vs. a real WebDAV server, proxy routing, backfill, failures |
 | `tests/captions.rs` + `tests/snapshots/` | the exact caption text per channel configuration |

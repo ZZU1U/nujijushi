@@ -16,7 +16,7 @@ use crate::model::{Channel, Post, QueueItem, QueueState};
 use crate::nsfw::{self, Decision};
 use crate::queue::scheduler;
 use crate::queue::selection::{ArtistMix, Candidate, Selection};
-use crate::render::{CaptionContext, RenderedCaption, build_context};
+use crate::render::{CaptionContext, RenderedCaption, build_context_with_gallery};
 use crate::state::AppState;
 
 #[derive(Debug, Clone)]
@@ -185,12 +185,13 @@ fn caption_context(
     post: &Post,
     decision: &Decision,
 ) -> CaptionContext {
-    build_context(
+    build_context_with_gallery(
         channel,
         post,
         decision.nsfw,
         decision.spoiler(),
         state.cfg.caption_limit,
+        state.cfg.artist_gallery_url.as_deref(),
     )
 }
 

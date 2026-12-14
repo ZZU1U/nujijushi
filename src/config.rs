@@ -13,6 +13,8 @@ pub struct Config {
     /// Custom Bot API endpoint (a self-hosted server or a proxy in front of one).
     /// `None` means the official cloud API at `https://api.telegram.org`.
     pub telegram_api_url: Option<url::Url>,
+    /// Optional Telegram Mini App link for artists without a selected main source.
+    pub artist_gallery_url: Option<String>,
     /// Run the Telegram command interface.
     pub bot_enabled: bool,
     /// Notify configured admins about empty queues and unconfirmed sends.
@@ -382,6 +384,7 @@ struct FileConfig {
 struct TelegramSection {
     bot_token: Option<String>,
     api_url: Option<String>,
+    artist_gallery_url: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -602,6 +605,9 @@ impl Config {
             home,
             bot_token,
             telegram_api_url,
+            artist_gallery_url: parse_artist_gallery_url(
+                file.telegram.artist_gallery_url.as_deref(),
+            )?,
             bot_enabled,
             queue_alerts: file.bot.queue_alerts.unwrap_or(false),
             guest_reputation: file.bot.guest_reputation.unwrap_or(false),
@@ -798,6 +804,8 @@ impl Config {
 # Optional Bot API endpoint for a self-hosted telegram-bot-api server.
 # Leave it unset for the official cloud API.
 # api_url = "http://127.0.0.1:8081"
+# Optional artist links in captions. Omit /{{shortname}} for a Main Mini App.
+# artist_gallery_url = "https://t.me/{{bot_username}}/{{shortname}}"
 
 [web]
 bind = "{bind}"
@@ -940,6 +948,42 @@ queue_quota_per_day = 20
         restrict_permissions(&path)?;
         Ok(true)
     }
+}
+
+/// Match the literal Mini App link syntax, not a URL parser's normalized path:
+/// credentials, ports, encoded separators and existing launch parameters are invalid.
+pub(crate) fn artist_gallery_base(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let base = raw.strip_suffix('/').unwrap_or(raw);
+    let mut parts = base.strip_prefix("https://t.me/")?.split('/');
+    let bot = parts.next()?;
+    let valid_chars = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !(5..=32).contains(&bot.len())
+        || !bot.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !valid_chars(bot)
+    {
+        return None;
+    }
+    if let Some(app) = parts.next()
+        && (!(3..=30).contains(&app.len())
+            || !valid_chars(app)
+            || app.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    parts.next().is_none().then_some(base)
+}
+
+fn parse_artist_gallery_url(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let base = artist_gallery_base(raw).ok_or_else(|| {
+        Error::config(
+            "invalid [telegram] artist_gallery_url: expected https://t.me/{bot_username} or https://t.me/{bot_username}/{shortname} without a query string or fragment",
+        )
+    })?;
+    Ok(Some(base.to_owned()))
 }
 
 /// Validate and normalize `[telegram] api_url`.
@@ -1281,6 +1325,7 @@ mod tests {
         assert!(cfg.fanbox_user_agent.is_none());
         assert!(cfg.bot_token.is_none());
         assert!(cfg.telegram_api_url.is_none());
+        assert!(cfg.artist_gallery_url.is_none());
         assert!(!cfg.uses_custom_telegram_api());
         assert_eq!(cfg.telegram_upload_limit(), 50_000_000);
         assert!(!cfg.proxy_enabled());
@@ -1290,6 +1335,52 @@ mod tests {
         assert!(cfg.access.allow_import);
         assert!(!cfg.access.allow_publish);
         assert_eq!(cfg.access.import_quota_per_day, 20);
+    }
+
+    #[test]
+    fn artist_gallery_url_accepts_main_and_named_mini_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        for (raw, expected) in [
+            ("   ", None),
+            ("https://t.me/Test_Bot", Some("https://t.me/Test_Bot")),
+            (
+                " https://t.me/Test_Bot/art_2/ ",
+                Some("https://t.me/Test_Bot/art_2"),
+            ),
+        ] {
+            std::fs::write(&file, format!("[telegram]\nartist_gallery_url = {raw:?}\n")).unwrap();
+            let cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+            assert_eq!(cfg.artist_gallery_url.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn artist_gallery_url_rejects_non_app_links_without_echoing_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        for raw in [
+            "http://t.me/test_bot",
+            "https://t.me.example.com/test_bot",
+            "https://user:secret@t.me/test_bot",
+            "https://t.me:443/test_bot",
+            "https://t.me/",
+            "https://t.me/@test_bot",
+            "https://t.me/test_bot?startapp=secret",
+            "https://t.me/test_bot/app#secret",
+            "https://t.me/test_bot/12345",
+            "https://t.me/test_bot/app/extra",
+            "https://t.me/test_bot//app",
+            "https://t.me/test_bot/../other",
+            "https://t.me/test_bot/art%2Fapp",
+        ] {
+            std::fs::write(&file, format!("[telegram]\nartist_gallery_url = {raw:?}\n")).unwrap();
+            let err = Config::load_from_home(dir.path().to_path_buf())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("[telegram] artist_gallery_url"), "{err}");
+            assert!(!err.contains("secret"), "{err}");
+        }
     }
 
     #[test]

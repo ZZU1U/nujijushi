@@ -1,5 +1,7 @@
 //! Artist archive lookups and manually linked source accounts.
 
+pub(crate) mod profile;
+
 use crate::error::{Error, Result};
 use crate::model::{Author, PostCard};
 use crate::source::PostAuthor;
@@ -17,9 +19,7 @@ const AUTHOR: &str = "a.id, a.source, a.source_id, a.name, a.handle, a.url, a.bl
 /// Create an archive-only artist from a display name. The generated source ID
 /// is stable for the life of the row; watched feeds attach to it like any
 /// imported account, and imported accounts can be linked later through the
-/// existing group workflow. Shared artist tags stay on imported accounts,
-/// because a manual artist has no posts to inherit them. No schema change is
-/// needed for a name-only artist.
+/// existing group workflow.
 pub(crate) fn create_manual(conn: &Connection, name: &str) -> Result<i64> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > MAX_MANUAL_NAME {
@@ -74,6 +74,7 @@ fn author_from_row(row: &Row) -> Result<Author> {
         handle: row.get("handle")?,
         url: row.get("url")?,
         blocked: super::get_bool(row, "blocked")?,
+        credit: None,
     })
 }
 
@@ -146,13 +147,14 @@ pub(crate) fn search_accounts(
     let identified = identified_sql(dialect, "a.source", "a.source_id");
     let pattern = format!("%{}%", super::posts::escape_like(query));
     let mut stmt = conn.prepare(&format!(
-        "SELECT {AUTHOR} FROM authors a
+        "SELECT a.id, a.source, a.source_id, COALESCE(ap.name, a.name) AS name, a.handle, a.url, a.blocked
+         FROM authors a LEFT JOIN artist_profiles ap ON ap.author_id = a.id
          WHERE a.id <> ?1 AND {identified} AND NOT EXISTS (
              SELECT 1 FROM artist_group_members member WHERE member.author_id = a.id
          ) AND (a.name {like} ?2 {escape} OR a.handle {like} ?2 {escape}
              OR a.source {like} ?2 {escape} OR a.source_id {like} ?2 {escape}
-             OR a.url {like} ?2 {escape})
-         ORDER BY LOWER(COALESCE(a.name, a.handle, a.source_id)), a.id LIMIT 24"
+              OR a.url {like} ?2 {escape} OR ap.name {like} ?2 {escape})
+         ORDER BY LOWER(COALESCE(ap.name, a.name, a.handle, a.source_id)), a.id LIMIT 24"
     ))?;
     stmt.query_map(params![artist.id, pattern], author_from_row)?
         .collect()
@@ -175,7 +177,10 @@ fn member_count(conn: &Connection, group_id: i64) -> Result<i64> {
     )
 }
 
-fn locked_mutation<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+pub(super) fn locked_mutation<T>(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // BEGIN IMMEDIATE is SQLite's cross-process writer lock. Server mutations
     // serialize on one row before inspecting any membership. Writing a new
@@ -228,6 +233,12 @@ pub(crate) fn link_account(conn: &mut Connection, artist_id: i64, account_id: i6
                 };
                 let group = conn.insert_returning_id(create, [])?;
                 insert_member(conn, artist_id, group)?;
+                // The profile from which the operator linked the account wins,
+                // even if the new account is older. Keep other edits dormant.
+                conn.execute(
+                    "INSERT INTO artist_group_owners (group_id, author_id) VALUES (?1, ?2)",
+                    [group, artist_id],
+                )?;
                 group
             }
         };
@@ -261,7 +272,24 @@ pub(crate) fn unlink_account(conn: &mut Connection, artist_id: i64, account_id: 
         }
         if member_count(conn, group)? < 2 {
             conn.execute("DELETE FROM artist_groups WHERE id = ?1", [group])?;
+        } else {
+            conn.execute(
+                "UPDATE artist_group_owners SET author_id = (
+                     SELECT MIN(author_id) FROM artist_group_members WHERE group_id = ?1
+                 ) WHERE group_id = ?1 AND author_id = ?2",
+                [group, account_id],
+            )?;
         }
+        // A main link must not follow an account out of the artist, or
+        // reappear by surprise if it is linked back later.
+        conn.execute(
+            "UPDATE artist_profiles SET main_account_id = NULL, main_watch_id = NULL
+             WHERE (author_id = ?1 AND (main_account_id <> ?1 OR main_watch_id IN (
+                SELECT id FROM watched_sources WHERE author_id <> ?1)))
+                OR (author_id <> ?1 AND (main_account_id = ?1 OR main_watch_id IN (
+                SELECT id FROM watched_sources WHERE author_id = ?1)))",
+            [account_id],
+        )?;
         Ok(())
     })
 }
@@ -371,19 +399,11 @@ pub(crate) fn sources_in(
     .collect()
 }
 
-/// Replace one artist account's shared tag list. Validates the account through
-/// the same identified-artist rule the archive page uses, then delegates to the
-/// author-scoped tag replacement.
-pub(crate) fn replace_tags(conn: &mut Connection, author_id: i64, raw: &str) -> Result<()> {
-    get(conn, author_id)?;
-    super::tags::replace_artist_tags_for_author(conn, author_id, raw)
-}
-
-/// One identified account in the artist index, with the archive sizes and the
-/// pause state of the watches that follow it.
+/// One artist, including all its linked accounts and their watches.
 pub(crate) struct ArtistIndexRow {
     pub id: i64,
     pub source: String,
+    pub sources: Vec<String>,
     pub source_id: String,
     pub name: Option<String>,
     pub handle: Option<String>,
@@ -396,8 +416,8 @@ pub(crate) struct ArtistIndexRow {
     pub watch_state: &'static str,
 }
 
-/// Identified author accounts, newest first, one row per account (groups are
-/// not collapsed here). The caller pages by requesting `limit + 1` rows.
+/// Page the representative IDs *before* expanding the matching groups. A hit
+/// on any alias includes the entire artist, even at a one-row page boundary.
 pub(crate) fn index(
     conn: &Connection,
     search: &str,
@@ -414,67 +434,99 @@ pub(crate) fn index(
     } else {
         "s.source = a.source AND s.author_source_id = a.source_id"
     };
-    let mut clauses = vec![format!("({identified})")];
+    let mut clauses = vec![
+        identified,
+        "(gm.group_id IS NULL OR owner.author_id = a.id)".into(),
+    ];
     let mut values: Vec<Value> = Vec::new();
     let query = search.trim();
     if !query.is_empty() {
         let like = dialect.like();
         let escape = dialect.like_escape();
-        let search_at = values.len() + 1;
         values.push(Value::Text(format!(
             "%{}%",
             super::posts::escape_like(query)
         )));
         clauses.push(format!(
-            "(a.name {like} ?{search_at} {escape} OR a.handle {like} ?{search_at} {escape}
-              OR a.source {like} ?{search_at} {escape} OR a.source_id {like} ?{search_at} {escape}
-              OR a.url {like} ?{search_at} {escape})"
+            "a.id IN (SELECT i.artist_id FROM artist_identities i
+               JOIN authors alias ON alias.id = i.author_id
+               LEFT JOIN artist_profiles ap ON ap.author_id = alias.id
+               LEFT JOIN watched_sources w ON w.author_id = alias.id
+               WHERE alias.name {like} ?1 {escape} OR alias.handle {like} ?1 {escape}
+                  OR alias.source {like} ?1 {escape} OR alias.source_id {like} ?1 {escape}
+                  OR alias.url {like} ?1 {escape} OR ap.name {like} ?1 {escape}
+                  OR w.name {like} ?1 {escape} OR w.url {like} ?1 {escape})"
         ));
     }
-    let cursor_at = values.len() + 1;
-    let cursor_sql = dialect.as_int(&format!("?{cursor_at}"));
-    values.push(cursor.map_or(Value::Null, Value::Integer));
+    if let Some(cursor) = cursor {
+        values.push(Value::Integer(cursor));
+        clauses.push(format!("a.id < ?{}", values.len()));
+    }
     let page_size = values.len() + 1;
     values.push(Value::Integer(limit));
     let sql = format!(
-        "SELECT a.id, a.source, a.source_id, a.name, a.handle, a.url,
+        "WITH page AS (
+            SELECT a.id, gm.group_id, a.source, a.source_id, COALESCE(ap.name, a.name) AS name,
+                   a.handle, a.url
+            FROM authors a
+            LEFT JOIN artist_group_members gm ON gm.author_id = a.id
+            LEFT JOIN artist_group_owners owner ON owner.group_id = gm.group_id
+            LEFT JOIN artist_profiles ap ON ap.author_id = a.id
+            WHERE {} ORDER BY a.id DESC LIMIT ?{page_size}
+         )
+         SELECT page.*, a.source AS platform,
                 (SELECT COUNT(*) FROM posts p WHERE p.author_id = a.id) AS saved,
                 (SELECT COUNT(*) FROM source_posts s WHERE {sources}) AS source_records,
                 (SELECT COUNT(*) FROM watched_sources w WHERE w.author_id = a.id) AS watches,
                 (SELECT COUNT(*) FROM watched_sources w
                   WHERE w.author_id = a.id AND w.enabled = 1) AS active_watches
-         FROM authors a
-         WHERE {} AND ({cursor_sql} IS NULL OR a.id < {cursor_sql})
-         ORDER BY a.id DESC LIMIT ?{page_size}",
+         FROM page LEFT JOIN artist_group_members m ON m.group_id = page.group_id
+         JOIN authors a ON a.id = COALESCE(m.author_id, page.id)
+         ORDER BY page.id DESC, a.id",
         clauses.join(" AND ")
     );
     let mut stmt = conn.prepare(&sql)?;
-    stmt.query_map(values, |row| {
-        let watches: i64 = row.get("watches")?;
-        let active: i64 = row.get("active_watches")?;
-        let watch_state = if watches == 0 {
+    let mut artists: Vec<ArtistIndexRow> = Vec::new();
+    let mut active = 0;
+    let mut rows = stmt.query(values)?;
+    while let Some(row) = rows.next()? {
+        let id = row.get("id")?;
+        if artists.last().is_none_or(|artist| artist.id != id) {
+            active = 0;
+            artists.push(ArtistIndexRow {
+                id,
+                source: row.get("source")?,
+                sources: Vec::new(),
+                source_id: row.get("source_id")?,
+                name: row.get("name")?,
+                handle: row.get("handle")?,
+                url: row.get("url")?,
+                saved: 0,
+                source_records: 0,
+                watches: 0,
+                watch_state: "none",
+            });
+        }
+        let artist = artists.last_mut().expect("artist just added");
+        let platform = row.get("platform")?;
+        if !artist.sources.contains(&platform) {
+            artist.sources.push(platform);
+        }
+        artist.saved += row.get::<_, i64>("saved")?;
+        artist.source_records += row.get::<_, i64>("source_records")?;
+        artist.watches += row.get::<_, i64>("watches")?;
+        active += row.get::<_, i64>("active_watches")?;
+        artist.watch_state = if artist.watches == 0 {
             "none"
-        } else if active == watches {
+        } else if active == artist.watches {
             "active"
         } else if active == 0 {
             "paused"
         } else {
             "mixed"
         };
-        Ok(ArtistIndexRow {
-            id: row.get("id")?,
-            source: row.get("source")?,
-            source_id: row.get("source_id")?,
-            name: row.get("name")?,
-            handle: row.get("handle")?,
-            url: row.get("url")?,
-            saved: row.get("saved")?,
-            source_records: row.get("source_records")?,
-            watches,
-            watch_state,
-        })
-    })?
-    .collect()
+    }
+    Ok(artists)
 }
 
 #[cfg(test)]

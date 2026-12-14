@@ -15,7 +15,7 @@ export function WatchRow({ watch, back, mobile = false, detach, trailing }: {
   back: string
   mobile?: boolean
   /** Offered on artist pages: keep the watch, stop showing it for this artist. */
-  detach?: { artistId: number; view: ArtistArchiveView }
+  detach?: { endpoint: string; view: ArtistArchiveView }
   /** Extra controls rendered inside this row, e.g. the unassigned Attach flow. */
   trailing?: ReactNode
 }) {
@@ -65,7 +65,7 @@ export function WatchRow({ watch, back, mobile = false, detach, trailing }: {
           ? <button className="small ghost" type="submit" name="action" value="pause" title="Stop automatic checks; a queued check can still finish">Pause</button>
           : <button className="small" type="submit" name="action" value="resume" title="Resume automatic checks from the saved checkpoint">Resume</button>}
       </ActionForm>
-      {detach && <ActionForm className="inline" action={'/artists/' + detach.artistId + '/watches'}
+      {detach && <ActionForm className="inline" action={detach.endpoint}
         fields={{ action: 'detach', watch_id: watch.id, view: detach.view }} followLocationQuery>
         <button className="small ghost" type="submit"
           title="Stop listing this source for this artist; the watch itself is kept">Detach</button>

@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0035_artist_watches.sql"),
     include_str!("../../migrations/0036_jobs_post_state.sql"),
     include_str!("../../migrations/0037_shuffle_queue.sql"),
+    include_str!("../../migrations/0038_artist_profiles.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -66,6 +67,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0005_artist_watches.sql"),
     include_str!("../../migrations/postgres/0006_jobs_post_state.sql"),
     include_str!("../../migrations/postgres/0007_shuffle_queue.sql"),
+    include_str!("../../migrations/postgres/0008_artist_profiles.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -75,6 +77,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0005_artist_watches.sql"),
     include_str!("../../migrations/mysql/0006_jobs_post_state.sql"),
     include_str!("../../migrations/mysql/0007_shuffle_queue.sql"),
+    include_str!("../../migrations/mysql/0008_artist_profiles.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -154,16 +157,16 @@ fn mysql_has_jobs_post_state_index(conn: &sql::Connection<'_>) -> Result<bool> {
 
 /// Apply pending PostgreSQL/MySQL migrations, starting from the baseline.
 pub fn migrate_server(backend: &mut sql::Backend) -> Result<i64> {
-    server_lock::with_lock(backend, migrate_server_locked)
-}
-
-fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
-    let dialect = backend.dialect();
-    let migrations = match dialect {
+    let migrations = match backend.dialect() {
         Dialect::Postgres => POSTGRES_MIGRATIONS,
         Dialect::MySql => MYSQL_MIGRATIONS,
         Dialect::Sqlite => return Err(crate::error::Error::other("sqlite uses migrate()")),
     };
+    server_lock::with_lock(backend, |db| migrate_server_locked(db, migrations))
+}
+
+fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Result<i64> {
+    let dialect = backend.dialect();
     backend.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT NOT NULL PRIMARY KEY)",
     )?;
@@ -217,6 +220,9 @@ fn migrate_server_locked(backend: &mut sql::Backend) -> Result<i64> {
             if version == 5 {
                 artist_watches::backfill(tx)?;
             }
+            if version == 8 {
+                tx.execute(&artist_groups::backfill_owners_sql(dialect), [])?;
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
                 [version],
@@ -266,6 +272,9 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
                 if version == 35 {
                     artist_watches::backfill_sqlite(&tx)?;
                 }
+                if version == 38 {
+                    tx.execute(&artist_groups::backfill_owners_sql(Dialect::Sqlite), [])?;
+                }
             }
             tx.pragma_update(None, "user_version", version.max(current))?;
             tx.commit()?;
@@ -296,12 +305,12 @@ pub(super) mod tests {
         if server_schema_version(&mut backend.conn())? != 0 {
             return Ok(());
         }
-        let baseline = match backend.dialect() {
-            Dialect::Postgres => POSTGRES_MIGRATIONS[0],
-            Dialect::MySql => MYSQL_MIGRATIONS[0],
+        let migrations = match backend.dialect() {
+            Dialect::Postgres => POSTGRES_MIGRATIONS,
+            Dialect::MySql => MYSQL_MIGRATIONS,
             Dialect::Sqlite => unreachable!("server fixture"),
         };
-        backend.execute_batch(baseline)?;
+        backend.execute_batch(migrations[0])?;
         let (ai_ids, source_ids, watch_ids) = {
             let conn = backend.conn();
             conn.execute_batch(
@@ -324,16 +333,20 @@ pub(super) mod tests {
                 seed_watch_backfill(&conn)?,
             )
         };
-        let head = migrate_server(backend)?;
-        assert!(head >= 7, "server schema reached {head}");
+        // Groups and artist tags did not exist in the baseline. Pause at v7
+        // to populate them before applying the profile migration.
+        server_lock::with_lock(backend, |db| migrate_server_locked(db, &migrations[..7]))?;
         assert_ai_backfill(&backend.conn(), ai_ids)?;
         assert_source_backfill(&backend.conn(), Some(source_ids))?;
         assert_artist_group_backfill(&backend.conn())?;
         assert_watch_backfill(&backend.conn(), watch_ids)?;
         assert_server_jobs_post_state_index(&backend.conn())?;
         assert_shuffle_default(&backend.conn())?;
-        if backend.dialect() == Dialect::MySql && head == 7 {
-            // Replay both migrations as if interrupted after their DDL committed.
+        backend.execute_batch(LEGACY_ARTISTS)?;
+        let head = migrate_server(backend)?;
+        assert!(head >= 8, "server schema reached {head}");
+        if backend.dialect() == Dialect::MySql && head == 8 {
+            // Replay the migrations as if interrupted after their DDL committed.
             backend
                 .conn()
                 .execute("DELETE FROM schema_migrations WHERE version >= 6", [])?;
@@ -342,7 +355,76 @@ pub(super) mod tests {
             assert_server_jobs_post_state_index(&backend.conn())?;
             assert_shuffle_default(&backend.conn())?;
         }
+        assert_profile_upgrade(&backend.conn())
+    }
+
+    const LEGACY_ARTISTS: &str = "
+        INSERT INTO authors (id, source, source_id, created_at) VALUES
+            (701, 'pixiv', 'old-import', '2026-01-01'),
+            (702, 'manual', 'first-manual', '2026-01-01'),
+            (703, 'manual', 'second-manual', '2026-01-01'),
+            (704, 'pixiv', 'another-import', '2026-01-01'),
+            (705, 'fanbox', 'old-account', '2026-01-01'),
+            (706, 'telegram', 'unknown', '2026-01-01');
+        INSERT INTO artist_groups (id) VALUES (710), (711);
+        INSERT INTO artist_group_members (group_id, author_id)
+            VALUES (710, 703), (710, 701), (710, 702), (711, 705), (711, 704);
+        INSERT INTO tags (id, name) VALUES (720, 'vintage'), (721, 'pastel');
+        INSERT INTO artist_tags (author_id, tag_id) VALUES (701, 720), (704, 720), (705, 721);
+        INSERT INTO posts (id, source, source_id, author_id, imported_at, updated_at)
+            VALUES (730, 'pixiv', 'old-work', 704, '2026-01-01', '2026-01-01');
+        INSERT INTO watched_sources (id, name, url, initial_batch, author_id)
+            VALUES (740, 'Old watch', 'https://example.com/old-feed', 3, 701);";
+
+    fn assert_profile_upgrade(conn: &sql::Connection<'_>) -> Result<()> {
+        let identities = conn
+            .prepare(
+                "SELECT artist_id FROM artist_identities
+                 WHERE author_id BETWEEN 701 AND 706 ORDER BY author_id",
+            )?
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(identities, [702, 702, 702, 704, 704, 706]);
+        assert_eq!(tags::for_artist(conn, 702)?, ["vintage"]);
+        assert_eq!(tags::for_post(conn, 730)?, ["vintage", "pastel"]);
+
+        conn.execute_batch(
+            "INSERT INTO artist_profiles (author_id, description, main_account_id, main_watch_id)
+                 VALUES (702, 'old group', 701, 740);
+             DELETE FROM watched_sources WHERE id = 740;
+             DELETE FROM authors WHERE id = 701;
+             DELETE FROM artist_groups WHERE id IN (710, 711);",
+        )?;
+        let profile: String = conn.query_row(
+            "SELECT description FROM artist_profiles WHERE author_id = 702 AND name IS NULL
+             AND main_account_id IS NULL AND main_watch_id IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(profile, "old group");
+        assert!(tags::for_artist(conn, 702)?.is_empty());
+        assert_eq!(tags::for_post(conn, 730)?, ["vintage"]);
+        assert_eq!(tags::for_artist(conn, 705)?, ["pastel"]);
+        conn.execute("DELETE FROM authors WHERE id = 702", [])?;
+        let remaining: i64 = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM artist_group_owners) + (SELECT COUNT(*) FROM artist_profiles)",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(remaining, 0, "group and profile ownership cascade");
         Ok(())
+    }
+
+    #[test]
+    fn existing_groups_gain_stable_owners_without_rewriting_artist_tags() -> Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        for script in &MIGRATIONS[..37] {
+            conn.execute_batch(script)?;
+        }
+        conn.pragma_update(None, "user_version", 37)?;
+        conn.execute_batch(LEGACY_ARTISTS)?;
+        assert!(migrate(&mut conn)? >= 38);
+        crate::db::with_conn(&mut conn, |conn| assert_profile_upgrade(conn))
     }
 
     fn assert_shuffle_default(conn: &sql::Connection<'_>) -> Result<()> {
@@ -598,7 +680,9 @@ pub(super) mod tests {
         for expected in [
             "artist_group_lock",
             "artist_group_members",
+            "artist_group_owners",
             "artist_groups",
+            "artist_profiles",
             "artist_tags",
             "authors",
             "blobs",

@@ -159,6 +159,7 @@ mod tests {
                 handle: None,
                 url: None,
                 blocked: false,
+                credit: None,
             }),
             title: None,
             description: None,

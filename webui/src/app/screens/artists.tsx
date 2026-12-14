@@ -3,20 +3,12 @@ import {
   api, expired, friendly, type ArtistIndexEntry, type ArtistsPage,
 } from '../../api'
 import { Actions, useActions } from '../../context'
-import { artistIdentity, ArtistPlatform } from '../../components/ArtistAccounts'
+import { ArtistIndexSummary } from '../../components/ArtistIndexSummary'
 import { ArtistUnassigned } from '../../components/ArtistUnassigned'
-import { Badge } from '../../components/Badge'
+import { artistPath } from '../../routes'
 import { ActionForm, TextField } from '../../ui'
-import { plural } from '../../utils'
 import { AppLink, Empty, LoadMore } from '../components'
 import '../../screens/artists.css'
-
-function WatchStateChip({ state }: { state: ArtistIndexEntry['watch_state'] }) {
-  if (state === 'active') return <Badge tone="green">Watching</Badge>
-  if (state === 'paused') return <Badge tone="amber">Paused</Badge>
-  if (state === 'mixed') return <Badge tone="accent">Mixed</Badge>
-  return <span className="hint">No sources</span>
-}
 
 export function ArtistsIndex() {
   const shell = useActions()
@@ -101,9 +93,7 @@ export function ArtistsIndex() {
       </div>
       {creating && <section className="app-panel" id="create-artist">
         <p className="hint">
-          Imported artwork with an identified artist adds one automatically. Create one to add
-          watched sources before the first import; imported accounts can be linked later from the
-          artist page.
+          Imports create profiles automatically. Create one now to watch a feed and link accounts later.
         </p>
         <ActionForm action="/artists" className="app-form">
           <label>Artist name
@@ -115,7 +105,7 @@ export function ArtistsIndex() {
       <section className="app-panel">
         <form className="app-form" onSubmit={search}>
           <label>Search artists
-            <input type="search" name="q" value={draft} placeholder="Name, platform or account ID"
+            <input type="search" name="q" value={draft} placeholder="Name, handle, platform or watched feed"
               aria-label="Search artists" onChange={(event) => setDraft(event.target.value)} />
           </label>
           <button type="submit" disabled={busy && !data}>Search</button>
@@ -123,19 +113,11 @@ export function ArtistsIndex() {
         {busy && artists.length === 0 ? <p className="hint" role="status">Loading…</p>
           : error ? <p className="app-error" role="alert">{error}</p>
           : artists.length === 0
-            ? <Empty>{applied ? 'No artist accounts match this search.' : 'No artist accounts yet. Create one above, or import artwork with an identified artist.'}</Empty>
-            : <div className="app-list">
-              {artists.map((artist) => <AppLink key={artist.id} className="app-artist-row" to={'/artists/' + artist.id}
+            ? <Empty>{applied ? 'No artists match this search.' : 'No artists yet. Import artwork with an identified artist, or create one above.'}</Empty>
+            : <div className="artist-index-list">
+              {artists.map((artist) => <AppLink key={artist.id} className="artist-index-row" to={artistPath(artist.id)}
                 data-artist-row={artist.id}>
-                <span className="app-artist-main">
-                  <ArtistPlatform source={artist.source} />
-                  <strong>{artist.name}</strong>
-                  <span className="hint">{artistIdentity(artist.source, artist.source_id)}</span>
-                </span>
-                <span className="app-row">
-                  <WatchStateChip state={artist.watch_state} />
-                  <Badge>{plural(artist.saved, 'saved post')}</Badge>
-                </span>
+                <ArtistIndexSummary artist={artist} />
               </AppLink>)}
             </div>}
         {data && <ArtistUnassigned watches={data.unassigned} mobile loading={busy} />}
