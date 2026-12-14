@@ -50,6 +50,13 @@
   margin-bottom: 0;
 }
 
+.app-browse-artist-filter {
+  justify-self: start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .app-browse-chips {
   display: flex;
   flex-wrap: wrap;

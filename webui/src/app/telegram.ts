@@ -26,6 +26,7 @@ export interface TelegramBackButton {
 
 export interface TelegramWebApp {
   initData: string
+  initDataUnsafe?: { start_param?: string }
   colorScheme?: 'light' | 'dark'
   themeParams?: TelegramThemeParams
   ready?(): void
@@ -46,6 +47,17 @@ declare global {
 
 export function telegram(): TelegramWebApp | undefined {
   return window.Telegram?.WebApp
+}
+
+/** A launch is only a navigation hint. Never use it to pick a user, role or route. */
+export function artistLaunch(app: TelegramWebApp | undefined) {
+  if (!app?.initData) return null
+  const query = new URLSearchParams(location.search)
+  const start = new URLSearchParams(app.initData).get('start_param')
+    ?? app.initDataUnsafe?.start_param ?? query.get('tgWebAppStartParam') ?? query.get('startapp')
+  const match = start?.match(/^artist_([1-9]\d*)_([1-9]\d*)$/)
+  if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2]))) return null
+  return { start, channel: match[1], artist: match[2] }
 }
 
 const themeMap: [keyof TelegramThemeParams, string][] = [

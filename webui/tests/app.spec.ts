@@ -70,13 +70,14 @@ async function stopServer(child: ChildProcess) {
   }
 }
 
-function telegramInitData(userId: number) {
+function telegramInitData(userId: number, start?: string) {
   const authDate = Math.floor(Date.now() / 1000)
   const fields = new URLSearchParams({
     auth_date: String(authDate),
     query_id: 'AAHtest-query',
     user: JSON.stringify({ id: userId, first_name: 'Test', username: 'tester', language_code: 'en' }),
   })
+  if (start) fields.set('start_param', start)
   const check = [...fields.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, value]) => key + '=' + value)
@@ -340,10 +341,77 @@ test('a guest sees their submissions, rating, and rank', async ({ page }) => {
 })
 
 test('an unknown Telegram user is rejected with their id', async ({ page }) => {
-  await stubTelegram(page, telegramInitData(77))
+  await stubTelegram(page, telegramInitData(77, 'artist_7_42'))
   await page.goto(base + '/app')
   await expect(page.getByText(/This app is for archive members/)).toBeVisible()
   await expect(page.getByText(/Telegram ID is 77/)).toBeVisible()
+  await expect(page.getByLabel('Browse filters')).toHaveCount(0)
+})
+
+for (const [role, id] of [['guest', 9], ['admin', 1]] as const) {
+  test(`artist gallery opens only the published catalogue for a Telegram ${role}`, async ({ page }) => {
+    await stubTelegram(page, telegramInitData(id, 'artist_7_42'))
+    const channel = { id: 7, alias: 'ink', title: 'Ink', indexed: 3 }
+    const requests: URL[] = []
+    page.on('request', (request) => {
+      const url = new URL(request.url())
+      if (url.pathname.startsWith('/api/v1/')) requests.push(url)
+    })
+    await page.route('**/api/v1/app/browse/channels', (route) => route.fulfill({ json: {
+      channels: [{ ...channel, id: 1, title: 'Other' }, channel], sfw_only: role === 'guest', thumb_ticket: '',
+    } }))
+    await page.route(/\/api\/v1\/app\/browse\?/, (route) => {
+      const params = new URL(route.request().url()).searchParams
+      const artist = params.get('artist')
+      const more = params.has('cursor')
+      return route.fulfill({ json: {
+        channel, coverage_start: null, sfw_only: role === 'guest', thumb_ticket: '', tags: [],
+        posts: [{
+          message_id: more ? 1 : 2, artist: 'Shared artist', title: !artist ? 'All artists' : more ? 'Older' : 'Latest',
+          tags: [], artist_url: null, ai_generated: false, posted_at: '', url: null, thumb: null, media: [],
+        }],
+        next_cursor: more ? null : 'next',
+      } })
+    })
+    await page.goto(base + '/app?tab=submissions&tgWebAppStartParam=artist_1_99#tgWebAppVersion=8.0')
+    await expect(page.getByLabel('Channel')).toHaveValue('7')
+    const artist = page.getByRole('button', { name: /Remove artist filter/ })
+    await expect(artist).toContainText('Artist: Shared artist')
+    await expect(page).toHaveURL(base + '/app?channel=7&artist=42#tgWebAppVersion=8.0')
+    await page.getByRole('button', { name: 'Load more' }).click()
+    await expect(page.locator('.app-browse-title')).toHaveText(['Latest', 'Older'])
+    await page.getByLabel('Hide AI-generated').check()
+    await expect(page.locator('.app-browse-title')).toHaveText(['Latest'])
+    expect(requests.every((url) => url.pathname.startsWith('/api/v1/app/'))).toBe(true)
+    const pages = requests.filter((url) => url.pathname.endsWith('/browse'))
+    expect(pages.map((url) => url.search)).toEqual([
+      '?channel=7&artist=42', '?channel=7&artist=42&cursor=next', '?channel=7&artist=42&hide_ai=true',
+    ])
+    if (role === 'guest') await artist.click()
+    else await page.getByRole('button', { name: 'Clear filters' }).click()
+    await expect(page.locator('.app-browse-title')).toHaveText(['All artists'])
+    await expect(artist).toHaveCount(0)
+    await expect(page.getByLabel('Hide AI-generated')).toBeChecked()
+    await expect(page.getByRole('navigation', { name: 'Main navigation' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Back', exact: true }).click()
+    await expect(page.getByRole('navigation', { name: role === 'guest' ? 'Guest sections' : 'Main navigation' })).toBeVisible()
+  })
+}
+
+test('a stale artist gallery channel does not fall back to another channel', async ({ page }) => {
+  await stubTelegram(page, telegramInitData(9))
+  await page.goto(base + '/app?tgWebAppStartParam=artist_999_42')
+  await expect(page.getByRole('alert')).toContainText('Unknown channel')
+  await expect(page.getByLabel('Channel')).toHaveValue('999')
+  await expect(page.getByRole('button', { name: 'Remove artist filter: #42' })).toBeVisible()
+})
+
+test('a malformed artist gallery launch cannot select an admin route', async ({ page }) => {
+  await stubTelegram(page, telegramInitData(9, 'artist_0_42'))
+  await page.goto(base + '/app/artists/42')
+  await expect(page.getByRole('button', { name: 'Browse', exact: true })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Remove artist filter/ })).toHaveCount(0)
 })
 
 test('queue, import, and jobs screens render', async ({ page }) => {

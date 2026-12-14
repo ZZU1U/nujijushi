@@ -45,6 +45,29 @@ function shortDate(value: string) {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
+/** The same published-only catalogue for both roles when following a caption. */
+export function ArtistGallery({ onExpire, onSignOut }: {
+  onExpire: () => void
+  onSignOut: () => void
+}) {
+  useEffect(() => {
+    document.title = 'nujijushi · browse'
+    setBackButton(true)
+  }, [])
+
+  return <div className="app-shell app-guest-shell">
+    <a className="skip-link" href="#main">Skip to content</a>
+    <header className="app-top">
+      <button type="button" className="ghost small" onClick={() => history.back()}>Back</button>
+      <span className="app-top-title">Browse</span>
+      <button type="button" className="app-signout" onClick={onSignOut}>Sign out</button>
+    </header>
+    <main id="main" className="app-main app-stack">
+      <GuestBrowse onExpire={onExpire} />
+    </main>
+  </div>
+}
+
 export function GuestHome({ session, onExpire, onSignOut }: {
   session: AppSession
   onExpire: () => void

@@ -2,10 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, expired, friendly, RequestError, setBearer } from './api'
 import { applySession, clearSession, cookieSession, exchangeTelegram, readStoredSession, type AppSession } from './app/auth'
-import { setBackButton, setupTelegram, telegram } from './app/telegram'
-import { GuestHome } from './app/guest'
+import { artistLaunch, setBackButton, setupTelegram, telegram } from './app/telegram'
+import { ArtistGallery, GuestHome } from './app/guest'
 import { Login } from './app/screens/login'
 import { Workspace } from './app/workspace'
+import { appUrl } from './paths'
 import './theme.css'
 import './app.css'
 import './ui-foundation.css'
@@ -17,11 +18,16 @@ type AuthState =
 
 function App() {
   const [auth, setAuth] = useState<AuthState>({ kind: 'loading' })
+  const [gallery, setGallery] = useState(false)
   const app = telegram()
 
   const boot = useCallback(async () => {
     setAuth({ kind: 'loading' })
     setBearer(null)
+    // A Telegram link must use the current viewer's signed launch, not an
+    // earlier admin session that may still be in the same WebView.
+    const launch = artistLaunch(app)
+    if (launch) clearSession()
     const stored = readStoredSession()
     if (stored) {
       applySession(stored)
@@ -38,7 +44,20 @@ function App() {
     const initData = app?.initData
     if (initData) {
       try {
-        setAuth({ kind: 'ready', session: await exchangeTelegram(initData) })
+        const session = await exchangeTelegram(initData)
+        if (launch && history.state?.start !== launch.start) {
+          // Both Telegram Back and browser Back should return to this user's
+          // ordinary home. Keep the SDK fragment and only copy the two IDs.
+          const url = new URL(location.href)
+          url.pathname = appUrl('/app')
+          url.search = ''
+          history.replaceState({ start: launch.start }, '', url)
+          url.searchParams.set('channel', launch.channel)
+          url.searchParams.set('artist', launch.artist)
+          history.pushState({ start: launch.start, gallery: true }, '', url)
+        }
+        setGallery(Boolean(history.state?.gallery))
+        setAuth({ kind: 'ready', session })
         return
       } catch (error) {
         const message = error instanceof RequestError && error.status === 403
@@ -60,6 +79,11 @@ function App() {
   useEffect(() => { void boot() }, [boot])
   useEffect(() => setupTelegram(() => history.back()), [])
   useEffect(() => {
+    const sync = () => setGallery(Boolean(history.state?.gallery))
+    window.addEventListener('popstate', sync)
+    return () => window.removeEventListener('popstate', sync)
+  }, [])
+  useEffect(() => {
     if (auth.kind !== 'ready') setBackButton(false)
   }, [auth.kind])
 
@@ -80,6 +104,9 @@ function App() {
     </main>
   }
   if (auth.kind === 'ready') {
+    if (gallery && auth.session.source === 'telegram') {
+      return <ArtistGallery onExpire={expire} onSignOut={signOut} />
+    }
     if (auth.session.role === 'guest') {
       return <GuestHome session={auth.session} onExpire={expire} onSignOut={signOut} />
     }

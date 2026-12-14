@@ -62,6 +62,7 @@ interface BrowsePage {
 }
 
 interface Filters {
+  artist: string | null
   q: string
   tags: string[]
   since: string
@@ -71,6 +72,7 @@ interface Filters {
 }
 
 const emptyFilters = (hideAi = false): Filters => ({
+  artist: null,
   q: '',
   tags: [],
   since: '',
@@ -82,6 +84,7 @@ function filtersFromUrl(): Filters {
   const base = emptyFilters(storedHideAi())
   const params = new URLSearchParams(location.search)
   return {
+    artist: params.get('artist'),
     q: params.get('q') ?? base.q,
     tags: (params.get('tags') ?? '').split(',').map((tag) => tag.trim()).filter(Boolean).slice(0, 8),
     since: params.get('since') ?? base.since,
@@ -427,6 +430,7 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
     return Number.isFinite(id) && id > 0 ? id : null
   })
   const [filters, setFilters] = useState<Filters>(filtersFromUrl)
+  const [artistChannel] = useState(() => filters.artist === null ? null : channelId)
   const [tagDraft, setTagDraft] = useState('')
   const [posts, setPosts] = useState<BrowsePost[]>([])
   const [tags, setTags] = useState<BrowseTag[]>([])
@@ -451,13 +455,15 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
       else url.searchParams.delete(key)
     }
     put('channel', channelId == null ? '' : String(channelId))
+    if (filters.artist !== null) url.searchParams.set('artist', filters.artist)
+    else url.searchParams.delete('artist')
     put('q', filters.q.trim())
     put('tags', filters.tags.join(','))
     put('since', filters.since)
     put('until', filters.until)
     put('hide_ai', filters.hideAi ? 'true' : '')
     history.replaceState(history.state, '', url)
-  }, [channelId, filters.q, filters.tags, filters.since, filters.until, filters.hideAi])
+  }, [channelId, filters])
 
   const dateError = filters.since && filters.until && filters.since > filters.until
     ? 'The start date must be on or before the end date.'
@@ -472,9 +478,11 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
       // The ticket arrives on every browse response; always keep the latest.
       if (typeof data.thumb_ticket === 'string') setTicket(data.thumb_ticket)
       setChannels(next)
-      setChannelId((current) => next.some((channel) => channel.id === current)
-        ? current
-        : next[0]?.id ?? null)
+      setChannelId((current) => {
+        // Never silently switch a stale gallery link to another channel.
+        if (artistChannel !== null && current === artistChannel) return current
+        return next.some((channel) => channel.id === current) ? current : next[0]?.id ?? null
+      })
     } catch (reason) {
       if (expired(reason)) {
         onExpire()
@@ -485,7 +493,7 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
     } finally {
       setChannelsLoading(false)
     }
-  }, [onExpire])
+  }, [artistChannel, onExpire])
 
   useEffect(() => { void loadChannels() }, [loadChannels])
 
@@ -505,6 +513,7 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
     }
     const params = new URLSearchParams()
     params.set('channel', String(channel))
+    if (next.artist !== null) params.set('artist', next.artist)
     if (next.q.trim()) params.set('q', next.q.trim())
     if (next.tags.length) params.set('tags', next.tags.join(','))
     if (next.hideAi) params.set('hide_ai', 'true')
@@ -605,7 +614,8 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
     void load(channelId, filters, cursor, true)
   }, [channelId, cursor, filters, loadingMore, load])
 
-  const hasFilters = Boolean(filters.q || filters.tags.length || filters.since || filters.until)
+  const hasFilters = filters.artist !== null || Boolean(filters.q || filters.tags.length || filters.since || filters.until)
+  const artistLabel = posts[0]?.artist?.trim() || '#' + filters.artist
 
   // The server owns pagination and facet counts, but the previous page can stay
   // on screen while a debounced request runs or after it fails. Filtering the
@@ -630,11 +640,20 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
           }}
           disabled={!channels || channels.length === 0}
         >
+          {channelId !== null && channels && !channels.some((channel) => channel.id === channelId)
+            ? <option value={channelId} disabled>Unavailable channel</option> : null}
           {(channels ?? []).map((channel) => <option key={channel.id} value={channel.id}>
             {channelLabel(channel)}
           </option>)}
         </select>
       </label>
+
+      {filters.artist !== null && <button
+        type="button"
+        className="app-chip active app-browse-artist-filter"
+        aria-label={'Remove artist filter: ' + artistLabel}
+        onClick={() => setFilters((current) => ({ ...current, artist: null }))}
+      >Artist: {artistLabel} <span aria-hidden="true">×</span></button>}
 
       <label className="app-browse-field">
         <span>Search</span>
