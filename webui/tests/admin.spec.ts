@@ -1639,7 +1639,7 @@ test('navigation motion follows the reduced-motion preference', async ({ page })
   await expect(page.locator('main')).toHaveCSS('animation-name', 'view-in')
 })
 
-test('Posts appends batches, retains selections, and cancels an obsolete batch', async ({ page }) => {
+test('Posts appends batches, clears its selection on navigation, and cancels an obsolete batch', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 600 })
   const documents = countDocuments(page)
   await signIn(page, '/posts')
@@ -1657,7 +1657,8 @@ test('Posts appends batches, retains selections, and cancels an obsolete batch',
   await post.click()
   await page.getByRole('link', { name: '← Posts' }).click()
   await expect(cards).toHaveCount(48)
-  await expect(pick).toBeChecked()
+  await expect(pick).not.toBeChecked()
+  await expect(page.getByText('1 selected')).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(scroll)
 
   let started: () => void = () => {}
@@ -1681,6 +1682,43 @@ test('Posts appends batches, retains selections, and cancels an obsolete batch',
   }
   await expect(cards).toHaveCount(1)
   expect(documents()).toBe(1)
+})
+
+test('leaving a Posts view drops its selection before a bulk queue action', async ({ page }) => {
+  const skipped = await browserPost('Selection scope A', [19])
+  const wanted = await browserPost('Selection scope B', [23])
+  await signIn(page, '/posts?search=Selection+scope')
+  const cards = page.locator('[data-post-card]')
+  await expect(cards).toHaveCount(2)
+
+  await page.locator(`[data-post-card="${skipped}"] [data-post-pick]`).check({ force: true })
+  await expect(page.getByText('1 selected')).toBeVisible()
+  await page.locator(`[data-post-card="${skipped}"]`).getByRole('link', { name: /Open post/ }).click()
+  await page.getByRole('link', { name: '← Posts' }).click()
+  await expect(page).toHaveURL(/search=Selection\+scope/)
+  await expect(page.getByText('1 selected')).toHaveCount(0)
+  await expect(page.locator(`[data-post-card="${skipped}"] [data-post-pick]`)).not.toBeChecked()
+
+  await page.locator(`[data-post-card="${skipped}"] [data-post-pick]`).check({ force: true })
+  await page.getByRole('textbox', { name: 'Search posts' }).fill('Selection scope B')
+  await page.getByRole('textbox', { name: 'Search posts' }).press('Enter')
+  await expect(page).toHaveURL(/search=Selection\+scope\+B/)
+  await expect(page.getByText('1 selected')).toHaveCount(0)
+
+  await page.locator(`[data-post-card="${wanted}"] [data-post-pick]`).check({ force: true })
+  await page.getByLabel('Channel', { exact: true }).selectOption({ label: 'art' })
+  await page.getByRole('button', { name: 'Add to queue', exact: true }).click()
+  await expect(page.locator('.admin-notice')).toContainText(/queued/)
+  await expect(page.getByText('1 selected')).toHaveCount(0)
+
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    db.exec('PRAGMA busy_timeout=5000')
+    const queued = db.prepare('SELECT post_id FROM queue WHERE post_id IN (?, ?)').all(skipped, wanted)
+    expect(queued.map((row) => Number(row.post_id))).toEqual([wanted])
+  } finally {
+    db.close()
+  }
 })
 
 test('bulk actions need a selection and drop cards hidden by their own action', async ({ page }) => {

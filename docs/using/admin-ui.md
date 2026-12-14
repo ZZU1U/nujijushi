@@ -32,7 +32,7 @@ On **Posts**, filters apply as you change them and more cards load as you scroll
 
 The card's **AI** capsule slot identifies posts with the `ai_generated` tag; the capsule also carries state, Sent and NSFW. Use the AI artwork filter to see only those posts or hide them. The filter doesn't change the archive or anyone else's view.
 
-Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed.
+Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed. Changing a filter or opening another page clears the selection, so the next bulk action only uses what you picked in the current view.
 
 Open **Artist archive** on a post with an identified artist. **Saved posts** includes sent and rejected entries, which the main grid hides by default, and has its own search, tag and **Filters** row. **Source archive** lists captured source records separately, including ones without a saved post.
 

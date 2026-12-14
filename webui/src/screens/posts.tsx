@@ -15,9 +15,11 @@ export interface GridSnapshot {
   page: PostsPage
   appended: Card[]
   cursor: string | null
-  selected: Set<number>
   channel: string
 }
+
+/** Selection belongs to the gallery view where it was made, never to a cached snapshot. */
+const NO_SELECTION: Set<number> = new Set()
 
 const filterNames = ['search', 'state', 'source', 'nsfw', 'ai', 'sent', 'tag'] as const
 type FilterName = typeof filterNames[number]
@@ -38,6 +40,9 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   const desktopMotion = useDesktopMotion()
   const [filter, setFilter] = useState(() => filtersAt(path))
   const [grid, setGrid] = useState(() => snapshots.get(path))
+  const [selection, setSelection] = useState<{ path: string; ids: Set<number> }>(
+    () => ({ path, ids: new Set() }),
+  )
   const [loadedPath, setLoadedPath] = useState(() => snapshots.has(path) ? path : '')
   const [loading, setLoading] = useState(!snapshots.has(path))
   const [error, setError] = useState('')
@@ -56,6 +61,12 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   currentPath.current = path
   const refresh = () => change((value) => value + 1)
   const previousPath = useRef(path)
+
+  // A filter or search change is a new view: do not carry a selection into it,
+  // and do not bring an old view's selection back when navigating to it again.
+  useEffect(() => {
+    setSelection((current) => current.path === path ? current : { path, ids: new Set() })
+  }, [path])
 
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
@@ -121,14 +132,16 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       // a delivery change). Keep only selections that are still on screen, or a
       // second action could hit posts the operator can no longer see.
       const visible = new Set([...data.cards, ...restored.appended].map((card) => card.id))
-      const selected = new Set([...(before?.selected ?? [])].filter((id) => visible.has(id)))
       const grid: GridSnapshot = {
-        page: data, ...restored, selected,
+        page: data, ...restored,
         channel: before?.channel ?? String(data.default_channel ?? ''),
       }
       snapshots.set(path, grid)
       setGrid(grid)
       setLoadedPath(path)
+      setSelection((current) => current.path === path
+        ? { path, ids: new Set([...current.ids].filter((id) => visible.has(id))) }
+        : current)
     }).catch((error) => {
       if (requested.signal.aborted) return
       if (expired(error)) latest.current.expire()
@@ -214,7 +227,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
 
   const data = grid?.page
   const cards = grid ? [...grid.page.cards, ...grid.appended] : []
-  const selected = grid?.selected ?? new Set<number>()
+  const selected = selection.path === path ? selection.ids : NO_SELECTION
   const selectedTags = [...new Set(filter.tag.split(',').map((tag) => tag.trim()).filter(Boolean))].slice(0, 8)
   const activeFilters = [filter.state, filter.source, filter.nsfw, filter.ai, filter.sent].filter(Boolean).length
   const setup = data?.setup ?? false
@@ -269,7 +282,8 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     back: data?.grid_url, channel: grid?.channel,
     ...(setup ? { post_id: selected.values().next().value } : Object.fromEntries([...selected].map((id) => ['sel_' + id, 'on']))),
   }
-  const setSelected = (selection: Set<number>) => { if (grid) updateGrid({ ...grid, selected: selection }) }
+  const setSelected = (ids: Set<number>) => { setSelection({ path, ids }) }
+  const clearSelection = () => setSelection({ path, ids: new Set() })
 
   return <Actions.Provider value={{ ...page, refresh }}>
     {loading && <div className="navigation-progress" role="status" aria-label="Loading page" />}
@@ -380,7 +394,8 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         {data.filters.tag && <PageLink href={data.clear_tag_url}>Clear tag</PageLink>}
       </div>
     </details>}
-    {grid && data && <ActionForm action={setup ? '/setup/queue' : '/posts'} fields={fields} id="bulk" data-grid-page={data.page_number}>
+    {grid && data && <ActionForm action={setup ? '/setup/queue' : '/posts'} fields={fields} id="bulk"
+      data-grid-page={data.page_number} onSaved={clearSelection}>
       {(setup || selected.size > 0) && <div className="bulkbar panel">
         {!setup && <div className="bulk-selection">
           <button type="button" className="small ghost" onClick={() => setSelected(new Set())}>Clear</button>
