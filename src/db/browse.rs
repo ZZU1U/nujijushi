@@ -59,6 +59,8 @@ pub(crate) fn channels(conn: &Connection) -> Result<Vec<BrowseChannel>> {
 
 pub(crate) struct CatalogueFilter {
     pub channel_id: i64,
+    /// Local author ID from a gallery link, not a name or an external ID.
+    pub artist_id: Option<i64>,
     /// Mirrors `/ls`: guests without `allow_nsfw_browse` only see safe posts.
     pub allow_nsfw: bool,
     /// Guest preference: leave out posts whose effective tags say AI-generated.
@@ -92,7 +94,12 @@ pub(crate) struct CataloguePage {
 
 const FROM_SQL: &str = "FROM sends s \
      JOIN posts p ON p.id = s.post_id \
-     LEFT JOIN authors a ON a.id = p.author_id";
+     LEFT JOIN authors a ON a.id = p.author_id \
+     LEFT JOIN artist_identities ai ON ai.author_id = a.id \
+     LEFT JOIN authors rep ON rep.id = ai.artist_id \
+     LEFT JOIN artist_profiles ap ON ap.author_id = ai.artist_id";
+
+const ARTIST_NAME_SQL: &str = "COALESCE(ap.name, rep.name, rep.handle, a.name, a.handle)";
 
 /// What a guest may see unless the archive lets them browse sensitive posts.
 /// Shared by the catalogue page and the full-size media check so the two can
@@ -134,6 +141,17 @@ fn filter_sql(dialect: crate::db::sql::Dialect, filter: &CatalogueFilter) -> (St
         "p.state IN ('approved', 'archived')".into(),
     ];
     let mut values = vec![Value::Integer(filter.channel_id)];
+    if let Some(id) = filter.artist_id {
+        // Resolve both ends against current membership. Missing and anonymous
+        // anchors yield NULL, never an unfiltered channel or a bucket of unknowns.
+        let identified = super::artists::identified_sql(dialect, "src.source", "src.source_id");
+        clauses.push(format!(
+            "ai.artist_id = (SELECT anchor.artist_id FROM artist_identities anchor \
+             JOIN authors src ON src.id = anchor.author_id \
+             WHERE anchor.author_id = ? AND {identified})"
+        ));
+        values.push(Value::Integer(id));
+    }
     if !filter.allow_nsfw {
         clauses.extend(sfw_clauses(dialect));
     }
@@ -148,7 +166,7 @@ fn filter_sql(dialect: crate::db::sql::Dialect, filter: &CatalogueFilter) -> (St
     if let Some(search) = filter.search.as_deref().filter(|search| !search.is_empty()) {
         clauses.push(format!(
             "(p.title {like} ? {escape} \
-              OR COALESCE(a.name, a.handle) {like} ? {escape} \
+              OR {ARTIST_NAME_SQL} {like} ? {escape} \
               OR p.id IN (SELECT pt.post_id FROM visible_post_tag_links pt \
                           JOIN tags t ON t.id = pt.tag_id WHERE t.name {like} ? {escape}))",
             like = dialect.like(),
@@ -197,7 +215,7 @@ pub(crate) fn page(
     }
     let mut stmt = conn.prepare(&format!(
         "SELECT p.id, s.id, s.tg_message_ids, s.sent_at, p.title, \
-                COALESCE(a.name, a.handle) AS artist, a.url AS artist_url, \
+                {ARTIST_NAME_SQL} AS artist, a.url AS artist_url, \
                 s.delivery_username, s.delivery_chat_id \
          {FROM_SQL}{where_sql} \
          ORDER BY s.sent_at DESC, s.id DESC LIMIT {ROW_LIMIT}",
@@ -269,7 +287,8 @@ pub(crate) fn page(
         facets.push(row?);
     }
 
-    // Coverage describes the channel as a whole, not the active filters.
+    // Coverage describes this artist's catalogue (or the whole channel)
+    // before applying search, tag and date filters.
     let (where_sql, values) = filter_sql(conn.dialect(), &browse_channel_filter(filter));
     let mut stmt = conn.prepare(&format!("SELECT MIN(s.sent_at) {FROM_SQL}{where_sql}",))?;
     let coverage: Option<String> = stmt
@@ -419,7 +438,8 @@ pub(crate) fn card_tags(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, V
     let mut stmt = conn.prepare(&format!(
         "SELECT pt.post_id, t.name FROM visible_post_tag_links pt \
          JOIN tags t ON t.id = pt.tag_id \
-         WHERE pt.post_id IN ({slots}) ORDER BY pt.post_id, pt.position"
+         WHERE pt.post_id IN ({slots}) GROUP BY pt.post_id, pt.tag_id, t.name \
+         ORDER BY pt.post_id, MIN(pt.position), pt.tag_id"
     ))?;
     let rows = stmt.query_map(params_from_iter(ids.iter().copied()), |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -487,15 +507,119 @@ fn escape_like(raw: &str) -> String {
     out
 }
 
-/// The filter's channel and safety halves, without any search or date terms.
+/// Keep the catalogue scope and safety rules, without search or date terms.
 fn browse_channel_filter(filter: &CatalogueFilter) -> CatalogueFilter {
     CatalogueFilter {
         channel_id: filter.channel_id,
+        artist_id: filter.artist_id,
         allow_nsfw: filter.allow_nsfw,
         hide_ai: false,
         search: None,
         tags: Vec::new(),
         since: None,
         until: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Db, artists};
+
+    fn catalogue() -> Result<Db> {
+        let db = Db::open_in_memory()?;
+        db.with(|conn| {
+            conn.execute_batch(
+                "INSERT INTO authors (id, source, source_id, name, created_at) VALUES
+                    (1, 'pixiv', 'first', 'First', '2026-01-01'),
+                    (2, 'fanbox', 'second', 'Second', '2026-01-01'),
+                    (3, 'pixiv', 'other', 'Second', '2026-01-01'),
+                    (4, 'local', 'unknown', 'Unknown', '2026-01-01'),
+                    (5, 'telegram_forward', 'hidden:sender', 'Hidden', '2026-01-01');
+                 INSERT INTO channels (id, alias, title, tg_id, created_at)
+                    VALUES (1, 'art', 'Art', '@art_test', '2026-01-01');
+                 INSERT INTO posts (id, source, source_id, author_id, state, imported_at, updated_at)
+                    SELECT id, source, source_id, id, 'approved', created_at, created_at FROM authors;
+                 INSERT INTO sends (id, channel_id, post_id, sent_at, ok, tg_message_ids, delivery_username)
+                    SELECT id, 1, id, '2026-01-02T00:00:00+00:00', 1, id, 'art_test' FROM posts;
+                 INSERT INTO tags (id, name) VALUES (1, 'ink'), (2, 'other'), (3, 'ai_generated');
+                 INSERT INTO post_tags (post_id, tag_id) VALUES (1, 1), (3, 2), (2, 3);
+                 INSERT INTO artist_tags (author_id, tag_id) VALUES (2, 1);",
+            )?;
+            artists::link_account(conn, 2, 1)
+        })?;
+        Ok(db)
+    }
+
+    fn filter(artist_id: Option<i64>) -> CatalogueFilter {
+        CatalogueFilter {
+            channel_id: 1,
+            artist_id,
+            allow_nsfw: false,
+            hide_ai: false,
+            search: None,
+            tags: Vec::new(),
+            since: None,
+            until: None,
+        }
+    }
+
+    #[test]
+    fn gallery_follows_current_group_not_matching_names_or_anonymous_accounts() -> Result<()> {
+        catalogue()?.with(|conn| {
+            assert_eq!(page(conn, &filter(None), None, 10)?.deliveries.len(), 5);
+            for id in [4, 5, 999] {
+                let empty = page(conn, &filter(Some(id)), None, 10)?;
+                assert!(empty.deliveries.is_empty());
+                assert!(empty.facets.is_empty());
+                assert!(empty.coverage_start.is_none());
+            }
+            let first = page(conn, &filter(Some(1)), None, 1)?;
+            assert_eq!(first.deliveries[0].post_id, 2);
+            assert_eq!(
+                first.facets,
+                [("ink".into(), 2), ("ai_generated".into(), 1)]
+            );
+            let row = &first.deliveries[0];
+            let cursor = (row.sent_at.to_rfc3339(), row.send_id);
+            let second = page(conn, &filter(Some(2)), Some(cursor), 10)?;
+            assert_eq!(second.deliveries.len(), 1);
+            assert_eq!(second.deliveries[0].post_id, 1);
+            assert_eq!(second.deliveries[0].artist.as_deref(), Some("Second"));
+            assert_eq!(card_tags(conn, &[1])?[&1], ["ink"]);
+
+            artists::unlink_account(conn, 2, 1)?;
+            let solo = page(conn, &filter(Some(1)), None, 10)?;
+            assert_eq!(solo.deliveries.len(), 1);
+            assert_eq!(solo.deliveries[0].artist.as_deref(), Some("First"));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn gallery_searches_the_public_name_and_keeps_safety_and_tag_filters() -> Result<()> {
+        catalogue()?.with(|conn| {
+            conn.execute_batch(
+                "INSERT INTO artist_profiles (author_id, name, description) VALUES (2, 'Shared', 'Private');
+                 UPDATE posts SET rating = 'nsfw' WHERE id = 1;",
+            )?;
+            let mut query = filter(Some(1));
+            query.search = Some("shared".into());
+            query.tags = vec!["ink".into()];
+            let safe = page(conn, &query, None, 10)?;
+            assert_eq!(safe.deliveries.len(), 1);
+            assert_eq!(safe.deliveries[0].post_id, 2);
+            assert_eq!(safe.deliveries[0].artist.as_deref(), Some("Shared"));
+            query.hide_ai = true;
+            assert!(page(conn, &query, None, 10)?.facets.is_empty());
+            query.allow_nsfw = true;
+            let allowed = page(conn, &query, None, 10)?;
+            assert_eq!(allowed.deliveries.len(), 1);
+            assert_eq!(allowed.deliveries[0].post_id, 1);
+            assert_eq!(allowed.deliveries[0].artist.as_deref(), Some("Shared"));
+            query.search = Some("private".into());
+            assert!(page(conn, &query, None, 10)?.deliveries.is_empty());
+            Ok(())
+        })
     }
 }

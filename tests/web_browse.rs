@@ -1422,3 +1422,138 @@ async fn protected_channels_never_offer_browse_full_size() {
         .await;
     assert_eq!(page["posts"][0]["media"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn catalogue_filters_by_current_artist_group_not_matching_names() {
+    let harness = harness();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    let (linked_a, linked_b, same_name) = harness
+        .state
+        .db
+        .with(|conn| {
+            let a = post_with_media(
+                &harness,
+                conn,
+                11,
+                Rating::Sfw,
+                PostState::Approved,
+                "shared_tag",
+            );
+            let b = post_with_media(
+                &harness,
+                conn,
+                12,
+                Rating::Sfw,
+                PostState::Approved,
+                "shared_tag",
+            );
+            let c = post_with_media(
+                &harness,
+                conn,
+                13,
+                Rating::Sfw,
+                PostState::Approved,
+                "other_tag",
+            );
+            let author_ids =
+                [a, b, c].map(|post| posts::get(conn, post).unwrap().author.unwrap().id);
+            let [a_author, b_author, c_author] = author_ids;
+            // All three accounts are called the same thing; only two are linked.
+            for id in [a_author, b_author, c_author] {
+                conn.execute("UPDATE authors SET name = 'Same Name' WHERE id = ?1", [id])
+                    .unwrap();
+            }
+            conn.execute("INSERT INTO artist_groups (id) VALUES (1)", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO artist_group_members (author_id, group_id) VALUES (?1, 1), (?2, 1)",
+                [a_author, b_author],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO artist_group_owners (group_id, author_id) VALUES (1, ?1)",
+                [a_author],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO artist_profiles (author_id, name, description)
+                 VALUES (?1, 'Shared Name', 'Private curator note')",
+                [a_author],
+            )
+            .unwrap();
+            for (post, message) in [(a, 201), (b, 202), (c, 203)] {
+                deliver(
+                    conn,
+                    public,
+                    post,
+                    message,
+                    Some(PUBLIC_CHAT),
+                    Some("public_art"),
+                    on(today, 10, 0),
+                );
+            }
+            Ok((a_author, b_author, c_author))
+        })
+        .unwrap();
+
+    let guest = harness.token(GUEST).await;
+    let titles = |body: &Value| -> Vec<String> {
+        let mut titles: Vec<String> = body["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|post| post["title"].as_str().unwrap().to_string())
+            .collect();
+        titles.sort();
+        titles
+    };
+    // Either linked account names the whole artist; the shared name is shown,
+    // and the private description never reaches the catalogue.
+    for id in [linked_a, linked_b] {
+        let body = harness
+            .json(
+                &format!("/api/v1/app/browse?channel={public}&artist={id}"),
+                &guest,
+            )
+            .await;
+        assert_eq!(titles(&body), ["Art 11", "Art 12"], "{id}");
+        for post in body["posts"].as_array().unwrap() {
+            assert_eq!(post["artist"], "Shared Name");
+        }
+        assert!(!body.to_string().contains("Private curator note"), "{body}");
+    }
+    // An unrelated account with the same name is not swept in.
+    let unrelated = harness
+        .json(
+            &format!("/api/v1/app/browse?channel={public}&artist={same_name}"),
+            &guest,
+        )
+        .await;
+    assert_eq!(titles(&unrelated), ["Art 13"]);
+    assert_eq!(unrelated["posts"][0]["artist"], "Same Name");
+
+    // A missing artist is empty, never the whole channel; a bad id is a 400.
+    let missing = harness
+        .json(
+            &format!("/api/v1/app/browse?channel={public}&artist=999"),
+            &guest,
+        )
+        .await;
+    assert!(missing["posts"].as_array().unwrap().is_empty());
+    assert!(missing["tags"].as_array().unwrap().is_empty());
+    let bad = harness
+        .get(
+            &format!("/api/v1/app/browse?channel={public}&artist=0"),
+            Some(&guest),
+        )
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let bad = harness
+        .get(
+            &format!("/api/v1/app/browse?channel={public}&artist=-4"),
+            Some(&guest),
+        )
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}

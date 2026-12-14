@@ -22,6 +22,7 @@ use super::{WebState, admin, app_auth, auth};
 use crate::bot::access::{Access, Role};
 use crate::db::browse;
 use crate::db::tags;
+pub(super) use crate::source::safe_author_url;
 
 const PAGE_SIZE: usize = 24;
 const MAX_SELECTED_TAGS: usize = 8;
@@ -32,6 +33,7 @@ const PRIVATE_MEMBERSHIP_TIMEOUT: std::time::Duration = std::time::Duration::fro
 #[derive(Default, Deserialize)]
 pub(super) struct BrowseQuery {
     channel: Option<i64>,
+    artist: Option<i64>,
     q: Option<String>,
     tags: Option<String>,
     /// Guest preference; applied in SQL so pages and tag counts stay aligned.
@@ -325,6 +327,9 @@ fn parse_filter(
     allow_nsfw: bool,
     query: &BrowseQuery,
 ) -> std::result::Result<browse::CatalogueFilter, &'static str> {
+    if query.artist.is_some_and(|id| id <= 0) {
+        return Err("Invalid artist ID");
+    }
     let search = query.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
     if search.is_some_and(|q| q.chars().count() > MAX_SEARCH_CHARS) {
         return Err("Search is too long");
@@ -346,6 +351,7 @@ fn parse_filter(
     }
     Ok(browse::CatalogueFilter {
         channel_id,
+        artist_id: query.artist,
         allow_nsfw,
         hide_ai: query.hide_ai.unwrap_or(false),
         search: search.map(str::to_lowercase),
@@ -563,23 +569,6 @@ pub(super) struct BrowseMediaQuery {
     t: Option<String>,
 }
 
-/// Only the stored author page may leave the app, and only as a plain http(s)
-/// link. A relative, script or credential-bearing source value is dropped
-/// instead of being rendered as an anchor.
-pub(super) fn safe_author_url(raw: Option<&str>) -> Option<String> {
-    let url = url::Url::parse(raw?.trim()).ok()?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
-    if url.host_str().is_none_or(str::is_empty)
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
-    Some(url.to_string())
-}
-
 /// Whether a recorded delivery destination has a public `t.me/<username>` link.
 fn public_username(username: Option<&str>) -> bool {
     username.is_some_and(|name| {
@@ -624,7 +613,19 @@ fn telegram_post_url(username: Option<&str>, chat_id: Option<i64>, message: i32)
 
 #[cfg(test)]
 mod tests {
-    use super::parse_range;
+    use super::{BrowseQuery, parse_filter, parse_range};
+
+    #[test]
+    fn artist_filter_never_turns_a_bad_id_into_an_unfiltered_page() {
+        let mut query = BrowseQuery::default();
+        assert_eq!(parse_filter(1, false, &query).unwrap().artist_id, None);
+        for id in [-1, 0] {
+            query.artist = Some(id);
+            assert!(parse_filter(1, false, &query).is_err());
+        }
+        query.artist = Some(2);
+        assert_eq!(parse_filter(1, false, &query).unwrap().artist_id, Some(2));
+    }
 
     #[test]
     fn parses_single_byte_ranges() {
