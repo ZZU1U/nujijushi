@@ -730,6 +730,49 @@ pub(crate) struct ArtistIndexFilter {
     pub watched: String,
 }
 
+/// Representatives matching the search text, comparing lowercase and
+/// accent-folded keys with Cyrillic and kana romanized. Matching is substring
+/// based, so prefixes work for names in either alphabet. The query may be in
+/// either script: a Japanese name finds its romanized spelling and vice versa.
+fn search_artist_ids(conn: &Connection, query: &str) -> Result<Vec<i64>> {
+    let needle = crate::text::search_keys(query);
+    if needle.iter().all(String::is_empty) {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT i.artist_id, alias.name, alias.handle, alias.source, alias.source_id,
+                alias.url, ap.name, w.name, w.url
+         FROM artist_identities i
+         JOIN authors alias ON alias.id = i.author_id
+         LEFT JOIN artist_profiles ap ON ap.author_id = alias.id
+         LEFT JOIN watched_sources w ON w.author_id = alias.id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut matched = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let artist_id: i64 = row.get(0)?;
+        if matched.contains(&artist_id) {
+            continue;
+        }
+        for column in 1..9 {
+            let Some(value) = row.get::<_, Option<String>>(column)? else {
+                continue;
+            };
+            let keys = crate::text::search_keys(&value);
+            if keys
+                .iter()
+                .any(|key| needle.iter().any(|term| key.contains(term.as_str())))
+            {
+                matched.insert(artist_id);
+                break;
+            }
+        }
+    }
+    let mut ids: Vec<i64> = matched.into_iter().collect();
+    ids.sort_unstable();
+    Ok(ids)
+}
+
 /// Page the representative IDs *before* expanding the matching groups. A hit
 /// on any alias includes the entire artist, even at a one-row page boundary.
 pub(crate) fn index(
@@ -755,22 +798,14 @@ pub(crate) fn index(
     let mut values: Vec<Value> = Vec::new();
     let query = filter.search.trim();
     if !query.is_empty() {
-        let like = dialect.like();
-        let escape = dialect.like_escape();
-        values.push(Value::Text(format!(
-            "%{}%",
-            super::posts::escape_like(query)
-        )));
-        clauses.push(format!(
-            "a.id IN (SELECT i.artist_id FROM artist_identities i
-               JOIN authors alias ON alias.id = i.author_id
-               LEFT JOIN artist_profiles ap ON ap.author_id = alias.id
-               LEFT JOIN watched_sources w ON w.author_id = alias.id
-               WHERE alias.name {like} ?1 {escape} OR alias.handle {like} ?1 {escape}
-                  OR alias.source {like} ?1 {escape} OR alias.source_id {like} ?1 {escape}
-                  OR alias.url {like} ?1 {escape} OR ap.name {like} ?1 {escape}
-                  OR w.name {like} ?1 {escape} OR w.url {like} ?1 {escape})"
-        ));
+        let ids = search_artist_ids(conn, query)?;
+        if ids.is_empty() {
+            clauses.push("1 = 0".into());
+        } else {
+            let start = values.len() + 1;
+            clauses.push(format!("a.id IN {}", in_list(start, ids.len())));
+            values.extend(ids.into_iter().map(Value::Integer));
+        }
     }
     let platform = filter.platform.trim();
     if !platform.is_empty() {

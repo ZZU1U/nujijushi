@@ -7653,6 +7653,69 @@ async fn artists_index_filters_by_platform_and_watched_sources() {
 }
 
 #[tokio::test]
+async fn artists_index_search_romanizes_kana_and_cyrillic_with_prefixes() {
+    use std::collections::HashMap;
+
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let ids: HashMap<&'static str, i64> = h
+        .state
+        .db
+        .with(|conn| -> nujijushi::error::Result<_> {
+            let mut make =
+                |source_id: &str, account: &str, name: &str| -> nujijushi::error::Result<i64> {
+                    let mut post = artist_archive_fixture("pixiv", source_id, account);
+                    post.author.as_mut().unwrap().name = Some(name.into());
+                    let (id, _) = posts::upsert(conn, &post, &[])?;
+                    Ok(posts::get(conn, id)?.author.unwrap().id)
+                };
+            Ok([
+                ("yuki", make("101", "101", "ゆき")?),
+                ("yuuki", make("102", "102", "ゆうき")?),
+                ("tokyo", make("103", "103", "とうきょう")?),
+                ("yuri", make("104", "104", "Юрий")?),
+                ("cafe", make("105", "105", "Café")?),
+                ("yamada", make("106", "106", "山田")?),
+            ]
+            .into_iter()
+            .collect())
+        })
+        .unwrap();
+    macro_rules! found {
+        ($query:expr) => {{
+            let mut found: Vec<i64> = h.page(&format!("/artists?q={}", $query)).await["artists"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|artist| artist["id"].as_i64().unwrap())
+                .collect();
+            found.sort_unstable();
+            found
+        }};
+    }
+    let mut kana = vec![ids["yuki"], ids["yuuki"]];
+    kana.sort_unstable();
+    assert_eq!(found!("yuki"), kana);
+    assert_eq!(found!("yuk"), kana, "prefixes match both spellings");
+    assert_eq!(found!("YUKI"), kana, "case is ignored");
+    assert_eq!(found!("yuuki"), kana, "long-vowel spellings match");
+    assert_eq!(found!("tokyo"), [ids["tokyo"]]);
+    assert_eq!(found!("touk"), [ids["tokyo"]]);
+    assert_eq!(found!("yuri"), [ids["yuri"]]);
+    assert_eq!(found!("yur"), [ids["yuri"]]);
+    assert_eq!(found!("cafe"), [ids["cafe"]]);
+    assert_eq!(found!("山田"), [ids["yamada"]]);
+    assert!(found!("no-such-artist").is_empty());
+
+    // A Cyrillic query finds the same artist as its romanized spelling.
+    assert_eq!(found!("%D1%8E%D1%80%D0%B8"), [ids["yuri"]]);
+    // A name with only kanji has no reliable reading without a dictionary;
+    // it still matches its own characters and any Latin handle/profile name.
+    assert!(found!("yamada").is_empty());
+}
+
+#[tokio::test]
 async fn artist_archive_paginates_all_saved_posts_for_the_exact_author() {
     use nujijushi::db::{posts, queue};
 
