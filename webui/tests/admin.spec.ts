@@ -2043,6 +2043,59 @@ test('Posts ANDs multiple tag filters and removes one chip at a time', async ({ 
   await page.getByRole('button', { name: 'Remove tag filter and_beta' }).click()
   await expect(page).toHaveURL(/tag=and_alpha/)
   await expect(page.locator(`[data-post-card="${second}"]`)).toHaveCount(0)
+
+  const tagFilter = page.getByRole('combobox', { name: 'Tag filter' })
+  await tagFilter.fill('and_beta')
+  await tagFilter.press('Enter')
+  await expect(page).toHaveURL(/and_beta/)
+  await expect(page.locator('.tag-chip')).toHaveCount(2)
+  await expect(page.locator('.tag-chip').filter({ hasText: 'and_beta' })).toHaveCount(1)
+  await expect(page.locator(`[data-post-card="${first}"]`)).toBeVisible()
+  await expect(page.locator(`[data-post-card="${second}"]`)).toHaveCount(0)
+})
+
+test('artist archive tag filter accepts Enter and caps the list at eight tags', async ({ page }) => {
+  const first = await browserPostWithSource('Artist typed tag first', {
+    artist: 'Typed Tag Artist',
+    artist_id: 'typed-tag-artist',
+  })
+  const second = await browserPostWithSource('Artist typed tag second', {
+    artist: 'Typed Tag Artist',
+    artist_id: 'typed-tag-artist',
+  })
+  const tags = Array.from({ length: 9 }, (_, index) => 'archive_tag_' + (index + 1))
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  let artistId = 0
+  try {
+    artistId = Number(db.prepare('SELECT author_id FROM posts WHERE id = ?').get(first)?.author_id)
+    const insertTag = db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)')
+    const attach = db.prepare(`INSERT OR IGNORE INTO post_tags (post_id, tag_id, origin)
+      SELECT ?, id, 'manual' FROM tags WHERE name = ?`)
+    for (const tag of tags) insertTag.run(tag)
+    attach.run(first, tags[0])
+    attach.run(first, tags[1])
+    attach.run(second, tags[1])
+  } finally {
+    db.close()
+  }
+
+  await signIn(page, '/artists/' + artistId)
+  const filter = page.getByRole('combobox', { name: 'Tag filter' })
+  await filter.fill(tags[0])
+  await filter.press('Enter')
+  await expect(page).toHaveURL(new RegExp('tag=' + tags[0]))
+  await expect(page.locator('.tag-chip')).toHaveCount(1)
+  await expect(page.locator(`[data-artist-saved-post="${first}"]`)).toBeVisible()
+  await expect(page.locator(`[data-artist-saved-post="${second}"]`)).toHaveCount(0)
+
+  await page.goto(base + '/artists/' + artistId + '?tag=' + tags.slice(0, 8).join(','))
+  await expect(page.locator('.tag-chip')).toHaveCount(8)
+  await expect(page.getByText('8 tags max')).toBeVisible()
+  await filter.fill(tags[8])
+  await filter.press('Enter')
+  await expect(page.locator('.tag-chip')).toHaveCount(8)
+  await expect(page.locator('.tag-chip').filter({ hasText: tags[8] })).toHaveCount(0)
+  await expect(page).not.toHaveURL(new RegExp(tags[8]))
 })
 
 test('table headers align with their rows and stay put while the table scrolls', async ({ page }) => {

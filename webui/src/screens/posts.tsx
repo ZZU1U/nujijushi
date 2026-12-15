@@ -219,10 +219,15 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     edit('tag', tags.join(','), true)
   }
 
-  function addTag(tag: string) {
-    const name = tag.trim().replace(/^#+/, '')
-    if (!name || selectedTags.includes(name) || selectedTags.length >= 8) return
-    setTagList([...selectedTags, name])
+  function addTags(raw: string) {
+    const next = [...selectedTags]
+    for (const value of raw.split(',')) {
+      const name = value.trim().replace(/^#+/, '')
+      if (!name || next.includes(name) || next.length >= 8) continue
+      next.push(name)
+    }
+    setTagDraft('')
+    if (next.length !== selectedTags.length) setTagList(next)
   }
 
   const data = grid?.page
@@ -321,7 +326,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           placeholder={selectedTags.length ? 'Add another tag' : 'Search tags'}
           value={tagDraft} exclude={new Set(selectedTags)}
           onChange={setTagDraft}
-          onPick={(tag) => { addTag(tag); setTagDraft('') }} />
+          onPick={addTags} onEnter={addTags} />
         {selectedTags.length >= 8 && <span className="hint">8 tags max</span>}
       </div>
       <button type="button" className="filter-toggle" aria-expanded={filtersOpen}

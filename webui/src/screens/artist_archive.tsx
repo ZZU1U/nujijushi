@@ -36,7 +36,7 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
   const limit = params.get('limit')
   const filters = {
     search: params.get('search') ?? '',
-    tags: (params.get('tag') ?? '').split(',').map((tag) => tag.trim()).filter(Boolean).slice(0, 8),
+    tags: [...new Set((params.get('tag') ?? '').split(',').map((tag) => tag.trim()).filter(Boolean))].slice(0, 8),
     state: params.get('state') ?? '',
     source: params.get('source') ?? '',
     nsfw: params.get('nsfw') ?? '',
@@ -68,6 +68,17 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
 
   function applyFilters(next = filters) {
     shell.navigate(filterQuery(next))
+  }
+
+  function addTags(raw: string) {
+    const next = [...filters.tags]
+    for (const value of raw.split(',')) {
+      const name = value.trim().replace(/^#+/, '')
+      if (!name || next.includes(name) || next.length >= 8) continue
+      next.push(name)
+    }
+    setTagDraft('')
+    if (next.length !== filters.tags.length) applyFilters({ ...filters, tags: next })
   }
 
   function archiveHref(nextView: ArtistArchiveView, nextCursor?: string | null) {
@@ -128,7 +139,8 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
                 <TagAutocomplete name="tag" aria-label="Tag filter" placeholder="Find a tag…"
                   value={tagDraft} exclude={new Set(filters.tags)}
                   onChange={setTagDraft}
-                  onPick={(tag) => { setTagDraft(''); applyFilters({ ...filters, tags: [...filters.tags, tag] }) }} />
+                  onPick={addTags} onEnter={addTags} />
+                {filters.tags.length >= 8 && <span className="hint">8 tags max</span>}
               </div>
               <button type="button" className="filter-toggle" aria-expanded={filtersOpen}
                 aria-controls="artist-filters" onClick={() => setFiltersOpen((open) => !open)}>

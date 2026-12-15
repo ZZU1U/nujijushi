@@ -6,11 +6,12 @@ type Props = Pick<ComponentProps<'input'>, 'aria-label' | 'name' | 'placeholder'
   value: string
   onChange: (value: string) => void
   onPick: (tag: string) => void
+  onEnter?: (value: string) => void
   postId?: number
   exclude?: ReadonlySet<string>
 }
 
-export function TagAutocomplete({ value, onChange, onPick, postId, exclude, ...input }: Props) {
+export function TagAutocomplete({ value, onChange, onPick, onEnter, postId, exclude, ...input }: Props) {
   const id = useId()
   const { expire } = useActions()
   const [focused, setFocused] = useState(false)
@@ -65,6 +66,10 @@ export function TagAutocomplete({ value, onChange, onPick, postId, exclude, ...i
       if (expanded && index >= 0) {
         event.preventDefault()
         pick(options[index].name)
+      } else if (onEnter && value.trim()) {
+        event.preventDefault()
+        close()
+        onEnter(value)
       } else close()
     } else if (options.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault()
