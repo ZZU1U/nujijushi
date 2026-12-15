@@ -65,7 +65,7 @@ export interface ArtistIndexEntry {
   watch_state: 'none' | 'active' | 'paused' | 'mixed'
 }
 export interface ArtistsPage {
-  artists: ArtistIndexEntry[]; unassigned: Watch[]; next_cursor: number | null
+  artists: ArtistIndexEntry[]; unassigned: Watch[]; next_cursor: number | null; platforms: string[]
 }
 export interface ArtistWatchSuggestion {
   account_id: number; name: string; url: string; source: string; watch_id: number | null

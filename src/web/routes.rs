@@ -1667,6 +1667,10 @@ async fn artist_create(
 struct ArtistIndexQuery {
     #[serde(default)]
     q: String,
+    #[serde(default)]
+    platform: String,
+    #[serde(default)]
+    watched: String,
     cursor: Option<i64>,
     limit: Option<i64>,
 }
@@ -1678,13 +1682,17 @@ async fn artists_index(
     Query(query): Query<ArtistIndexQuery>,
 ) -> WebResult<Json<ArtistIndexPage>> {
     let limit = query.limit.unwrap_or(24).clamp(1, 60);
-    let search = query.q.trim().to_string();
+    let filter = artist_db::ArtistIndexFilter {
+        search: query.q.trim().to_string(),
+        platform: query.platform.trim().to_string(),
+        watched: query.watched.trim().to_string(),
+    };
     let now = chrono::Utc::now();
-    let (rows, unassigned, next_cursor) = ws
+    let (rows, unassigned, next_cursor, platforms) = ws
         .app
         .db
         .call(move |conn| {
-            let mut rows = artist_db::index(conn, &search, query.cursor, limit + 1)?;
+            let mut rows = artist_db::index(conn, &filter, query.cursor, limit + 1)?;
             let more = rows.len() > limit as usize;
             rows.truncate(limit as usize);
             let next_cursor = more.then(|| rows.last().map(|row| row.id)).flatten();
@@ -1693,7 +1701,8 @@ async fn artists_index(
             // ordering the storage layer happens to use.
             loose.sort_by_key(|watch| std::cmp::Reverse(watch.id));
             let unassigned = super::curation::watch_views(conn, loose, now)?;
-            Ok((rows, unassigned, next_cursor))
+            let platforms = artist_db::platforms(conn)?;
+            Ok((rows, unassigned, next_cursor, platforms))
         })
         .await?;
     let artists = rows
@@ -1715,6 +1724,7 @@ async fn artists_index(
         artists,
         unassigned,
         next_cursor,
+        platforms,
     }))
 }
 

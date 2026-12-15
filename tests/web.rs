@@ -7480,6 +7480,179 @@ fn artist_archive_fixture(source: &str, post_id: &str, artist_id: &str) -> Norma
 }
 
 #[tokio::test]
+async fn artists_index_filters_by_platform_and_watched_sources() {
+    use std::collections::HashMap;
+
+    use nujijushi::db::{posts, watches};
+
+    let h = harness();
+    let ids: HashMap<&'static str, i64> = h
+        .state
+        .db
+        .with(|conn| -> nujijushi::error::Result<_> {
+            let mut make = |source: &str,
+                            post_id: &str,
+                            account: &str,
+                            name: &str|
+             -> nujijushi::error::Result<i64> {
+                let mut post = artist_archive_fixture(source, post_id, account);
+                post.author.as_mut().unwrap().name = Some(name.into());
+                let (id, _) = posts::upsert(conn, &post, &[])?;
+                Ok(posts::get(conn, id)?.author.unwrap().id)
+            };
+            Ok([
+                (
+                    "alice",
+                    make("pixiv", "filter-a1", "filter-alice", "Alice")?,
+                ),
+                (
+                    "alice_fanbox",
+                    make("fanbox", "filter-a2", "filter-alice-fanbox", "Alice Fanbox")?,
+                ),
+                ("bob", make("twitter", "filter-b", "filter-bob", "Bob")?),
+                (
+                    "carol",
+                    make("fanbox", "filter-c", "filter-carol", "Carol")?,
+                ),
+                ("dana", make("pixiv", "filter-d", "filter-dana", "Dana")?),
+            ]
+            .into_iter()
+            .collect())
+        })
+        .unwrap();
+    let link = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "link"),
+        ("account_id", &ids["alice_fanbox"].to_string()),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{}/accounts", ids["alice"]), &link))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    for (artist, url) in [
+        (ids["alice"], "https://x.com/filter_alice/media"),
+        (ids["carol"], "https://x.com/filter_carol/media"),
+        (ids["dana"], "https://x.com/filter_dana_one/media"),
+        (ids["dana"], "https://x.com/filter_dana_two/media"),
+    ] {
+        let add = url_form(&[("csrf", &h.ws.csrf), ("action", "add"), ("url", url)]);
+        let response = h
+            .send(h.post(&format!("/artists/{artist}/watches"), &add))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{url}");
+    }
+    // Carol's only watch is paused; Dana has one enabled and one paused watch.
+    h.state
+        .db
+        .with(|conn| -> nujijushi::error::Result<()> {
+            for (url, enabled) in [
+                ("https://x.com/filter_carol/media", false),
+                ("https://x.com/filter_dana_two/media", false),
+            ] {
+                let watch = watches::list(conn)?
+                    .into_iter()
+                    .find(|watch| watch.url == url)
+                    .expect("fixture watch");
+                watches::set_enabled(conn, watch.id, enabled)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let ids_of = |page: &serde_json::Value| -> Vec<i64> {
+        let mut ids: Vec<i64> = page["artists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|artist| artist["id"].as_i64().unwrap())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let all = h.page("/artists").await;
+    assert_eq!(
+        all["platforms"],
+        serde_json::json!(["fanbox", "pixiv", "twitter"])
+    );
+    let mut expected_all = vec![ids["alice"], ids["bob"], ids["carol"], ids["dana"]];
+    expected_all.sort_unstable();
+    assert_eq!(ids_of(&all), expected_all);
+
+    let mut expected = vec![ids["alice"], ids["dana"]];
+    expected.sort_unstable();
+    assert_eq!(ids_of(&h.page("/artists?platform=pixiv").await), expected);
+    let mut expected = vec![ids["alice"], ids["carol"]];
+    expected.sort_unstable();
+    assert_eq!(ids_of(&h.page("/artists?platform=fanbox").await), expected);
+    assert_eq!(
+        ids_of(&h.page("/artists?platform=twitter").await),
+        [ids["bob"]]
+    );
+    let unknown = h.page("/artists?platform=unknown-platform").await;
+    assert!(ids_of(&unknown).is_empty());
+    assert_eq!(
+        unknown["platforms"],
+        serde_json::json!(["fanbox", "pixiv", "twitter"])
+    );
+
+    let mut expected = vec![ids["alice"], ids["carol"], ids["dana"]];
+    expected.sort_unstable();
+    assert_eq!(ids_of(&h.page("/artists?watched=yes").await), expected);
+    assert_eq!(ids_of(&h.page("/artists?watched=none").await), [ids["bob"]]);
+    assert_eq!(
+        ids_of(&h.page("/artists?watched=active").await),
+        [ids["alice"]]
+    );
+    assert_eq!(
+        ids_of(&h.page("/artists?watched=paused").await),
+        [ids["carol"]]
+    );
+    assert_eq!(
+        ids_of(&h.page("/artists?watched=mixed").await),
+        [ids["dana"]]
+    );
+
+    let mut expected = vec![ids["alice"], ids["carol"]];
+    expected.sort_unstable();
+    assert_eq!(
+        ids_of(&h.page("/artists?platform=fanbox&watched=yes").await),
+        expected
+    );
+    assert_eq!(
+        ids_of(&h.page("/artists?platform=fanbox&watched=active").await),
+        [ids["alice"]]
+    );
+    assert_eq!(
+        ids_of(&h.page("/artists?platform=fanbox&watched=paused").await),
+        [ids["carol"]]
+    );
+    assert_eq!(
+        ids_of(&h.page("/artists?q=ali&platform=fanbox").await),
+        [ids["alice"]]
+    );
+    assert!(ids_of(&h.page("/artists?q=ali&platform=twitter").await).is_empty());
+    assert_eq!(
+        ids_of(&h.page("/artists?q=Carol&watched=paused").await),
+        [ids["carol"]]
+    );
+    assert!(ids_of(&h.page("/artists?q=Carol&watched=active").await).is_empty());
+
+    // Paging keeps the active filters and never repeats a group.
+    let first = h.page("/artists?platform=fanbox&limit=1").await;
+    assert_eq!(first["artists"].as_array().unwrap().len(), 1);
+    let first_id = first["artists"][0]["id"].as_i64().unwrap();
+    let cursor = first["next_cursor"].as_i64().unwrap();
+    let second = h
+        .page(&format!("/artists?platform=fanbox&limit=1&cursor={cursor}"))
+        .await;
+    assert_eq!(second["artists"].as_array().unwrap().len(), 1);
+    assert_ne!(first_id, second["artists"][0]["id"].as_i64().unwrap());
+    assert!(second["next_cursor"].is_null());
+}
+
+#[tokio::test]
 async fn artist_archive_paginates_all_saved_posts_for_the_exact_author() {
     use nujijushi::db::{posts, queue};
 

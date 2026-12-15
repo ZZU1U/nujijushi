@@ -9,21 +9,27 @@
 }
 .artist-create .fieldrow { margin-bottom: 0; }
 
-.artist-index-list { list-style: none; margin: .65rem 0 0; padding: 0; }
+.artist-index-toolbar { margin-bottom: .4rem; }
+.artist-index-toolbar .post-search-input { flex: 1 1 15rem; min-width: 0; }
+.artist-index-toolbar select { width: auto; min-width: 0; max-width: 100%; }
+.artist-index-toolbar .artist-index-count { margin-inline-start: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.artist-index-list { list-style: none; margin: .3rem 0 0; padding: 0; }
 .artist-index-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 9rem;
   align-items: center;
-  gap: .3rem .8rem;
-  padding: .75rem 0;
+  gap: .2rem .65rem;
+  padding: .45rem .15rem;
   border-top: 1px solid var(--line);
   color: var(--text);
 }
 .artist-index-row:hover { background: var(--panel-2); text-decoration: none; }
 .artist-index-row:hover strong { text-decoration: underline; }
 .artist-index-main { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .45rem; min-width: 0; overflow-wrap: anywhere; }
-.artist-index-main strong { margin-right: .25rem; font-size: 1rem; }
+.artist-index-main strong { margin-right: .2rem; font-size: .95rem; }
 .artist-index-counts, .artist-index-state { text-align: right; font-variant-numeric: tabular-nums; }
+.artist-index-counts { font-size: .78rem; }
 .app-panel .artist-index-row { grid-template-columns: minmax(0, 1fr) auto; }
 .app-panel .artist-index-state { grid-area: 1 / 2; }
 .app-panel .artist-index-counts { grid-column: 1 / -1; text-align: left; }

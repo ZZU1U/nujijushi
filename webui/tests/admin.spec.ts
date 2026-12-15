@@ -457,6 +457,95 @@ test('an artist page merges a suggested same-name artist from its menu', async (
   }
 })
 
+test('the artists index filters by platform and watched source alongside search', async ({ page }) => {
+  const home = join(directory, 'artist-filter-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const importArtwork = async (title: string, meta: Record<string, unknown>) => {
+    const path = await gallery(title, [19])
+    await writeFile(join(path, 'post.json'), JSON.stringify({ id: title, title, ...meta }))
+    run('import', path)
+  }
+  await importArtwork('Filter Alice pixiv', {
+    artist: 'Filter Alice', source: 'pixiv', artist_id: 'filter-alice-pixiv', artist_url: 'https://example.com/filter-alice-pixiv',
+  })
+  await importArtwork('Filter Alice fanbox', {
+    artist: 'Filter Alice', source: 'fanbox', creatorId: 'filter-alice-fanbox', artist_url: 'https://example.com/filter-alice-fanbox',
+  })
+  await importArtwork('Filter Bob pixiv', {
+    artist: 'Filter Bob', source: 'pixiv', artist_id: 'filter-bob-pixiv', artist_url: 'https://example.com/filter-bob-pixiv',
+  })
+  await importArtwork('Filter Carol fanbox', {
+    artist: 'Filter Carol', source: 'fanbox', creatorId: 'filter-carol-fanbox', artist_url: 'https://example.com/filter-carol-fanbox',
+  })
+  const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+  const alice = Number(db.prepare("SELECT id FROM authors WHERE source_id = 'filter-alice-pixiv'").get()!.id)
+  const aliceFanbox = Number(db.prepare("SELECT id FROM authors WHERE source_id = 'filter-alice-fanbox'").get()!.id)
+  db.close()
+
+  const { child, url } = await startServer('', env)
+  try {
+    await page.goto(url + '/artists/' + alice)
+    await page.getByLabel('Token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    const session = await (await page.request.get(url + '/api/v1/session')).json() as { csrf: string }
+    const linked = await page.request.post(url + '/api/v1/artists/' + alice + '/accounts', {
+      form: { csrf: session.csrf, action: 'link', account_id: String(aliceFanbox) },
+    })
+    expect(linked.status()).toBe(200)
+    const watched = await page.request.post(url + '/api/v1/artists/' + alice + '/watches', {
+      form: { csrf: session.csrf, action: 'add', url: 'https://x.com/filter_alice/media' },
+    })
+    expect(watched.status()).toBe(200)
+
+    await page.goto(url + '/artists')
+    const rows = page.locator('[data-artist-row]')
+    const row = (name: string) => rows.filter({ hasText: name })
+    await expect(rows).toHaveCount(3)
+    await expect(page.getByRole('searchbox', { name: 'Search artists' })).toBeVisible()
+
+    // Pixiv includes Alice through her linked account and Bob on his own.
+    await page.getByLabel('Platform').selectOption('pixiv')
+    await expect(page).toHaveURL(url + '/artists?platform=pixiv')
+    await expect(rows).toHaveCount(2)
+    await expect(row('Filter Alice')).toBeVisible()
+    await expect(row('Filter Bob')).toBeVisible()
+    await expect(row('Filter Carol')).toHaveCount(0)
+
+    // FANBOX includes Alice too, proving the filter follows linked accounts.
+    await page.getByLabel('Platform').selectOption('fanbox')
+    await expect(page).toHaveURL(url + '/artists?platform=fanbox')
+    await expect(rows).toHaveCount(2)
+    await expect(row('Filter Alice')).toBeVisible()
+    await expect(row('Filter Carol')).toBeVisible()
+    await expect(row('Filter Bob')).toHaveCount(0)
+
+    await page.getByLabel('Platform').selectOption('')
+    await page.getByLabel('Watched sources').selectOption({ label: 'Has watched source' })
+    await expect(page).toHaveURL(url + '/artists?watched=yes')
+    await expect(rows).toHaveCount(1)
+    await expect(row('Filter Alice')).toBeVisible()
+
+    await page.getByLabel('Watched sources').selectOption({ label: 'No watched source' })
+    await expect(page).toHaveURL(url + '/artists?watched=none')
+    await expect(rows).toHaveCount(2)
+    await expect(row('Filter Bob')).toBeVisible()
+    await expect(row('Filter Carol')).toBeVisible()
+
+    // Full-text search combines with the active filter.
+    await page.getByRole('searchbox', { name: 'Search artists' }).fill('Alice')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await expect(page).toHaveURL(url + '/artists?q=Alice&watched=none')
+    await expect(rows).toHaveCount(0)
+    await page.getByRole('link', { name: 'Clear', exact: true }).click()
+    await expect(page).toHaveURL(url + '/artists')
+    await expect(rows).toHaveCount(3)
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('users can be searched by name, handle or id', async ({ page }) => {
   const user = (tg_id: number, label: string) => ({
     tg_id, label, role: 'guest', db_role: 'guest', archived: 0, pushed: 0, sent: 0,

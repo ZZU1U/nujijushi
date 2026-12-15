@@ -489,7 +489,11 @@ pub(crate) fn merge_candidates(
         ids.dedup();
         ids
     } else {
-        index(conn, query, None, limit + 2)?
+        let filter = ArtistIndexFilter {
+            search: query.to_owned(),
+            ..Default::default()
+        };
+        index(conn, &filter, None, limit + 2)?
             .into_iter()
             .map(|row| row.id)
             .filter(|id| *id != owner_id)
@@ -716,11 +720,21 @@ pub(crate) struct ArtistIndexRow {
     pub watch_state: &'static str,
 }
 
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArtistIndexFilter {
+    pub search: String,
+    /// Only artists with at least one account on this platform.
+    pub platform: String,
+    /// "yes" (has any watched source), "none", or one of the watch states
+    /// "active", "paused" and "mixed". Empty or unknown values don't filter.
+    pub watched: String,
+}
+
 /// Page the representative IDs *before* expanding the matching groups. A hit
 /// on any alias includes the entire artist, even at a one-row page boundary.
 pub(crate) fn index(
     conn: &Connection,
-    search: &str,
+    filter: &ArtistIndexFilter,
     cursor: Option<i64>,
     limit: i64,
 ) -> Result<Vec<ArtistIndexRow>> {
@@ -739,7 +753,7 @@ pub(crate) fn index(
         "(gm.group_id IS NULL OR owner.author_id = a.id)".into(),
     ];
     let mut values: Vec<Value> = Vec::new();
-    let query = search.trim();
+    let query = filter.search.trim();
     if !query.is_empty() {
         let like = dialect.like();
         let escape = dialect.like_escape();
@@ -757,6 +771,51 @@ pub(crate) fn index(
                   OR alias.url {like} ?1 {escape} OR ap.name {like} ?1 {escape}
                   OR w.name {like} ?1 {escape} OR w.url {like} ?1 {escape})"
         ));
+    }
+    let platform = filter.platform.trim();
+    if !platform.is_empty() {
+        values.push(Value::Text(platform.to_owned()));
+        clauses.push(format!(
+            "a.id IN (SELECT pi.artist_id FROM artist_identities pi
+                       JOIN authors account ON account.id = pi.author_id
+                       WHERE account.source = ?{})",
+            values.len()
+        ));
+    }
+    let watched_has = |enabled: Option<bool>| {
+        let enabled_sql = match enabled {
+            Some(true) => " AND w.enabled = 1",
+            Some(false) => " AND w.enabled = 0",
+            None => "",
+        };
+        format!(
+            "SELECT 1 FROM artist_identities wi
+               JOIN watched_sources w ON w.author_id = wi.author_id
+               WHERE wi.artist_id = a.id{enabled_sql}"
+        )
+    };
+    let watched = match filter.watched.trim() {
+        "yes" => Some(format!("EXISTS ({})", watched_has(None))),
+        "none" => Some(format!("NOT EXISTS ({})", watched_has(None))),
+        "active" => Some(format!(
+            "EXISTS ({}) AND NOT EXISTS ({})",
+            watched_has(Some(true)),
+            watched_has(Some(false))
+        )),
+        "paused" => Some(format!(
+            "EXISTS ({}) AND NOT EXISTS ({})",
+            watched_has(Some(false)),
+            watched_has(Some(true))
+        )),
+        "mixed" => Some(format!(
+            "EXISTS ({}) AND EXISTS ({})",
+            watched_has(Some(true)),
+            watched_has(Some(false))
+        )),
+        _ => None,
+    };
+    if let Some(watched) = watched {
+        clauses.push(watched);
     }
     if let Some(cursor) = cursor {
         values.push(Value::Integer(cursor));
@@ -827,6 +886,15 @@ pub(crate) fn index(
         };
     }
     Ok(artists)
+}
+
+/// Platforms that have at least one identified account, for the index filter.
+pub(crate) fn platforms(conn: &Connection) -> Result<Vec<String>> {
+    let identified = identified_sql(conn.dialect(), "a.source", "a.source_id");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT DISTINCT a.source FROM authors a WHERE {identified} ORDER BY a.source"
+    ))?;
+    stmt.query_map([], |row| row.get(0))?.collect()
 }
 
 #[cfg(test)]

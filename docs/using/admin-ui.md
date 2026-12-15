@@ -74,7 +74,7 @@ When `[import] create_saved_post = false`, the queue options disappear. An impor
 
 ## Artists
 
-**Artists** lists one row per artist, whether created by hand or built from imported accounts, with all linked accounts combined. Search by artist name, account name or handle, platform, account id, profile URL or watched-feed name; a linked group matches once, however you find it. Each row shows the combined saved posts and source records, the distinct platforms, how many feeds watch the artist, and whether those feeds are watching, paused or mixed. Open a row for the artist's archive page with saved posts, source records, linked accounts, shared tags and watched feeds.
+**Artists** lists one row per artist, whether created by hand or built from imported accounts, with all linked accounts combined, in a compact toolbar and list like Posts and Jobs. Search by artist name, account name or handle, platform, account id, profile URL or watched-feed name; a linked group matches once, however you find it. **Platform** shows only artists with at least one linked account on that platform, and **Watched sources** filters by **Has watched source**, **Watching**, **Paused**, **Mixed** or **No watched source**. The filters combine with each other and with search, and **Clear** resets them. Each row shows the combined saved posts and source records, the distinct platforms, how many feeds watch the artist, and whether those feeds are watching, paused or mixed. Open a row for the artist's archive page with saved posts, source records, linked accounts, shared tags and watched feeds.
 
 ### Artist profile
 

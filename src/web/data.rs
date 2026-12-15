@@ -268,6 +268,8 @@ pub(super) struct ArtistIndexPage {
     pub artists: Vec<ArtistIndexView>,
     pub unassigned: Vec<WatchView>,
     pub next_cursor: Option<i64>,
+    /// Account platforms available to the "has platform" filter.
+    pub platforms: Vec<String>,
 }
 
 #[derive(Serialize)]

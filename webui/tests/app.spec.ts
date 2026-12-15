@@ -720,6 +720,62 @@ test('the Artists tab creates a manual artist and adds a source without a name',
   }
 })
 
+test('the Artists tab filters by platform and watched source', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const home = join(directory, 'artist-filter-app')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const importArtwork = async (title: string, meta: Record<string, unknown>) => {
+    const path = join(directory, title.replaceAll(' ', '-'))
+    await mkdir(path)
+    await writeFile(join(path, 'piece.png'), png(80))
+    await writeFile(join(path, 'post.json'), JSON.stringify({ id: title, title, ...meta }))
+    run('import', path)
+  }
+  await importArtwork('Mobile Filter Alice', {
+    artist: 'Mobile Filter Alice', source: 'pixiv', artist_id: 'mobile-filter-alice',
+  })
+  await importArtwork('Mobile Filter Bob', {
+    artist: 'Mobile Filter Bob', source: 'fanbox', creatorId: 'mobile-filter-bob',
+  })
+  const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+  try {
+    const alice = Number(db.prepare("SELECT id FROM authors WHERE source_id = 'mobile-filter-alice'").get()!.id)
+    db.prepare("INSERT INTO watched_sources (name, url, initial_batch, author_id) VALUES (?, ?, 10, ?)")
+      .run('Mobile feed', 'https://x.com/mobile_filter_alice/media', alice)
+  } finally {
+    db.close()
+  }
+
+  const { child, url } = await startServer('', env)
+  try {
+    await stubTelegram(page, telegramInitData(1))
+    await page.goto(url + '/app/artists')
+    const rows = page.locator('[data-artist-row]')
+    await expect(rows).toHaveCount(2)
+    await page.getByRole('button', { name: 'Filters', exact: true }).click()
+    const panel = page.getByRole('region', { name: 'Artist filters' })
+    await expect(panel).toBeVisible()
+    await panel.getByRole('button', { name: 'FANBOX', exact: true }).click()
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText('Mobile Filter Bob')
+    await panel.getByRole('button', { name: 'No watched source', exact: true }).click()
+    await expect(rows).toHaveCount(1)
+    await panel.getByRole('button', { name: 'Has watched source', exact: true }).click()
+    await expect(rows).toHaveCount(0)
+    await expect(page.getByText('No artists match these filters.')).toBeVisible()
+    await page.getByRole('button', { name: 'Clear filters', exact: true }).click()
+    await expect(rows).toHaveCount(2)
+    await page.getByRole('searchbox', { name: 'Search artists' }).fill('Bob')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText('Mobile Filter Bob')
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('saving post details and tags refreshes the open caption in place', async ({ page }) => {
   const template = join(directory, 'post-caption.j2')
   await writeFile(template, '{{ post.title }}\n{{ post.description }}\n{{ hashtags }}')

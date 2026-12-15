@@ -482,8 +482,12 @@ fn assert_artist_archive(
         .find(|watch| watch.url == watch_url)
         .expect("stored watch");
     assert_eq!(owned.author_id, Some(artist.id));
+    let smoke = || artists::ArtistIndexFilter {
+        search: "Smoke".into(),
+        ..Default::default()
+    };
     let indexed = |conn: &sql::Connection<'_>| -> Result<_> {
-        Ok(artists::index(conn, "Smoke", None, 60)?
+        Ok(artists::index(conn, &smoke(), None, 60)?
             .into_iter()
             .find(|row| row.id == artist.id)
             .expect("indexed artist"))
@@ -502,9 +506,9 @@ fn assert_artist_archive(
     // The index cursor pages accounts newest first. The fixture seeds several
     // other "Smoke"-named accounts (the exact-identity variants), so the row
     // after the cursor only has to be strictly older than the cursor.
-    let newest = artists::index(conn, "Smoke", None, 1)?;
+    let newest = artists::index(conn, &smoke(), None, 1)?;
     assert_eq!(newest[0].id, second_author.id);
-    let older = artists::index(conn, "Smoke", Some(second_author.id), 1)?;
+    let older = artists::index(conn, &smoke(), Some(second_author.id), 1)?;
     assert!(!older.is_empty(), "a page remains after the newest account");
     assert!(
         older[0].id < second_author.id,
