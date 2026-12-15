@@ -1,7 +1,7 @@
 //! Persistent image fingerprints, candidate matches, and moderation dismissals.
 
 use crate::db::sql::types::Value;
-use crate::db::sql::{Connection, OptionalExtension, params, params_from_iter};
+use crate::db::sql::{Connection, OptionalExtension, in_list, params, params_from_iter};
 
 use crate::error::Result;
 
@@ -359,6 +359,57 @@ pub fn pairs(conn: &Connection, offset: i64) -> Result<Vec<(i64, i64)>> {
     .collect::<Result<_>>()
 }
 
+/// How many distinct matching post pairs connect each other artist to one of
+/// `account_ids`. Uses the same exact hashes, fingerprints and dismissals as
+/// duplicate review, so a dismissed match or a pair already in this group
+/// never proposes a merge.
+pub(crate) fn artist_match_counts(
+    conn: &Connection,
+    account_ids: &[i64],
+) -> Result<Vec<(i64, i64)>> {
+    if account_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = in_list(1, account_ids.len());
+    let sql = format!(
+        "{exact}
+         SELECT i.artist_id, COUNT(*)
+         FROM (
+             SELECT DISTINCT m.left_post_id, m.right_post_id,
+                    lp.author_id AS left_author, rp.author_id AS right_author
+             FROM (
+                 SELECT left_post_id, right_post_id FROM duplicate_matches
+                 UNION ALL
+                 SELECT left_post_id, right_post_id FROM exact
+             ) m
+             JOIN posts lp ON lp.id = m.left_post_id
+             JOIN posts rp ON rp.id = m.right_post_id
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM duplicate_dismissals d
+                 WHERE d.left_post_id = m.left_post_id AND d.right_post_id = m.right_post_id
+             ) AND (
+                 (lp.author_id IN {list} AND rp.author_id IS NOT NULL
+                    AND rp.author_id NOT IN {list})
+                 OR (rp.author_id IN {list} AND lp.author_id IS NOT NULL
+                    AND lp.author_id NOT IN {list})
+             )
+         ) pairs
+         JOIN artist_identities i ON i.author_id = CASE
+             WHEN pairs.left_author IN {list} THEN pairs.right_author
+             ELSE pairs.left_author
+         END
+         GROUP BY i.artist_id",
+        exact = exact_matches(conn),
+        list = list
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let values = account_ids.iter().copied().map(Value::Integer);
+    stmt.query_map(params_from_iter(values), |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+    })?
+    .collect()
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct Evidence {
     pub left_hash: String,
@@ -641,5 +692,52 @@ mod tests {
         })
         .unwrap();
         assert_eq!(matches(), 1, "only the matched blob's rule is consulted");
+    }
+
+    #[test]
+    fn artist_match_counts_links_groups_through_live_and_fingerprint_matches() {
+        let db = fixture(
+            "INSERT INTO authors (id, source, source_id, created_at) VALUES
+                 (1, 'pixiv', 'a', ''), (2, 'twitter', 'b', ''),
+                 (3, 'fanbox', 'c', ''), (4, 'local', 'd', ''), (5, 'danbooru', 'e', '');
+             INSERT INTO artist_groups (id) VALUES (100);
+             INSERT INTO artist_group_members (author_id, group_id) VALUES (1, 100), (2, 100);
+             INSERT INTO artist_group_owners (group_id, author_id) VALUES (100, 1);
+             INSERT INTO posts (id, source, source_id, author_id, imported_at, updated_at) VALUES
+                 (1, 'pixiv', 'p1', 1, '', ''), (2, 'twitter', 'p2', 2, '', ''),
+                 (3, 'fanbox', 'p3', 3, '', ''), (4, 'local', 'p4', 4, '', ''),
+                 (5, 'danbooru', 'p5', 5, '', ''), (6, 'pixiv', 'p6', 1, '', ''),
+                 (7, 'local', 'p7', 4, '', '');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                 ('shared', 'png', 1, ''), ('unique-b', 'png', 1, ''),
+                 ('unique-d', 'png', 1, ''), ('unique-e', 'png', 1, '');
+             INSERT INTO media (id, post_id, ordinal, blob_hash) VALUES
+                 (1, 1, 0, 'shared'), (2, 2, 0, 'shared'), (3, 3, 0, 'shared'),
+                 (4, 4, 0, 'unique-d'), (5, 5, 0, 'unique-e'),
+                 (6, 6, 0, 'unique-b'), (7, 7, 0, 'unique-d');
+             INSERT INTO duplicate_matches
+                 (left_media_id, right_media_id, left_post_id, right_post_id, distance)
+                 VALUES (1, 3, 1, 3, 2), (6, 7, 6, 7, 1);
+             INSERT INTO duplicate_dismissals (left_post_id, right_post_id) VALUES (6, 7);",
+        );
+        db.with(|conn| {
+            // Posts 1 and 2 share 'shared' with post 3 (two distinct pairs
+            // across the group boundary). Their shared image within the group
+            // is ignored, and the fingerprint row repeats the exact match
+            // between posts 1 and 3 without double counting it.
+            assert_eq!(artist_match_counts(conn, &[1, 2])?, [(3, 2)]);
+            // From the solo artist's side the whole first group is one artist.
+            assert_eq!(artist_match_counts(conn, &[3])?, [(1, 2)]);
+            // No other artist shares anything with the unrelated or anonymous
+            // accounts, and a dismissed fingerprint pair stays dismissed.
+            assert!(artist_match_counts(conn, &[4])?.is_empty());
+            assert!(artist_match_counts(conn, &[5])?.is_empty());
+            assert!(artist_match_counts(conn, &[])?.is_empty());
+            // An authorless post is never suggested as another artist.
+            conn.execute("UPDATE posts SET author_id = NULL WHERE id = 3", [])?;
+            assert!(artist_match_counts(conn, &[1, 2])?.is_empty());
+            Ok(())
+        })
+        .unwrap();
     }
 }

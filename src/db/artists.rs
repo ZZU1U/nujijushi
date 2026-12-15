@@ -2,11 +2,16 @@
 
 pub(crate) mod profile;
 
+use std::collections::{HashMap, HashSet};
+
 use crate::error::{Error, Result};
 use crate::model::{Author, PostCard};
 use crate::source::PostAuthor;
 
-use super::sql::{Connection, Dialect, OptionalExtension, Row, TransactionBehavior, Value, params};
+use super::sql::{
+    Connection, Dialect, OptionalExtension, Row, TransactionBehavior, Value, in_list, params,
+    params_from_iter,
+};
 
 pub(crate) const MAX_ACCOUNTS: usize = 16;
 /// Source namespace for artists created by hand in the WebUI. Imports never
@@ -291,6 +296,301 @@ pub(crate) fn unlink_account(conn: &mut Connection, artist_id: i64, account_id: 
             [account_id],
         )?;
         Ok(())
+    })
+}
+
+/// One other artist proposed for merging, with the evidence that made it a
+/// suggestion. `same_name` and `matching_artwork` are zero/false for search
+/// results that matched by handle, platform or account id instead.
+pub(crate) struct MergeCandidate {
+    pub id: i64,
+    pub name: String,
+    pub sources: Vec<String>,
+    pub accounts: i64,
+    pub saved: i64,
+    pub matching_artwork: i64,
+    pub same_name: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct MergeOutcome {
+    pub artist_id: i64,
+    pub accounts: i64,
+    pub name: String,
+}
+
+fn name_token(text: &str) -> Option<String> {
+    let collapsed = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    (!collapsed.is_empty()).then_some(collapsed)
+}
+
+fn add_name_tokens(tokens: &mut HashSet<String>, name: Option<&str>, handle: Option<&str>) {
+    if let Some(token) = name.and_then(name_token) {
+        tokens.insert(token);
+    }
+    if let Some(token) = handle
+        .map(|handle| handle.trim().trim_start_matches('@'))
+        .and_then(name_token)
+    {
+        tokens.insert(token);
+    }
+}
+
+struct MergeSummary {
+    name: String,
+    sources: Vec<String>,
+    accounts: i64,
+    saved: i64,
+}
+
+/// The visible name, platforms and sizes of specific artist representatives.
+fn merge_summaries(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, MergeSummary>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let list = in_list(1, ids.len());
+    let sql = format!(
+        "SELECT i.artist_id, a.source, rep.name AS rep_name, rep.handle AS rep_handle,
+                ap.name AS profile_name,
+                (SELECT COUNT(*) FROM posts p WHERE p.author_id = a.id) AS saved
+         FROM artist_identities i
+         JOIN authors a ON a.id = i.author_id
+         JOIN authors rep ON rep.id = i.artist_id
+         LEFT JOIN artist_profiles ap ON ap.author_id = i.artist_id
+         WHERE i.artist_id IN {list}
+         ORDER BY i.artist_id, a.id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(ids.iter().copied()), |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, i64>(5)?,
+        ))
+    })?;
+    let mut summaries: HashMap<i64, MergeSummary> = HashMap::new();
+    for row in rows {
+        let (id, platform, rep_name, rep_handle, profile_name, saved) = row?;
+        let summary = summaries.entry(id).or_insert_with(|| MergeSummary {
+            name: profile_name
+                .or(rep_name)
+                .or(rep_handle)
+                .unwrap_or_else(|| "unknown artist".into()),
+            sources: Vec::new(),
+            accounts: 0,
+            saved: 0,
+        });
+        summary.accounts += 1;
+        summary.saved += saved;
+        if !summary.sources.contains(&platform) {
+            summary.sources.push(platform);
+        }
+    }
+    Ok(summaries)
+}
+
+/// Other artists that share a profile/account name or handle with this group.
+fn same_name_artists(
+    conn: &Connection,
+    owner_id: i64,
+    own_tokens: &HashSet<String>,
+) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT i.artist_id, a.name, a.handle, ap.name AS profile_name
+         FROM artist_identities i
+         JOIN authors a ON a.id = i.author_id
+         LEFT JOIN artist_profiles ap ON ap.author_id = i.artist_id
+         WHERE i.artist_id <> ?1",
+    )?;
+    let rows = stmt.query_map([owner_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let mut found = HashSet::new();
+    for row in rows {
+        let (id, account_name, handle, profile_name) = row?;
+        if found.contains(&id) {
+            continue;
+        }
+        let mut tokens = HashSet::new();
+        add_name_tokens(
+            &mut tokens,
+            profile_name.as_deref().or(account_name.as_deref()),
+            handle.as_deref(),
+        );
+        if account_name.as_deref() != profile_name.as_deref()
+            && let Some(token) = account_name.as_deref().and_then(name_token)
+        {
+            tokens.insert(token);
+        }
+        if tokens.iter().any(|token| own_tokens.contains(token)) {
+            found.insert(id);
+        }
+    }
+    Ok(found)
+}
+
+/// Suggested artists to merge into the opened artist. Without a query they
+/// share a name/handle or matched artwork (ordered by matching pairs); with a
+/// query they are found through the same artist search as the Artists index.
+pub(crate) fn merge_candidates(
+    conn: &Connection,
+    account_id: i64,
+    search: &str,
+    limit: i64,
+) -> Result<Vec<MergeCandidate>> {
+    get(conn, account_id)?;
+    let profile = profile::load(conn, account_id)?;
+    let owner_id = profile.artist_id;
+    let owner = get(conn, owner_id)?;
+    let members = accounts(conn, &owner)?;
+    let member_ids: Vec<i64> = members.iter().map(|member| member.id).collect();
+
+    let mut own_tokens = HashSet::new();
+    if let Some(token) = profile.name.as_deref().and_then(name_token) {
+        own_tokens.insert(token);
+    }
+    if let Some(token) = name_token(&owner.display()) {
+        own_tokens.insert(token);
+    }
+    for member in &members {
+        add_name_tokens(
+            &mut own_tokens,
+            member.name.as_deref(),
+            member.handle.as_deref(),
+        );
+    }
+    let same_name = same_name_artists(conn, owner_id, &own_tokens)?;
+    let counts: HashMap<i64, i64> = super::duplicates::artist_match_counts(conn, &member_ids)?
+        .into_iter()
+        .filter(|(id, _)| *id != owner_id)
+        .collect();
+
+    let limit = limit.clamp(1, 50);
+    let query = search.trim();
+    let ids: Vec<i64> = if query.is_empty() {
+        let mut ids: Vec<i64> = counts
+            .keys()
+            .copied()
+            .chain(same_name.iter().copied())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    } else {
+        index(conn, query, None, limit + 2)?
+            .into_iter()
+            .map(|row| row.id)
+            .filter(|id| *id != owner_id)
+            .take(limit as usize)
+            .collect()
+    };
+    let summaries = merge_summaries(conn, &ids)?;
+    let mut candidates: Vec<MergeCandidate> = ids
+        .iter()
+        .filter_map(|id| {
+            summaries.get(id).map(|summary| MergeCandidate {
+                id: *id,
+                name: summary.name.clone(),
+                sources: summary.sources.clone(),
+                accounts: summary.accounts,
+                saved: summary.saved,
+                matching_artwork: counts.get(id).copied().unwrap_or(0),
+                same_name: same_name.contains(id),
+            })
+        })
+        .collect();
+    if query.is_empty() {
+        candidates.sort_by(|left, right| {
+            right
+                .matching_artwork
+                .cmp(&left.matching_artwork)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+                .then(left.id.cmp(&right.id))
+        });
+        candidates.truncate(limit as usize);
+    }
+    Ok(candidates)
+}
+
+/// Link every account of another artist into this artist's group. The opened
+/// artist keeps its profile and tags; the moved accounts keep their own
+/// dormant profile rows, so unlinking them later restores their original
+/// identity. No posts, queues, watches or storage paths change.
+pub(crate) fn merge_artist(
+    conn: &mut Connection,
+    artist_id: i64,
+    other_artist_id: i64,
+) -> Result<MergeOutcome> {
+    locked_mutation(conn, |conn| {
+        get(conn, artist_id)?;
+        get(conn, other_artist_id)?;
+        let target_id = profile::load(conn, artist_id)?.artist_id;
+        let source_id = profile::load(conn, other_artist_id)?.artist_id;
+        if target_id == source_id {
+            return Err(Error::invalid(
+                "These artists are already in the same group",
+            ));
+        }
+        let target = get(conn, target_id)?;
+        let source = get(conn, source_id)?;
+        let target_accounts = accounts(conn, &target)?;
+        let source_accounts = accounts(conn, &source)?;
+        if target_accounts.len() + source_accounts.len() > MAX_ACCOUNTS {
+            return Err(Error::invalid(format!(
+                "Merging these artists would exceed the {MAX_ACCOUNTS}-account limit for one artist"
+            )));
+        }
+        let group = match group_id(conn, target.id)? {
+            Some(group) => group,
+            None => {
+                let create = match conn.dialect() {
+                    Dialect::MySql => "INSERT INTO artist_groups () VALUES () RETURNING id",
+                    _ => "INSERT INTO artist_groups DEFAULT VALUES RETURNING id",
+                };
+                let group = conn.insert_returning_id(create, [])?;
+                insert_member(conn, target.id, group)?;
+                conn.execute(
+                    "INSERT INTO artist_group_owners (group_id, author_id) VALUES (?1, ?2)",
+                    [group, target.id],
+                )?;
+                group
+            }
+        };
+        let source_group = group_id(conn, source.id)?;
+        for account in &source_accounts {
+            let moved = conn.execute(
+                "UPDATE artist_group_members SET group_id = ?1 WHERE author_id = ?2",
+                [group, account.id],
+            )?;
+            if moved == 0 {
+                insert_member(conn, account.id, group)?;
+            }
+        }
+        if let Some(source_group) = source_group
+            && source_group != group
+        {
+            conn.execute("DELETE FROM artist_groups WHERE id = ?1", [source_group])?;
+        }
+        let name = profile::load(conn, target.id)?
+            .name
+            .unwrap_or_else(|| target.display());
+        Ok(MergeOutcome {
+            artist_id: target.id,
+            accounts: source_accounts.len() as i64,
+            name,
+        })
     })
 }
 
@@ -635,6 +935,94 @@ mod tests {
                 saved_with_filter(conn, &[], &PostFilter::default(), None)?.is_empty(),
                 "an empty group must not widen the feed"
             );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn merge_artist_keeps_the_opened_profile_and_leaves_the_source_dormant() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.with(|conn| {
+            let target = create_manual(conn, "Target")?;
+            let first = create_manual(conn, "Source")?;
+            let second = create_manual(conn, "Source alt")?;
+            let unrelated = create_manual(conn, "Unrelated")?;
+            link_account(conn, first, second)?;
+            profile::save(conn, target, "Curated", "", profile::MainSource::Default)?;
+            profile::save(
+                conn,
+                first,
+                "Source profile",
+                "",
+                profile::MainSource::Default,
+            )?;
+            profile::save(
+                conn,
+                unrelated,
+                "Unrelated profile",
+                "",
+                profile::MainSource::Default,
+            )?;
+
+            // The candidate may be any account of its group; its whole group
+            // joins the opened artist, which keeps its own profile.
+            let outcome = merge_artist(conn, target, second)?;
+            assert_eq!(outcome.artist_id, target);
+            assert_eq!(outcome.accounts, 2);
+            assert_eq!(outcome.name, "Curated");
+            assert_eq!(
+                accounts(conn, &get(conn, target)?)?
+                    .iter()
+                    .map(|account| account.id)
+                    .collect::<Vec<_>>(),
+                [target, first, second]
+            );
+            for id in [target, first, second] {
+                assert_eq!(profile::load(conn, id)?.artist_id, target);
+            }
+            // While merged, every alias reads the opened artist's profile.
+            assert_eq!(profile::load(conn, first)?.name.as_deref(), Some("Curated"));
+            let groups: i64 =
+                conn.query_row("SELECT COUNT(*) FROM artist_groups", [], |row| row.get(0))?;
+            assert_eq!(groups, 1, "the source group is removed after moving");
+            assert_eq!(accounts(conn, &get(conn, unrelated)?)?.len(), 1);
+            assert!(matches!(
+                merge_artist(conn, target, second),
+                Err(Error::Invalid(_))
+            ));
+            assert!(matches!(
+                merge_artist(conn, target, target),
+                Err(Error::Invalid(_))
+            ));
+
+            // Unlinking the moved account restores its own dormant profile.
+            unlink_account(conn, target, first)?;
+            assert_eq!(profile::load(conn, first)?.artist_id, first);
+            assert_eq!(
+                profile::load(conn, first)?.name.as_deref(),
+                Some("Source profile")
+            );
+            assert_eq!(accounts(conn, &get(conn, target)?)?.len(), 2);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn merge_artist_refuses_to_exceed_the_account_limit() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.with(|conn| {
+            let target = create_manual(conn, "Target")?;
+            for number in 0..15 {
+                let account = create_manual(conn, &format!("Account {number}"))?;
+                link_account(conn, target, account)?;
+            }
+            let other = create_manual(conn, "Other")?;
+            let err = merge_artist(conn, target, other).unwrap_err().to_string();
+            assert!(err.contains("16-account limit"), "{err}");
+            assert_eq!(accounts(conn, &get(conn, target)?)?.len(), 16);
+            assert_eq!(profile::load(conn, other)?.artist_id, other);
             Ok(())
         })
         .unwrap();

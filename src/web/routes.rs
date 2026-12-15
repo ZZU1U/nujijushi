@@ -71,6 +71,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/artists/{id}/tags", post(artist_tags_action))
         .route("/artists/{id}/watches", post(artist_watches_action))
         .route(
+            "/artists/{id}/merge",
+            get(artist_merge_candidates).post(artist_merge_action),
+        )
+        .route(
             "/artists/{id}/accounts",
             get(artist_account_search).post(artist_account_action),
         )
@@ -1470,6 +1474,101 @@ struct ArtistAccountQuery {
 #[derive(serde::Serialize)]
 struct ArtistAccountMatches {
     accounts: Vec<ArtistView>,
+}
+
+#[derive(serde::Serialize)]
+struct ArtistMergeCandidateView {
+    id: i64,
+    name: String,
+    sources: Vec<String>,
+    accounts: i64,
+    saved: i64,
+    matching_artwork: i64,
+    same_name: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ArtistMergeView {
+    candidates: Vec<ArtistMergeCandidateView>,
+    remaining_accounts: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistMergeQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn artist_merge_candidates(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Query(query): Query<ArtistMergeQuery>,
+) -> WebResult<Json<ArtistMergeView>> {
+    let search = query.q.trim().to_string();
+    let limit = if search.is_empty() { 12 } else { 20 };
+    let view = ws
+        .app
+        .db
+        .call(move |conn| {
+            artist_db::get(conn, id)?;
+            let profile = artist_db::profile::load(conn, id)?;
+            let owner = artist_db::get(conn, profile.artist_id)?;
+            let account_count = artist_db::accounts(conn, &owner)?.len() as i64;
+            let candidates = artist_db::merge_candidates(conn, id, &search, limit)?;
+            Ok(ArtistMergeView {
+                candidates: candidates
+                    .into_iter()
+                    .map(|candidate| ArtistMergeCandidateView {
+                        id: candidate.id,
+                        name: candidate.name,
+                        sources: candidate.sources,
+                        accounts: candidate.accounts,
+                        saved: candidate.saved,
+                        matching_artwork: candidate.matching_artwork,
+                        same_name: candidate.same_name,
+                    })
+                    .collect(),
+                remaining_accounts: (artist_db::MAX_ACCOUNTS as i64 - account_count).max(0),
+            })
+        })
+        .await?;
+    Ok(Json(view))
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistMergeForm {
+    #[serde(default)]
+    csrf: String,
+    artist_id: i64,
+    #[serde(default)]
+    view: ArtistArchiveView,
+}
+
+async fn artist_merge_action(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Form(form): Form<ArtistMergeForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let outcome = ws
+        .app
+        .db
+        .call(move |conn| artist_db::merge_artist(conn, id, form.artist_id))
+        .await?;
+    let accounts = if outcome.accounts == 1 {
+        "1 account".to_string()
+    } else {
+        format!("{} accounts", outcome.accounts)
+    };
+    let message = format!("Merged {accounts} into {}", outcome.name);
+    let query = match form.view {
+        ArtistArchiveView::Saved => "",
+        ArtistArchiveView::Sources => "?view=sources",
+    };
+    Ok(action_result(
+        &format!("/artists/{}{query}", outcome.artist_id),
+        &message,
+    ))
 }
 
 async fn artist_account_search(

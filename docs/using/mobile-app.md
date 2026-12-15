@@ -58,6 +58,7 @@ Admins can open an artist from **Artists** or tap **Artist archive** on a post t
 * **Edit profile** sets the shared **Artist name** shown in Browse and captions. Leave it blank to use the original name. **Private description** is for admins only. Under **Caption link**, choose a main source from the artist's accounts or watched feeds, then tap **Save profile**. With no main source, captions use the [configured gallery link](captions.md#artist-links) or plain text.
 * **Artist tags** works for manual and imported artists alike. Enter comma-separated tags and tap **Save artist tags**. Existing and future posts across all linked accounts inherit them. Save an empty list to clear them.
 * For supported accounts, **From imported artwork** offers **Watch** or **Attach watch** without retyping the feed URL. You can also add a feed in **Watched sources**. Feeds check independently. Watching a feed doesn't link its imported account automatically.
+* **Merge artist** suggests other artists by matching names or previously found matching drawings, or find one by search, then merge all of its accounts into this artist in one tap. The opened artist keeps its profile and tags, and accounts can be unlinked later.
 
 ## Jobs
 

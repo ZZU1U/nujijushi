@@ -8343,6 +8343,288 @@ async fn artist_page_quick_watch_uses_supported_account_profiles() {
 }
 
 #[tokio::test]
+async fn artist_merge_suggests_by_name_or_artwork_and_joins_whole_artists() {
+    use std::collections::HashMap;
+
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let state = &h.state;
+    let fixture: HashMap<&'static str, (i64, i64)> = h
+        .state
+        .db
+        .with(|conn| -> nujijushi::error::Result<_> {
+            let mut make = |source: &str,
+                            source_id: &str,
+                            account: &str,
+                            name: &str,
+                            bytes: &[u8]|
+             -> nujijushi::error::Result<(i64, i64)> {
+                let mut post = NormalizedPost::new(source, source_id);
+                post.title = Some(format!("{name} artwork"));
+                post.author = Some(PostAuthor {
+                    source_id: account.into(),
+                    name: Some(name.into()),
+                    handle: None,
+                    url: None,
+                });
+                let blob = state.blobs.ingest_bytes(bytes, "png")?;
+                let media = vec![NewMedia {
+                    blob_hash: blob.hash,
+                    ext: blob.ext,
+                    mime: None,
+                    width: blob.width,
+                    height: blob.height,
+                    bytes: blob.bytes,
+                    is_video: false,
+                    poster_hash: None,
+                    sensitive: false,
+                    meta_json: None,
+                }];
+                let (post_id, _) = posts::upsert(conn, &post, &media)?;
+                let author = posts::get(conn, post_id)?.author.expect("artist");
+                Ok((post_id, author.id))
+            };
+            Ok([
+                (
+                    "pixiv",
+                    make(
+                        "pixiv",
+                        "merge-a",
+                        "pixiv-a",
+                        "Twin Artist",
+                        b"shared merge artwork",
+                    )?,
+                ),
+                (
+                    "twitter",
+                    make(
+                        "twitter",
+                        "merge-b",
+                        "twitter-b",
+                        "Twin Artist",
+                        b"twitter-only artwork",
+                    )?,
+                ),
+                (
+                    "fanbox",
+                    make(
+                        "fanbox",
+                        "merge-c",
+                        "fanbox-c",
+                        "Other Name",
+                        b"shared merge artwork",
+                    )?,
+                ),
+                (
+                    "local",
+                    make(
+                        "local",
+                        "merge-d",
+                        "local-d",
+                        "Unrelated Artist",
+                        b"unrelated artwork",
+                    )?,
+                ),
+            ]
+            .into_iter()
+            .collect())
+        })
+        .unwrap();
+    let (_, a) = fixture["pixiv"];
+    let (_, b) = fixture["twitter"];
+    let (_, c) = fixture["fanbox"];
+    let (_, d) = fixture["local"];
+
+    // The shared image was never fingerprinted; exact matches still find it.
+    let candidates_page = h.page(&format!("/artists/{a}/merge")).await;
+    assert_eq!(candidates_page["remaining_accounts"], 15);
+    let candidates = candidates_page["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    let by_id = |id: i64| {
+        candidates
+            .iter()
+            .find(|candidate| candidate["id"] == id)
+            .unwrap_or_else(|| panic!("candidate {id} missing: {candidates:?}"))
+    };
+    let b_candidate = by_id(b);
+    assert_eq!(b_candidate["same_name"], true);
+    assert_eq!(b_candidate["matching_artwork"], 0);
+    assert_eq!(b_candidate["accounts"], 1);
+    assert_eq!(b_candidate["saved"], 1);
+    assert_eq!(b_candidate["sources"], serde_json::json!(["twitter"]));
+    let c_candidate = by_id(c);
+    assert_eq!(c_candidate["same_name"], false);
+    assert_eq!(c_candidate["matching_artwork"], 1);
+    assert_eq!(c_candidate["saved"], 1);
+    assert_eq!(c_candidate["sources"], serde_json::json!(["fanbox"]));
+    assert_eq!(candidates[0]["id"], c, "artwork matches rank first");
+    assert!(!candidates.iter().any(|candidate| candidate["id"] == d));
+    assert!(!candidates.iter().any(|candidate| candidate["id"] == a));
+
+    // Search finds artists outside the suggestions and never returns this one.
+    let found = h.page(&format!("/artists/{a}/merge?q=Unrelated")).await;
+    assert_eq!(found["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(found["candidates"][0]["id"], d);
+    let found = h.page(&format!("/artists/{a}/merge?q=twitter-b")).await;
+    assert_eq!(found["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(found["candidates"][0]["id"], b);
+    let found = h.page(&format!("/artists/{a}/merge?q=Twin+Artist")).await;
+    assert_eq!(found["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(found["candidates"][0]["id"], b);
+
+    // Curate the opened artist and give the other artist a watch it owns.
+    let profile = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("name", "Curated Twin"),
+        ("description", ""),
+        ("main_source", ""),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{a}/profile"), &profile))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let tags = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "replace_artist_tags"),
+        ("tags", "shared_tag"),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{a}/tags"), &tags))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let c_profile = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("name", "Dormant Fanbox Name"),
+        ("description", "Dormant note"),
+        ("main_source", ""),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{c}/profile"), &c_profile))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let add_watch = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "add"),
+        ("url", "https://x.com/merge_feed/media"),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{c}/watches"), &add_watch))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let merge =
+        |candidate: i64| url_form(&[("csrf", &h.ws.csrf), ("artist_id", &candidate.to_string())]);
+    let merged = h
+        .send(h.post(&format!("/artists/{a}/merge"), &merge(b)))
+        .await;
+    assert_eq!(merged.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::message(&merged),
+        "Merged 1 account into Curated Twin"
+    );
+    assert_eq!(Harness::json(&merged)["location"], format!("/artists/{a}"));
+    let page = h.page(&format!("/artists/{a}")).await;
+    assert_eq!(page["artist"]["id"], a);
+    assert_eq!(page["artist"]["name"], "Curated Twin");
+    assert_eq!(page["profile"]["name"], "Curated Twin");
+    assert_eq!(page["artist_tags"], serde_json::json!(["shared_tag"]));
+    assert_eq!(page["saved"].as_array().unwrap().len(), 2);
+    let accounts = artist_account_ids(&page);
+    assert_eq!(accounts.len(), 2);
+    assert!(accounts.contains(&a) && accounts.contains(&b));
+    // The old artist URL still opens the merged artist.
+    let alias = h.page(&format!("/artists/{b}")).await;
+    assert_eq!(alias["artist"]["id"], a);
+    assert_eq!(alias["artist"]["name"], "Curated Twin");
+    assert_eq!(artist_account_ids(&alias).len(), 2);
+
+    let suggestions = h.page(&format!("/artists/{a}/merge")).await;
+    assert_eq!(suggestions["remaining_accounts"], 14);
+    let candidates = suggestions["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["id"], c);
+
+    // Merging the other artist also brings its watched feed under this page,
+    // without disturbing the shared profile or tags.
+    let merged = h
+        .send(h.post(&format!("/artists/{b}/merge"), &merge(c)))
+        .await;
+    assert_eq!(merged.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::message(&merged),
+        "Merged 1 account into Curated Twin"
+    );
+    let page = h.page(&format!("/artists/{a}")).await;
+    let accounts = artist_account_ids(&page);
+    assert_eq!(accounts.len(), 3);
+    assert!(accounts.contains(&a) && accounts.contains(&b) && accounts.contains(&c));
+    assert_eq!(page["saved"].as_array().unwrap().len(), 3);
+    assert_eq!(page["profile"]["name"], "Curated Twin");
+    assert_eq!(page["artist_tags"], serde_json::json!(["shared_tag"]));
+    assert_eq!(page["watches"].as_array().unwrap().len(), 1);
+    assert_eq!(page["artist"]["id"], a);
+    let alias = h.page(&format!("/artists/{c}")).await;
+    assert_eq!(alias["artist"]["id"], a);
+    assert_eq!(alias["artist"]["name"], "Curated Twin");
+    assert_eq!(alias["profile"]["description"], "");
+
+    // Repeating the merge, merging into itself, unknown targets, stale CSRF,
+    // and unauthenticated callers are all refused without changing the group.
+    for (target, status) in [(c, StatusCode::BAD_REQUEST), (a, StatusCode::BAD_REQUEST)] {
+        let refused = h
+            .send(h.post(&format!("/artists/{a}/merge"), &merge(target)))
+            .await;
+        assert_eq!(refused.status(), status);
+    }
+    let missing = h
+        .send(h.post(&format!("/artists/{a}/merge"), &merge(999_999)))
+        .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let stale = url_form(&[("csrf", "stale"), ("artist_id", &c.to_string())]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{a}/merge"), &stale))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let anonymous = Request::get(format!("/api/v1/artists/{a}/merge"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
+
+    // Unlinking restores the moved account's own dormant profile.
+    let unlink = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "unlink"),
+        ("account_id", &c.to_string()),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{a}/accounts"), &unlink))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let restored = h.page(&format!("/artists/{c}")).await;
+    assert_eq!(restored["artist"]["id"], c);
+    assert_eq!(restored["artist"]["name"], "Dormant Fanbox Name");
+    assert_eq!(restored["profile"]["description"], "Dormant note");
+    assert_eq!(restored["saved"].as_array().unwrap().len(), 1);
+    assert_eq!(restored["watches"].as_array().unwrap().len(), 1);
+    assert_eq!(artist_account_ids(&restored), [c]);
+    let remaining = h.page(&format!("/artists/{a}")).await;
+    assert_eq!(artist_account_ids(&remaining), [a, b]);
+}
+
+#[tokio::test]
 async fn artist_creation_makes_a_name_only_artist_ready_for_sources_and_tags() {
     use nujijushi::db::posts;
 
@@ -8836,6 +9118,8 @@ async fn artist_hub_endpoints_reject_unauthorized_requests() {
 
     let feeds = format!("/api/v1/artists/{artist}/watches");
     let tags = format!("/api/v1/artists/{artist}/tags");
+    let merge = format!("/api/v1/artists/{artist}/merge");
+    let merge_form = url_form(&[("artist_id", &artist.to_string())]);
     let add = url_form(&[
         ("action", "add"),
         ("url", "https://x.com/auth_artist/media"),
@@ -8844,6 +9128,8 @@ async fn artist_hub_endpoints_reject_unauthorized_requests() {
     for request in [
         Request::get("/api/v1/artists").body(Body::empty()).unwrap(),
         h.bearer("/api/v1/artists", token, None),
+        Request::get(&merge).body(Body::empty()).unwrap(),
+        h.bearer(&merge, token, Some(&merge_form)),
         Request::post(&tags)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(replace.clone()))

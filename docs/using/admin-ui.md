@@ -46,6 +46,12 @@ Opening any linked account shows the same **Saved posts** with each entry's orig
 
 **Artist tags** are shared by the whole group. Saving a list from any linked account applies it to every existing and future post from all of them. Unlinking an account keeps its copy, so no artwork unexpectedly loses tags.
 
+### Merge artists
+
+Use **Merge artist** at the top of an artist page to combine another artist into this one without linking one account at a time. The panel suggests artists whose profile or account names or handles match (**Same name**) and artists with matching drawings (**Matching artwork**) — the same exact hashes and duplicate-review matches shown under [Duplicate review](#duplicate-review), including exact shared images before duplicate indexing has run. Dismissed duplicate pairs are not suggested. Search by name, handle, platform, account ID or watched-feed name when the artist you want is not in the suggestions.
+
+**Merge** links every account of the suggested artist into this artist, so accounts and watched feeds from several platforms are gathered at once. The opened artist keeps its profile, caption link and artist tags; the moved accounts' own profiles stay dormant and return if the accounts are unlinked later. Posts, queues, storage paths and watched feeds stay in place. The suggested artist disappears from the **Artists** index and its old page URLs open the merged artist. A merge that would take a group past the limit of 16 accounts is refused. Use **Unlink** in **Artist accounts** to separate an account again.
+
 The post gallery loads full-resolution images as you scroll. Click an image to open it in an in-page preview; arrows move through the gallery, Escape or the backdrop closes it, and **Open original in new tab** is there when you need the file itself. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the preview. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
 **Settings → Post grid density** controls how many cards fit per row in Posts and artist archives: **Compact** fits the most, **Standard** is the default, and **Large** gives each card the most space. The setting is stored in this browser only and applies immediately.

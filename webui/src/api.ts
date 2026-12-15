@@ -44,6 +44,13 @@ export interface ArtistAccount {
   id: number; name: string; source: string; source_id: string; url: string | null
 }
 export interface ArtistAccountMatches { accounts: ArtistAccount[] }
+export interface ArtistMergeCandidate {
+  id: number; name: string; sources: string[]
+  accounts: number; saved: number; matching_artwork: number; same_name: boolean
+}
+export interface ArtistMergeCandidates {
+  candidates: ArtistMergeCandidate[]; remaining_accounts: number
+}
 export interface ArtistSourceRecord {
   id: number; source: string; source_id: string; title: string | null; url: string | null; rating: string
   imported_at: string; archive_only: boolean; saved_post_id: number | null

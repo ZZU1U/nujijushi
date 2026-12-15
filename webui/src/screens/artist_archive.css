@@ -73,6 +73,22 @@
 .artist-account-search-form label { flex: 1 1 16rem; min-width: 0; }
 .artist-account-search-form input { display: block; width: 100%; margin-top: .2rem; }
 
+.artist-merge {
+  margin: 0 0 1rem; padding: .7rem .85rem;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
+}
+.artist-merge-panel { margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--line); }
+.artist-merge-search { margin-bottom: .55rem; }
+.artist-merge-context { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .35rem; margin: .35rem 0; }
+.artist-merge-context button.link { color: var(--accent); padding: 0; font-size: inherit; text-decoration: underline; text-underline-offset: .2em; }
+.artist-merge-row { align-items: flex-start; }
+.artist-merge-summary { flex: 1 1 14rem; min-width: 0; display: grid; gap: .2rem; }
+.artist-merge-reasons { display: flex; flex-wrap: wrap; gap: .35rem; }
+.artist-merge-row form { flex: none; }
+@media (max-width: 520px) {
+  .artist-merge-row form, .artist-merge-row form button { width: 100%; }
+}
+
 .artist-archive-gallery {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--post-grid-min)), 1fr));

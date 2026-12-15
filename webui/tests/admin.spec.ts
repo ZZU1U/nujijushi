@@ -408,6 +408,55 @@ test('an artist profile unifies the name and starts a watch from imported artwor
   }
 })
 
+test('an artist page merges a suggested same-name artist from its menu', async ({ page }) => {
+  const home = join(directory, 'artist-merge-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const importArtwork = async (title: string, meta: Record<string, unknown>) => {
+    const path = await gallery(title, [19])
+    await writeFile(join(path, 'post.json'), JSON.stringify({ id: title, title, ...meta }))
+    run('import', path)
+  }
+  await importArtwork('Merge Pixiv artwork', {
+    artist: 'Merge Twin', source: 'pixiv', artist_id: 'merge-pixiv', artist_url: 'https://example.com/merge-pixiv',
+  })
+  await importArtwork('Merge Fanbox artwork', {
+    artist: 'Merge Twin', source: 'fanbox', creatorId: 'merge-fanbox', artist_url: 'https://example.com/merge-fanbox',
+  })
+  const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+  const pixiv = Number(db.prepare("SELECT id FROM authors WHERE source_id = 'merge-pixiv'").get()!.id)
+  const fanbox = Number(db.prepare("SELECT id FROM authors WHERE source_id = 'merge-fanbox'").get()!.id)
+  db.close()
+
+  const { child, url } = await startServer('', env)
+  try {
+    await page.goto(url + '/artists/' + pixiv)
+    await page.getByLabel('Token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await expect(page.getByRole('heading', { name: 'Merge artists' })).toBeVisible()
+    await page.getByRole('button', { name: 'Merge artist', exact: true }).click()
+    const candidate = page.locator('[data-artist-merge-candidate]').filter({ hasText: 'Merge Twin' })
+    await expect(candidate).toHaveCount(1)
+    await expect(candidate).toContainText('Same name')
+    await expect(candidate).toContainText('FANBOX')
+    page.once('dialog', (dialog) => {
+      expect(dialog.message()).toContain('Merge Merge Twin into Merge Twin?')
+      void dialog.accept()
+    })
+    await candidate.getByRole('button', { name: 'Merge', exact: true }).click()
+    await expect(page.locator('[data-artist-account]')).toHaveCount(2)
+    await expect(page.locator('[data-artist-merge-candidate]')).toHaveCount(0)
+    await expect(page.getByText('No other artists share a name or matching artwork yet.', { exact: false })).toBeVisible()
+    // The old artist URL now opens the merged artist.
+    await page.goto(url + '/artists/' + fanbox)
+    await expect(page.locator('[data-artist-account]')).toHaveCount(2)
+    await expect(page.getByRole('heading', { name: 'Merge Twin', exact: true })).toBeVisible()
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('users can be searched by name, handle or id', async ({ page }) => {
   const user = (tg_id: number, label: string) => ({
     tg_id, label, role: 'guest', db_role: 'guest', archived: 0, pushed: 0, sent: 0,

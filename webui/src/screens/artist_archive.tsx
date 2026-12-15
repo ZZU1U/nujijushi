@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentProps } from 'react'
 import type { ArtistArchivePage, ArtistArchiveView, ArtistSourceRecord, Card } from '../api'
 import { AppLink, AppThumb } from '../app/components'
 import { ArtistAccounts, ArtistPlatform } from '../components/ArtistAccounts'
+import { ArtistMerge } from '../components/ArtistMerge'
 import { ArtistPageTags } from '../components/ArtistPageTags'
 import { ArtistProfile } from '../components/ArtistProfile'
 import { ArtistWatchSources, ArtistWatchSuggestions } from '../components/ArtistWatchSources'
@@ -80,6 +81,7 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
     <Resource<ArtistArchivePage> path={archiveHref(view, cursor)}>{(data, reload, current) =>
       <>
         <ArtistProfile key={data.artist.id} data={data} path={path} />
+        <ArtistMerge key={path} path={path} artistName={data.artist.name} view={data.view} />
         <ArtistWatchSuggestions suggestions={data.watch_suggestions} view={data.view} />
         {current && <>
           <div className="artist-feed-head">
