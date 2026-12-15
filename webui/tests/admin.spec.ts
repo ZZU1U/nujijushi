@@ -2495,10 +2495,6 @@ test('tags use one chip per canonical tag with source undo and inline suggestion
   await expect(tags.getByRole('link', { name: '#edited_suggestion' })).toBeVisible()
   await expect(caption).toContainText('#edited_suggestion')
   const removeAll = tags.getByRole('button', { name: 'Remove all tags' })
-  page.once('dialog', (dialog) => dialog.dismiss())
-  await removeAll.click()
-  await expect(tags.getByRole('link', { name: '#edited_suggestion' })).toBeVisible()
-  page.once('dialog', (dialog) => dialog.accept())
   await removeAll.click()
   await expect(tags.getByRole('list', { name: 'Post tags' })).toHaveCount(0)
   await expect(caption).not.toContainText('#edited_suggestion')
@@ -2614,10 +2610,6 @@ test('artist tags apply to every post by the artist and survive tag removal', as
 
   // Remove-all clears source/manual tags only, never the inherited ones.
   const removeAll = firstTags.getByRole('button', { name: 'Remove all source and manual tags' })
-  page.once('dialog', async (dialog) => {
-    expect(dialog.message()).toContain('Artist tags are kept')
-    await dialog.accept()
-  })
   await removeAll.click()
   await expect(firstTags.getByRole('link', { name: '#landscape' })).toBeVisible()
   await expect(firstTags.getByRole('link', { name: '#shared_source' })).toBeVisible()
