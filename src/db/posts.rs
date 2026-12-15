@@ -628,10 +628,12 @@ pub fn find_by_source_id(conn: &Connection, source: &str, source_id: &str) -> Re
 /// depends on live elsewhere and must not be copied: what counts as nsfw
 /// (`Rating::nsfw_sql`), what counts as delivered (`db::queue::DELIVERED_STATES`)
 /// and how a submitter is named (`users::label`).
-fn card_select() -> String {
+fn card_select(dialect: Dialect) -> String {
+    let identified = super::artists::identified_sql(dialect, "a.source", "a.source_id");
     format!(
         "
-    SELECT p.id, p.source, p.source_id, p.title, p.rating, p.state, COALESCE(rep.id, a.id) AS author_id,
+    SELECT p.id, p.source, p.source_id, p.title, p.rating, p.state,
+           CASE WHEN {identified} THEN COALESCE(rep.id, a.id) END AS author_id,
            COALESCE(ap.name, rep.name, rep.handle, a.name, a.handle) AS author_name,
            p.imported_at, p.description,
            COALESCE(p.nsfw_override, CASE WHEN {nsfw} THEN 1 ELSE 0 END) AS nsfw,
@@ -648,6 +650,7 @@ fn card_select() -> String {
            CASE WHEN {submitter_admin} THEN 1 ELSE 0 END AS submitter_admin
     FROM posts p {ARTIST_JOINS}
          LEFT JOIN users u ON u.tg_id = p.submitted_by",
+        identified = identified,
         nsfw = Rating::nsfw_sql("p.rating"),
         delivered = crate::db::queue::DELIVERED_STATES,
         // a user we have no row for still counts as "not an admin": better a
@@ -885,7 +888,7 @@ fn select_cards(
     }
     let sql = format!(
         "{}{where_sql} ORDER BY p.imported_at DESC, p.id DESC LIMIT {limit} OFFSET {offset}",
-        card_select()
+        card_select(conn.dialect())
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(values), card_from_row)?;
@@ -1214,7 +1217,10 @@ pub fn cards_by_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<PostCard>> {
         return Ok(Vec::new());
     }
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-    let sql = format!("{} WHERE p.id IN ({placeholders})", card_select());
+    let sql = format!(
+        "{} WHERE p.id IN ({placeholders})",
+        card_select(conn.dialect())
+    );
     let values: Vec<Value> = ids.iter().map(|id| Value::Integer(*id)).collect();
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(values), card_from_row)?;
@@ -1423,6 +1429,52 @@ mod tests {
             assert_eq!(count_cards(conn, &scoped)?, 2);
             // an empty list is the default: no author clause at all
             assert_eq!(count_cards(conn, &PostFilter::default())?, 4);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn post_cards_only_link_identified_authors() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let (identified, placeholder, hidden, identified_author) = db
+            .with(|conn| {
+                let mut ids = Vec::new();
+                for (source, source_id, author_id) in [
+                    ("pixiv", "identified-post", "artist"),
+                    ("pixiv", "placeholder-post", "unknown"),
+                    ("telegram", "hidden-post", "hidden:sender"),
+                ] {
+                    let mut post = NormalizedPost::new(source, source_id);
+                    post.author = Some(crate::source::PostAuthor {
+                        source_id: author_id.into(),
+                        name: None,
+                        handle: None,
+                        url: None,
+                    });
+                    ids.push(upsert(conn, &post, &[])?.0);
+                }
+                let identified_author = get(conn, ids[0])?.author.expect("a saved author").id;
+                Ok((ids[0], ids[1], ids[2], identified_author))
+            })
+            .unwrap();
+
+        db.with(|conn| {
+            let card = |id| -> Result<PostCard> {
+                cards(conn, &PostFilter::default())?
+                    .into_iter()
+                    .find(|card| card.id == id)
+                    .ok_or_else(|| Error::other("a card for the saved post"))
+            };
+            assert_eq!(card(identified)?.author_id, Some(identified_author));
+            assert_eq!(card(placeholder)?.author_id, None);
+            assert_eq!(card(hidden)?.author_id, None);
+
+            let by_id = cards_by_ids(conn, &[identified, placeholder, hidden])?;
+            let author_id = |id| by_id.iter().find(|card| card.id == id).unwrap().author_id;
+            assert_eq!(author_id(identified), Some(identified_author));
+            assert_eq!(author_id(placeholder), None);
+            assert_eq!(author_id(hidden), None);
             Ok(())
         })
         .unwrap();
