@@ -1786,6 +1786,9 @@ struct ArtistWatchForm {
     watch_id: Option<i64>,
     #[serde(default)]
     view: ArtistArchiveView,
+    /// Page to return to when the action targets another account in the group.
+    #[serde(default)]
+    back: String,
 }
 
 /// Manage the watched feeds attached to one artist's accounts: start a new
@@ -1797,6 +1800,7 @@ async fn artist_watches_action(
     Form(form): Form<ArtistWatchForm>,
 ) -> WebResult<Response> {
     check_csrf(&ws, &form.csrf)?;
+    let back = form.back.clone();
     let message = ws
         .app
         .db
@@ -1891,7 +1895,13 @@ async fn artist_watches_action(
         ArtistArchiveView::Saved => "",
         ArtistArchiveView::Sources => "?view=sources",
     };
-    Ok(action_result(&format!("/artists/{id}{query}"), &message))
+    let fallback = format!("/artists/{id}{query}");
+    let location = if !back.is_empty() && super::auth::local_page(&back).is_some() {
+        back
+    } else {
+        fallback
+    };
+    Ok(action_result(&location, &message))
 }
 
 async fn settings_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<SettingsPage>> {

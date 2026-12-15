@@ -546,6 +546,68 @@ test('the artists index filters by platform and watched source alongside search'
   }
 })
 
+test('a linked account can be watched as a source from its row', async ({ page }) => {
+  const home = join(directory, 'artist-linked-watch-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const importArtwork = async (title: string, meta: Record<string, unknown>) => {
+    const path = await gallery(title, [19])
+    await writeFile(join(path, 'post.json'), JSON.stringify({ id: title, title, ...meta }))
+    run('import', path)
+  }
+  await importArtwork('Linked Watch Pixiv artwork', {
+    artist: 'Linked Watch Artist', source: 'pixiv', artist_id: 'linked-watch-pixiv',
+    artist_url: 'https://example.com/linked-watch-pixiv',
+  })
+  await importArtwork('Linked Watch Fanbox artwork', {
+    artist: 'Linked Watch Artist', source: 'fanbox', creatorId: 'linked-watch-fanbox',
+  })
+  const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+  let pixiv: number
+  let fanbox: number
+  try {
+    pixiv = Number(db.prepare("SELECT id FROM authors WHERE source_id = 'linked-watch-pixiv'").get()!.id)
+    fanbox = Number(db.prepare("SELECT id FROM authors WHERE source_id = 'linked-watch-fanbox'").get()!.id)
+  } finally {
+    db.close()
+  }
+
+  const { child, url } = await startServer('', env)
+  try {
+    await page.goto(url + '/artists/' + pixiv)
+    await page.getByLabel('Token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    const session = await (await page.request.get(url + '/api/v1/session')).json() as { csrf: string }
+    const linked = await page.request.post(url + '/api/v1/artists/' + pixiv + '/accounts', {
+      form: { csrf: session.csrf, action: 'link', account_id: String(fanbox) },
+    })
+    expect(linked.status()).toBe(200)
+    await page.goto(url + '/artists/' + pixiv)
+
+    const fanboxRow = page.locator('[data-artist-account]').filter({ hasText: 'linked-watch-fanbox' })
+    await expect(fanboxRow.getByRole('button', { name: 'Watch source', exact: true })).toBeVisible()
+    await fanboxRow.getByRole('button', { name: 'Watch source', exact: true }).click()
+    // The action attaches to the linked account but keeps the opened page.
+    await expect(page).toHaveURL(url + '/artists/' + pixiv)
+    await expect(fanboxRow.getByText('Watching', { exact: true })).toBeVisible()
+    await expect(fanboxRow.getByRole('button', { name: 'Watch source', exact: true })).toHaveCount(0)
+    await expect(page.locator('[data-watch-suggestion="' + fanbox + '"]')).toHaveCount(0)
+
+    const check = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+    try {
+      const row = check.prepare("SELECT author_id, name FROM watched_sources WHERE url = 'https://linked-watch-fanbox.fanbox.cc/posts'").get() as
+        { author_id: number; name: string } | undefined
+      expect(row?.author_id).toBe(fanbox)
+      expect(row?.name).toBe('Linked Watch Artist')
+    } finally {
+      check.close()
+    }
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('users can be searched by name, handle or id', async ({ page }) => {
   const user = (tg_id: number, label: string) => ({
     tg_id, label, role: 'guest', db_role: 'guest', archived: 0, pushed: 0, sent: 0,

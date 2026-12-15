@@ -82,7 +82,8 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
       <>
         <ArtistProfile key={data.artist.id} data={data} path={path} />
         <ArtistMerge key={path} path={path} artistName={data.artist.name} view={data.view} />
-        <ArtistWatchSuggestions suggestions={data.watch_suggestions} view={data.view} />
+        <ArtistWatchSuggestions suggestions={data.watch_suggestions} view={data.view}
+          back={path + (data.view === 'sources' ? '?view=sources' : '')} />
         {current && <>
           <div className="artist-feed-head">
             <div className="artist-feed-title">
@@ -197,7 +198,8 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
         </>}
         <div className="artist-settings">
           <div>
-            <ArtistAccounts accounts={data.accounts} path={path} view={view} loading={!current} />
+            <ArtistAccounts accounts={data.accounts} path={path} view={view} loading={!current}
+              watches={data.watches} suggestions={data.watch_suggestions} />
             {data.can_edit_tags && data.artist_tags && <ArtistPageTags path={path} artistTags={data.artist_tags} />}
           </div>
           <ArtistWatchSources path={path} watches={data.watches} view={view} mobile={mobile} reload={reload} />

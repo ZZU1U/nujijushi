@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { api, expired, friendly, type ArtistAccount, type ArtistAccountMatches, type ArtistArchiveView } from '../api'
+import {
+  api, expired, friendly,
+  type ArtistAccount, type ArtistAccountMatches, type ArtistArchiveView, type ArtistWatchSuggestion, type Watch,
+} from '../api'
 import { useActions } from '../context'
 import { sourceClass, sourceLabel } from '../labels'
 import { artistPath } from '../routes'
@@ -11,10 +14,12 @@ type Search = { state: 'idle' | 'loading' }
   | { state: 'found'; accounts: ArtistAccount[] }
   | { state: 'failed'; message: string }
 
-export function ArtistAccounts({ accounts, path, view, loading }: {
+export function ArtistAccounts({ accounts, path, view, loading, watches, suggestions }: {
   accounts: ArtistAccount[]; path: string; view: ArtistArchiveView; loading: boolean
+  watches: Watch[]; suggestions: ArtistWatchSuggestion[]
 }) {
   const endpoint = path + '/accounts'
+  const back = path + (view === 'sources' ? '?view=sources' : '')
   const { expire } = useActions()
   const heading = useId()
   const searchId = useId()
@@ -73,16 +78,43 @@ export function ArtistAccounts({ accounts, path, view, loading }: {
       <button type="button" className="small ghost" ref={toggle} aria-expanded={open} aria-controls={searchId}
         disabled={busy} onClick={() => open ? closeSearch() : setOpen(true)}>Link artist account</button>
     </div>
-    <p className="hint">Linked accounts share a profile and artist tags. Posts keep their original source.</p>
+    <p className="hint">
+      Linked accounts share a profile and artist tags. Posts keep their original source. Use
+      Watch source to start following a supported account’s feed without retyping its URL.
+    </p>
     <ul className="artist-accounts-list" aria-label="Accounts in this archive">
-      {accounts.map((account) => <li key={account.id} className="artist-account-row" data-artist-account={account.id}>
-        <AccountSummary account={account} current={accounts.length > 1 && artistPath(account.id) === path} />
-        {accounts.length > 1 && <ActionForm action={endpoint} fields={{ action: 'unlink', account_id: account.id, view }}
-          followLocationQuery onSaved={closeSearch} onBusyChange={setSaving}>
-          <button type="submit" className="small ghost" disabled={busy}
-            data-confirm={`Unlink ${account.name} (${sourceLabel(account.source)})? Its artwork will stay in its own archive.`}>Unlink</button>
-        </ActionForm>}
-      </li>)}
+      {accounts.map((account) => {
+        const accountWatches = watches.filter((watch) => watch.author_id === account.id)
+        const suggestion = suggestions.find((item) => item.account_id === account.id)
+        return <li key={account.id} className="artist-account-row" data-artist-account={account.id}>
+          <AccountSummary account={account} current={accounts.length > 1 && artistPath(account.id) === path} />
+          <div className="artist-account-actions">
+            {accountWatches.length > 0
+              ? <span title={accountWatches.map((watch) => watch.name).join(', ')}>
+                <Badge tone={accountWatches.some((watch) => watch.enabled) ? 'green' : 'amber'}>
+                  {accountWatches.some((watch) => watch.enabled) ? 'Watching' : 'Paused'}
+                </Badge>
+              </span>
+              : suggestion && <ActionForm action={artistPath(account.id) + '/watches'} className="inline"
+                fields={suggestion.watch_id == null
+                  ? { action: 'add', url: suggestion.url, name: suggestion.name, view, back }
+                  : { action: 'attach', watch_id: suggestion.watch_id, view, back }}
+                onBusyChange={setSaving}>
+                <button type="submit" className="small" disabled={busy}
+                  title={suggestion.watch_id == null
+                    ? 'Watch this account’s feed (first check: 10 posts)'
+                    : 'Attach this existing unattached feed to the account'}>
+                  {suggestion.watch_id == null ? 'Watch source' : 'Attach watch'}
+                </button>
+              </ActionForm>}
+            {accounts.length > 1 && <ActionForm action={endpoint} fields={{ action: 'unlink', account_id: account.id, view }}
+              followLocationQuery onSaved={closeSearch} onBusyChange={setSaving}>
+              <button type="submit" className="small ghost" disabled={busy}
+                data-confirm={`Unlink ${account.name} (${sourceLabel(account.source)})? Its artwork will stay in its own archive.`}>Unlink</button>
+            </ActionForm>}
+          </div>
+        </li>
+      })}
     </ul>
     <div className="artist-account-search" id={searchId} hidden={!open}>
       <form onSubmit={submitSearch} className="artist-account-search-form">

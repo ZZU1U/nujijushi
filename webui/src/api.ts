@@ -57,6 +57,7 @@ export interface ArtistSourceRecord {
 }
 export interface Watch {
   id: number; name: string; url: string; source: string; initial_batch: number; enabled: boolean
+  author_id: number | null
   last_run_at: string | null; next_run_at: string | null; job: Job | null
 }
 export interface ArtistIndexEntry {

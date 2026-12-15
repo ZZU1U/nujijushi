@@ -10,8 +10,8 @@ function FirstCheckLimit() {
   return <label>First check limit <TextField name="initial_batch" type="number" min="1" max="3000" defaultValue="10" /></label>
 }
 
-export function ArtistWatchSuggestions({ suggestions, view }: {
-  suggestions: ArtistWatchSuggestion[]; view: ArtistArchiveView
+export function ArtistWatchSuggestions({ suggestions, view, back }: {
+  suggestions: ArtistWatchSuggestion[]; view: ArtistArchiveView; back: string
 }) {
   if (!suggestions.length) return null
   return <section className="artist-suggestions" aria-labelledby="artist-suggestions-title">
@@ -19,8 +19,8 @@ export function ArtistWatchSuggestions({ suggestions, view }: {
     {suggestions.map(({ account_id, name, url, source, watch_id }) =>
       <ActionForm key={account_id + ':' + url} className="artist-suggestion" data-watch-suggestion={account_id}
         action={artistPath(account_id) + '/watches'} fields={watch_id == null
-          ? { action: 'add', url, name, view }
-          : { action: 'attach', watch_id, view }}>
+          ? { action: 'add', url, name, view, back }
+          : { action: 'attach', watch_id, view, back }}>
         <div className="artist-archive-row">
           <ArtistPlatform source={source} />
           {name !== url && <strong>{name}</strong>}
