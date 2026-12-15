@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type DragEvent, type React
 import type { ActionFields, ActionResult, GalleryArchive, Media, PostDetailPage } from '../api'
 import { Thumbnail, thumbnailUrl } from '../components/Thumbnail'
 import { Badge } from '../components/Badge'
+import { ClearedArtwork } from '../components/ClearedArtwork'
 import { nsfwOverrideLabel, ratingLabel } from '../labels'
 import { Switch } from '../components/Switch'
 import { useThumbnailsOnly } from '../preferences'
@@ -163,7 +164,11 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
         <CompressionOptions merge />
       </details>
     </ActionForm>}
-    {ordered.length === 0 ? <p className="hint">No media archived for this post.</p> :
+    {ordered.length === 0
+      ? post.state === 'rejected'
+        ? <ClearedArtwork detail />
+        : <p className="hint">No media archived for this post.</p>
+      :
       <div className="media-grid">
         {ordered.map((item, index) => <figure
           key={item.id}

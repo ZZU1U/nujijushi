@@ -3,6 +3,7 @@ import { api, friendly, type PostDeletePage, type PostDetailPage } from '../../a
 import { AiGeneratedBadge, AiGeneratedControls } from '../../components/AiGenerated'
 import { ArtistTags } from '../../components/ArtistTags'
 import { Badge } from '../../components/Badge'
+import { ClearedArtwork } from '../../components/ClearedArtwork'
 import { StatusBadge } from '../../components/StatusBadge'
 import { CaptionPreview } from '../../components/CaptionPreview'
 import { ChannelSelect } from '../../components/ChannelSelect'
@@ -43,7 +44,11 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
           thumbnails only
         </FilterChip>
       </div>
-      {media.length === 0 ? <Empty>No media archived for this post.</Empty> : <div className="app-media-strip">
+      {media.length === 0
+        ? post.state === 'rejected'
+          ? <ClearedArtwork detail />
+          : <Empty>No media archived for this post.</Empty>
+        : <div className="app-media-strip">
         {media.map((item, index) => {
           const previewOnly = thumbnailsOnly || item.remote_only
           const inlineVideo = item.is_video && !previewOnly

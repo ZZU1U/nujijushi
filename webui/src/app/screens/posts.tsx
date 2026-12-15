@@ -7,6 +7,7 @@ import {
   type ActionFields, type Card, type CardsPage, type PostsPage,
 } from '../../api'
 import { Capsule } from '../../components/Capsule'
+import { ClearedArtwork } from '../../components/ClearedArtwork'
 import { ChannelSelect } from '../../components/ChannelSelect'
 import { Actions, useActions } from '../../context'
 import { ActionForm } from '../../ui'
@@ -275,7 +276,11 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
       aria-label={'Select post #' + card.id} aria-pressed={selected}>{selected ? '✓' : ''}</button>}
     <div className="app-post-thumb">
       <AppLink className="app-post-thumb-link" to={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
-        {card.thumb ? <AppThumb hash={card.thumb} /> : <span className="app-noimg">No media</span>}
+        {card.thumb
+          ? <AppThumb hash={card.thumb} />
+          : card.state === 'rejected' && card.media_count === 0
+            ? <ClearedArtwork />
+            : <span className="app-noimg">No media</span>}
         {card.media_count > 1 && <span className="app-count">{card.media_count}</span>}
       </AppLink>
       {card.nsfw && (revealed

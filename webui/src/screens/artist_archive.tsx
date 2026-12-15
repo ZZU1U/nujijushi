@@ -7,6 +7,7 @@ import { ArtistPageTags } from '../components/ArtistPageTags'
 import { ArtistProfile } from '../components/ArtistProfile'
 import { ArtistWatchSources, ArtistWatchSuggestions } from '../components/ArtistWatchSources'
 import { Badge } from '../components/Badge'
+import { ClearedArtwork } from '../components/ClearedArtwork'
 import { ExternalLink } from '../components/ExternalLink'
 import { Capsule } from '../components/Capsule'
 import { InfoTip } from '../components/InfoTip'
@@ -217,7 +218,9 @@ function SavedCard({ card, mobile, canViewThumbnails }: { card: Card; mobile: bo
     <div className="artist-archive-preview">
       {thumbnail && (!card.nsfw || revealed)
         ? mobile ? <AppThumb hash={thumbnail} /> : <Thumbnail hash={thumbnail} alt="" />
-        : <span className="hint">{card.thumb ? canViewThumbnails ? 'Sensitive thumbnail' : 'Thumbnail unavailable' : 'No media'}</span>}
+        : card.state === 'rejected' && card.media_count === 0
+          ? <ClearedArtwork />
+          : <span className="hint">{card.thumb ? canViewThumbnails ? 'Sensitive thumbnail' : 'Thumbnail unavailable' : 'No media'}</span>}
       {thumbnail && card.nsfw && <button type="button" className="small artist-preview-toggle"
         aria-label={`${revealed ? 'Hide' : 'Show'} NSFW thumbnail for post #${card.id}`}
         onClick={() => setRevealed(!revealed)}>{revealed ? 'Hide' : 'Show'}</button>}

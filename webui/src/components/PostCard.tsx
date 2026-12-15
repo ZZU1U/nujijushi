@@ -4,6 +4,7 @@ import { PageLink } from './PageLink'
 import { artistPath } from '../routes'
 import { Thumbnail } from './Thumbnail'
 import { SensitiveThumbnail } from '../admin-ui/SensitiveThumbnail'
+import { ClearedArtwork } from './ClearedArtwork'
 import { channelPath } from '../routes'
 
 /**
@@ -27,7 +28,9 @@ export function PostCard({ card, setup, selected, select }: {
         ? card.nsfw
           ? <SensitiveThumbnail key={card.thumb} hash={card.thumb} postId={card.id} />
           : <Thumbnail hash={card.thumb} alt="" />
-        : <span className="noimg">No media</span>}
+        : card.state === 'rejected' && card.media_count === 0
+          ? <ClearedArtwork />
+          : <span className="noimg">No media</span>}
       {card.media_count > 1 && <span className="count">{card.media_count}</span>}
     </div>
     <div className="post-card-body">

@@ -214,7 +214,7 @@ The CLI equivalents are `nujijushi gc --sent --older-than-days 30` to preview an
 
 In **Settings → Maintenance → Rejected post media**, select **Preview rejected media** to count rejected posts that still have artwork. Select **Clear rejected media** and confirm to remove their artwork in a background job. This includes hidden items, retained originals, and media kept for undo. If the rejected galleries change after the preview, preview again.
 
-The saved posts stay **Rejected** with their tags, source links, and review and delivery history intact. Watches still recognize those sources rather than treating them as new posts. An explicit re-import can bring the media back without clearing the rejection. Files used by other posts or independently archived sources stay, and existing mirror files, exports, and Telegram messages are not removed.
+The saved posts stay **Rejected** with their tags, source links, and review and delivery history intact. Their thumbnails and empty galleries show a small “Artwork cleared” placeholder illustration instead of looking like a missing image; the post detail explains that re-importing from the source can restore the artwork. Watches still recognize those sources rather than treating them as new posts. An explicit re-import can bring the media back without clearing the rejection. Files used by other posts or independently archived sources stay, and existing mirror files, exports, and Telegram messages are not removed.
 
 ## Duplicate review
 

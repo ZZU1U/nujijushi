@@ -1,0 +1,52 @@
+/* Shared placeholder for rejected posts whose saved artwork was cleared. */
+.cleared-artwork {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .25rem;
+  width: 100%;
+  height: 100%;
+  min-height: 6rem;
+  padding: .5rem;
+  text-align: center;
+  color: var(--muted);
+}
+.cleared-artwork-art {
+  display: block;
+  width: min(62%, 7rem);
+  height: auto;
+  max-height: 70%;
+}
+.cleared-artwork strong {
+  font-family: inherit;
+  font-size: .8rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: .01em;
+  color: var(--muted);
+}
+.cleared-artwork-detail {
+  min-height: 14rem;
+  gap: .45rem;
+  padding: 2rem 1rem;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.cleared-artwork-detail .cleared-artwork-art {
+  width: 11rem;
+  max-width: 60%;
+  max-height: none;
+}
+.cleared-artwork-detail strong {
+  font-size: 1rem;
+  color: var(--text);
+}
+.cleared-artwork-detail p {
+  margin: 0;
+  max-width: 30rem;
+  font: inherit;
+  font-size: .85rem;
+  line-height: 1.45;
+}

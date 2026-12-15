@@ -1380,10 +1380,15 @@ test('clearing rejected media keeps the rejected record and empties its gallery'
   const card = page.locator('[data-post-card="' + id + '"]')
   await expect(card).toHaveCount(1)
   await expect(card.locator('.capsule')).toHaveAttribute('aria-label', /Rejected/)
+  await expect(card.locator('[data-cleared-artwork]')).toBeVisible()
+  await expect(card.locator('[data-cleared-artwork]')).toContainText('Artwork cleared')
 
   await page.goto(base + '/posts/' + id)
   await expect(page.locator('.post-heading .post-state-menu summary')).toHaveAccessibleName('Post state: Rejected')
-  await expect(page.getByText('No media archived for this post.')).toBeVisible()
+  const placeholder = page.locator('#media-tools [data-cleared-artwork]')
+  await expect(placeholder).toBeVisible()
+  await expect(placeholder).toContainText('This artwork was cleared')
+  await expect(placeholder).toContainText('rejected')
   await expect(page.locator('.media-grid figure')).toHaveCount(0)
 })
 
