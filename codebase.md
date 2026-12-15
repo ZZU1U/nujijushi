@@ -104,10 +104,12 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 An `authors` row still represents one `(source, source_id)` account. Grouping
 lets you browse the accounts together, share one editable profile (display name,
 private description, caption link) and one artist tag list, and treats them as
-one artist for the optional queue shuffle and the published-gallery filter. The
-account that created the group owns the profile row; `artist_identities` resolves
-any member to that owner, so old links and imports keep working and the owner can
-be reassigned without touching posts. Saved posts, source snapshots, storage
+one artist for the optional queue shuffle and the published-gallery filter. A new
+group records the account that initiated the link as its owner; later links into
+the group leave that owner unchanged, and older groups were backfilled starting
+with a manual account, then the lowest id. `artist_identities` resolves any
+member to that owner, so old links and imports keep working and the owner can be
+reassigned without touching posts. Saved posts, source snapshots, storage
 paths and recurring rules keep their original accounts; `posts::get` attaches a
 display-only `ArtistCredit` (owner id, curated name, selected main-source URL)
 without rewriting the author. Tag reads union the group through `artist_tag_links`;

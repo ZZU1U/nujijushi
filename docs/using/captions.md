@@ -38,8 +38,10 @@ or the original account URL, not the Mini App link.
 
 `author.label` (also `author.name`) is the artist's chosen name or group name,
 then the imported display name, the handle, or "unknown artist". `author.given` is
-empty for a handle-only account. `author.handle` is empty when a chosen name or
-group name replaces the imported one, or the handle repeats the display name.
+empty for a standalone handle-only account; a linked group without a chosen name
+uses its representative's name or handle as the group name. `author.handle` is
+empty when a chosen name or group name replaces the imported one, or the handle
+repeats the display name.
 `author.handle` has **no** `@`: in Telegram `@name` is a *mention*, which pings whoever owns
 that username (and a twitter/pixiv handle is not a Telegram username at all), so the caption
 carries the bare word. `author.mention` is the `@handle` form, for a template that really
