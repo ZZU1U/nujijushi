@@ -1,0 +1,1 @@
+ALTER TABLE channels ADD COLUMN adaptive_pacing INTEGER NOT NULL DEFAULT 0;

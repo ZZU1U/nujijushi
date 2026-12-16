@@ -1621,6 +1621,68 @@ async fn the_projection_says_when_each_queued_post_would_go_out() {
     );
 }
 
+#[tokio::test]
+async fn adaptive_pacing_uses_the_remaining_queue_for_the_next_slot() {
+    let harness = harness(MockTransport::new());
+    let mut channel = harness.add_channel(NsfwPolicy::Allow).await;
+    channel.interval_minutes = 480; // 1439 active minutes / 480 = 2 posts is a normal day
+    channel.adaptive_pacing = true;
+    let channel_for_db = channel.clone();
+    harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::channels::update(conn, &channel_for_db))
+        .await
+        .unwrap();
+    for label in ["1", "2", "3", "4"] {
+        let post_id = harness
+            .add_post(label, 1, false, &["original"], Rating::Sfw)
+            .await;
+        harness.queue(post_id, &channel).await;
+    }
+
+    let projected = nujijushi::tg::publish::project_queue(&harness.state, &channel, 10)
+        .await
+        .unwrap();
+    assert_eq!(projected.len(), 4);
+    let gaps: Vec<_> = projected
+        .windows(2)
+        .map(|pair| (pair[1].slot - pair[0].slot).num_minutes())
+        .collect();
+    assert!(
+        gaps.windows(2).all(|pair| pair[1] > pair[0]) && gaps[0] < 480 && gaps[2] > 480,
+        "the projection slows down as each slot consumes one post: {gaps:?}"
+    );
+
+    let channel_id = channel.id;
+    let mut stored = channel;
+    for (remaining, expected_minutes) in [(3, 320), (2, 480), (1, 960)] {
+        let outcome = publish_channel(&harness.state, &stored, false, true)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, PublishOutcome::Published { .. }));
+        stored = harness
+            .state
+            .db
+            .call(move |conn| nujijushi::db::channels::get(conn, channel_id))
+            .await
+            .unwrap();
+        let sent_at = stored.last_sent_at.unwrap();
+        assert_eq!(
+            nujijushi::queue::scheduler::paced_interval_minutes(&stored, remaining),
+            expected_minutes,
+            "the interval follows the depth of the remaining queue"
+        );
+        assert_eq!(
+            stored.next_due_at,
+            Some(nujijushi::queue::scheduler::next_due(
+                &stored, sent_at, 0, remaining
+            )),
+            "the send records the adaptive next slot"
+        );
+    }
+}
+
 /// A paused channel has no ETA at all: nothing would go out.
 #[tokio::test]
 async fn a_paused_channel_projects_nothing() {

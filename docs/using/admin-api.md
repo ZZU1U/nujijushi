@@ -10,6 +10,8 @@ On this endpoint, `waiting` counts pending `import` jobs regardless of the list 
 
 `GET /api/v1/channels/{id}/edit` returns `channel.shuffle_queue`. Include `shuffle_queue=true` or `shuffle_queue=false` in the channel edit form to set [artist-based queue ordering](scheduling.md). Omitting the field leaves the current setting unchanged.
 
+`GET /api/v1/channels/{id}/edit` also returns `channel.adaptive_pacing`. Include `adaptive_pacing=true` or `adaptive_pacing=false` in the same form to set [queue-depth pacing](scheduling.md); omitting it leaves the setting unchanged.
+
 Jobs, Import, the dashboard, and live job status include `related` navigation data: `channel` and `watch` are `{id, title}` or null, and `post_id` is the related saved-post ID or null. For a publish-item job, these can identify the channel and saved post before the job has a result. `payload` and the top-level `post_id` keep their existing meaning.
 
 `GET /api/v1/import` exposes `create_saved_post`. When false, `POST /api/v1/import` archives sources and rejects `channel`. `GET /api/v1/jobs/{id}/status` reports the first imported source as `source_post_id`; `post_id` is still a saved-post ID and is `null` for an archive-only import.

@@ -264,6 +264,8 @@ pub struct ChannelForm {
     #[serde(default)]
     pub shuffle_queue: Option<String>,
     #[serde(default)]
+    pub adaptive_pacing: Option<String>,
+    #[serde(default)]
     pub nsfw_policy: Option<String>,
     #[serde(default, deserialize_with = "empty_as_none")]
     pub min_media: Option<i64>,

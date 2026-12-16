@@ -6110,6 +6110,35 @@ async fn channel_shuffle_queue_setting_can_be_enabled_preserved_and_disabled() {
 }
 
 #[tokio::test]
+async fn channel_adaptive_pacing_setting_can_be_enabled_preserved_and_disabled() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    let path = format!("/channels/{}/edit", channel.id);
+    let api = format!("/api/v1{path}");
+    let form = format!(
+        "csrf={}&title=Art&tg_id={}&enabled=true",
+        h.ws.csrf, channel.tg_id
+    );
+    assert_eq!(h.page(&path).await["channel"]["adaptive_pacing"], false);
+
+    for (field, expected) in [
+        ("&adaptive_pacing=true", true),
+        ("", true),
+        ("&adaptive_pacing=false", false),
+    ] {
+        let response = h.send(h.post(&api, &format!("{form}{field}"))).await;
+        assert!(response.status().is_success());
+        assert_eq!(h.page(&path).await["channel"]["adaptive_pacing"], expected);
+        let stored = h
+            .state
+            .db
+            .with(|conn| nujijushi::db::channels::get(conn, channel.id))
+            .unwrap();
+        assert_eq!(stored.adaptive_pacing, expected);
+    }
+}
+
+#[tokio::test]
 async fn post_detail_lists_each_channel_delivery_state() {
     let h = harness();
     let channel = h.add_channel().await;

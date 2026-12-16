@@ -355,6 +355,8 @@ pub struct Channel {
     pub jitter_secs: i64,
     pub artist_cooldown: i64,
     pub shuffle_queue: bool,
+    /// Speed up when the queue is long and slow down when it is short.
+    pub adaptive_pacing: bool,
     pub nsfw_policy: NsfwPolicy,
     pub min_media: i64,
     pub blocked_tags: String,
@@ -460,6 +462,7 @@ impl Channel {
             jitter_secs: 300,
             artist_cooldown: 3,
             shuffle_queue: false,
+            adaptive_pacing: false,
             nsfw_policy: NsfwPolicy::Spoil,
             min_media: 1,
             blocked_tags: String::new(),

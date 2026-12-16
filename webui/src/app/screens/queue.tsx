@@ -87,6 +87,7 @@ function LiveQueue({ data, reload }: {
         {channel.paused && <Badge tone="red">Paused</Badge>}
         {!channel.enabled && <Badge>Scheduling off</Badge>}
         {channel.shuffle_queue && <Badge>Shuffling by artist</Badge>}
+        {channel.adaptive_pacing && <Badge>Adaptive pacing</Badge>}
         <Badge tone="accent">{activity.queued} queued</Badge>
       </div>
     </header>

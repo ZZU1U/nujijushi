@@ -202,7 +202,7 @@ export interface ChannelTarget extends ChannelChoice { tg_id: string; tz: string
 export interface ChannelConfig extends ChannelTarget {
   alias: string; discovered: boolean; enabled: boolean; interval_minutes: number; active_from: string
   active_to: string; tz: string; daily_cap: number; jitter_secs: number | null; artist_cooldown: number | null
-  shuffle_queue: boolean
+  shuffle_queue: boolean; adaptive_pacing: boolean
   nsfw_policy: string; min_media: number; blocked_tags: string; required_tags: string; tag_style: string
   max_tags: number; attribution: string; parse_mode: string; template_name: string; template: string | null
   silent: boolean; protect: boolean; include_source_tag: boolean; paused: boolean; failures: number
@@ -240,7 +240,7 @@ export interface QueueRow {
   eta: string | null; eta_at: string | null; eta_in: string | null
 }
 export interface QueuePage {
-  channel: ChannelTarget & { enabled: boolean; paused: boolean; shuffle_queue: boolean }
+  channel: ChannelTarget & { enabled: boolean; paused: boolean; shuffle_queue: boolean; adaptive_pacing: boolean }
   activity: QueueStatus; items: QueueRow[]; eta_hint: string | null
 }
 export interface PreviewItem {

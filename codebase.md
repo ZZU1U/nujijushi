@@ -64,7 +64,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v38 via `PRAGMA user_version`)
+## Data model (SQLite, schema v39 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -100,6 +100,7 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0036_jobs_post_state.sql` | `jobs` | index active-job lookups by post during storage reclamation |
 | `0037_shuffle_queue.sql` | `channels` | optional artist-interleaved queue ordering |
 | `0038_artist_profiles.sql` | `artist_group_owners`, `artist_profiles`, `artist_identities`, `artist_tag_links`, `visible_post_tag_links` | one shared artist profile per group, a stable owner, and artist tags resolved across every linked account |
+| `0039_adaptive_pacing.sql` | `channels` | optional queue-depth pacing: speed up a long queue and slow down a short one |
 
 An `authors` row still represents one `(source, source_id)` account. Grouping
 lets you browse the accounts together, share one editable profile (display name,

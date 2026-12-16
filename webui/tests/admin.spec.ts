@@ -676,6 +676,22 @@ test('a channel can enable and disable queue shuffle by artist', async ({ page }
   await expect(shuffle).toHaveAttribute('aria-checked', 'false')
 })
 
+test('a channel can enable and disable adaptive pacing', async ({ page }) => {
+  await signIn(page, '/channels/1/edit')
+  const adaptive = page.getByRole('switch', { name: 'Adaptive pacing' })
+  await expect(adaptive).toHaveAttribute('aria-checked', 'false')
+  await adaptive.click()
+  await page.getByRole('button', { name: 'Save channel' }).click()
+  await expect(page.locator('.admin-notice')).toContainText('saved')
+  await page.reload()
+  await expect(adaptive).toHaveAttribute('aria-checked', 'true')
+  await adaptive.click()
+  await page.getByRole('button', { name: 'Save channel' }).click()
+  await expect(page.locator('.admin-notice')).toContainText('saved')
+  await page.reload()
+  await expect(adaptive).toHaveAttribute('aria-checked', 'false')
+})
+
 test('a channel with missing queued media still opens its editor and previews template changes', async ({ page }) => {
   const post = await browserPost('Unavailable preview artwork', [17])
   cli('channel', 'add', 'preview-missing', '@preview_missing_test', '--no-verify')

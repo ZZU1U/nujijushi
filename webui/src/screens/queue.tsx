@@ -30,6 +30,7 @@ export function Queue({ data }: { data: QueuePage }) {
     <p className="hint">
       <PageLink href="/channels">All channels</PageLink> · <PageLink href={channelRoot + '/edit'}>Settings</PageLink> · <PageLink href={channelRoot + '/preview'}>Preview next slots</PageLink>
       {channel.shuffle_queue && <> · <Badge>Shuffling by artist</Badge></>}
+      {channel.adaptive_pacing && <> · <Badge>Adaptive pacing</Badge></>}
     </p>
     {channel.enabled
       ? <ActionForm action={channelRoot + '/schedule'} className="inline">

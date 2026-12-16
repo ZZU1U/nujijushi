@@ -107,6 +107,8 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
               </SelectField>
             </label>
           </div>
+          <SwitchField name="adaptive_pacing" label="Adaptive pacing" defaultChecked={channel.adaptive_pacing}
+            hint="Publish faster while the queue is long and slower when it is short. The interval above sets the normal pace." />
           <SwitchField name="shuffle_queue" label="Shuffle queue by artist" defaultChecked={channel.shuffle_queue}
             hint="Prefer a different artist after each send. Pinned posts still go first." />
           <details className="panel inset">

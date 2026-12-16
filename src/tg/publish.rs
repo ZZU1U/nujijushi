@@ -848,7 +848,7 @@ async fn execute_plan(
             .join(",");
         let sent_at = Utc::now();
         let jitter = rand::rng().random_range(0..=channel.jitter_secs.max(0));
-        let next_due = scheduler::next_due(channel, sent_at, jitter);
+        let due_channel = channel.clone();
         let published_ids = ids.clone();
         let target = channel.tg_id.clone();
         let chat_id = outcome.chat_id;
@@ -869,6 +869,9 @@ async fn execute_plan(
                         username: username_for_db.as_deref(),
                     }),
                 )?;
+                let queued_after =
+                    queue_db::count_state(&tx, channel_id, crate::model::QueueState::Queued)?;
+                let next_due = scheduler::next_due(&due_channel, sent_at, jitter, queued_after);
                 crate::db::channels::record_success(&tx, channel_id, sent_at, next_due)?;
                 crate::db::reputation::record_publication(
                     &tx,
@@ -1045,7 +1048,14 @@ async fn plan_ahead(
             .call(move |conn| queue_db::sends_since(conn, channel_id, since))
             .await?
     };
-    let slots = scheduler::upcoming_slots(channel, now, sent_today, order.len());
+    let queued = {
+        let channel_id = channel.id;
+        state
+            .db
+            .call(move |conn| queue_db::count_state(conn, channel_id, QueueState::Queued))
+            .await?
+    };
+    let slots = scheduler::upcoming_slots(channel, now, sent_today, queued, order.len());
     Ok(order
         .into_iter()
         .zip(slots)
@@ -1267,7 +1277,7 @@ pub fn next_slot_hint(
     if !crate::queue::scheduler::within_daily_cap(channel, sent_today) {
         return "daily cap reached".into();
     }
-    match crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
+    match crate::queue::scheduler::upcoming_slots(channel, now, sent_today, queued, 1)
         .into_iter()
         .next()
     {

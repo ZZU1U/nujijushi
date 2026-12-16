@@ -50,6 +50,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0036_jobs_post_state.sql"),
     include_str!("../../migrations/0037_shuffle_queue.sql"),
     include_str!("../../migrations/0038_artist_profiles.sql"),
+    include_str!("../../migrations/0039_adaptive_pacing.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -68,6 +69,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0006_jobs_post_state.sql"),
     include_str!("../../migrations/postgres/0007_shuffle_queue.sql"),
     include_str!("../../migrations/postgres/0008_artist_profiles.sql"),
+    include_str!("../../migrations/postgres/0009_adaptive_pacing.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -78,6 +80,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0006_jobs_post_state.sql"),
     include_str!("../../migrations/mysql/0007_shuffle_queue.sql"),
     include_str!("../../migrations/mysql/0008_artist_profiles.sql"),
+    include_str!("../../migrations/mysql/0009_adaptive_pacing.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -186,6 +189,7 @@ fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Res
             let installed = match version {
                 6 => mysql_has_jobs_post_state_index(&backend.conn())?,
                 7 => column_exists(&backend.conn(), "channels", "shuffle_queue")?,
+                9 => column_exists(&backend.conn(), "channels", "adaptive_pacing")?,
                 _ => false,
             };
             if !installed {
@@ -344,8 +348,9 @@ pub(super) mod tests {
         assert_shuffle_default(&backend.conn())?;
         backend.execute_batch(LEGACY_ARTISTS)?;
         let head = migrate_server(backend)?;
-        assert!(head >= 8, "server schema reached {head}");
-        if backend.dialect() == Dialect::MySql && head == 8 {
+        assert!(head >= 9, "server schema reached {head}");
+        assert_adaptive_default(&backend.conn())?;
+        if backend.dialect() == Dialect::MySql && head == 9 {
             // Replay the migrations as if interrupted after their DDL committed.
             backend
                 .conn()
@@ -354,6 +359,7 @@ pub(super) mod tests {
             assert_eq!(server_schema_version(&mut backend.conn())?, head);
             assert_server_jobs_post_state_index(&backend.conn())?;
             assert_shuffle_default(&backend.conn())?;
+            assert_adaptive_default(&backend.conn())?;
         }
         assert_profile_upgrade(&backend.conn())
     }
@@ -434,6 +440,16 @@ pub(super) mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(value, 0, "existing channels keep their current order");
+        Ok(())
+    }
+
+    fn assert_adaptive_default(conn: &sql::Connection<'_>) -> Result<()> {
+        let value: i64 = conn.query_row(
+            "SELECT adaptive_pacing FROM channels WHERE tg_id = '@migration_channel'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(value, 0, "existing channels start with a fixed pace");
         Ok(())
     }
 
@@ -848,6 +864,23 @@ pub(super) mod tests {
         .unwrap();
         assert!(migrate(&mut conn).unwrap() >= 37);
         crate::db::with_conn(&mut conn, |conn| assert_shuffle_default(conn)).unwrap();
+    }
+
+    #[test]
+    fn old_channels_keep_a_fixed_pace_on_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for script in &MIGRATIONS[..38] {
+            conn.execute_batch(script).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 38).unwrap();
+        conn.execute(
+            "INSERT INTO channels (alias, title, tg_id, created_at)
+             VALUES ('migration-channel', 'Legacy channel', '@migration_channel', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() as i64);
+        crate::db::with_conn(&mut conn, |conn| assert_adaptive_default(conn)).unwrap();
     }
 
     #[test]

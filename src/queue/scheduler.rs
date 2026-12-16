@@ -76,9 +76,69 @@ pub fn next_active_start(channel: &Channel, after: DateTime<Utc>) -> DateTime<Ut
     after
 }
 
-/// When the next slot is due. `jitter` is added to the interval (0 = off).
-pub fn next_due(channel: &Channel, now: DateTime<Utc>, jitter_secs: i64) -> DateTime<Utc> {
-    let interval = channel.interval_minutes.max(1) * 60;
+/// Minutes in one of the channel's active windows. Wrapped windows count
+/// through midnight; an unusable window counts as a full day so a malformed
+/// time string cannot make the queue look tiny.
+fn active_window_minutes(channel: &Channel) -> i64 {
+    let (Ok(from), Ok(to)) = (
+        parse_hhmm(&channel.active_from),
+        parse_hhmm(&channel.active_to),
+    ) else {
+        return 24 * 60;
+    };
+    if from == to {
+        return 0;
+    }
+    let seconds = (to - from).num_seconds();
+    let seconds = if seconds > 0 {
+        seconds
+    } else {
+        seconds + 24 * 60 * 60
+    };
+    seconds / 60
+}
+
+/// The queue length that counts as one active day's output at the configured
+/// interval. Adaptive pacing treats this depth as the normal pace; the daily
+/// cap can only make that normal depth smaller.
+pub fn normal_queue_depth(channel: &Channel) -> i64 {
+    let slots = active_window_minutes(channel) / channel.interval_minutes.max(1);
+    let slots = if channel.daily_cap > 0 {
+        slots.min(channel.daily_cap)
+    } else {
+        slots
+    };
+    slots.max(1)
+}
+
+/// Spacing in minutes before the next slot, given how many posts are still
+/// queued after the slot that just fired.
+///
+/// Without `adaptive_pacing` this is the configured interval. With it, a
+/// queue longer than [`normal_queue_depth`] scales the interval down and a
+/// shorter one scales it up, bounded by 8x faster and 4x slower than the
+/// configured interval (and never under one minute).
+pub fn paced_interval_minutes(channel: &Channel, queued: i64) -> i64 {
+    let base = channel.interval_minutes.max(1);
+    if !channel.adaptive_pacing || queued <= 0 {
+        return base;
+    }
+    let normal = normal_queue_depth(channel) as f64;
+    let scaled = (base as f64 * normal / queued as f64).round() as i64;
+    let fastest = (base.saturating_add(7) / 8).max(1);
+    let slowest = base.saturating_mul(4);
+    scaled.clamp(fastest, slowest)
+}
+
+/// When the next slot is due. `jitter` is added to the interval (0 = off) and
+/// `queued` is the number of posts still waiting after the send.
+pub fn next_due(
+    channel: &Channel,
+    now: DateTime<Utc>,
+    jitter_secs: i64,
+    queued: i64,
+) -> DateTime<Utc> {
+    let interval = paced_interval_minutes(channel, queued) * 60;
     let jitter = jitter_secs.clamp(0, channel.jitter_secs.max(0));
     let next = now + Duration::seconds(interval + jitter);
     next_active_start(channel, next)
@@ -128,13 +188,13 @@ pub fn upcoming_slots(
     channel: &Channel,
     now: DateTime<Utc>,
     sent_today: i64,
+    queued: i64,
     count: usize,
 ) -> Vec<DateTime<Utc>> {
     if count == 0 || !channel.enabled || channel.paused {
         return Vec::new();
     }
-    let interval =
-        Duration::seconds(channel.interval_minutes.max(1) * 60 + channel.jitter_secs.max(0) / 2);
+    let mut queued = queued.max(0);
     // a due channel publishes on the next tick; otherwise wait for the stored slot
     let mut cursor = match channel.next_due_at {
         Some(due) if due > now => due,
@@ -167,6 +227,10 @@ pub fn upcoming_slots(
         }
         out.push(slot);
         sent += 1;
+        queued = (queued - 1).max(0);
+        let interval = Duration::seconds(
+            paced_interval_minutes(channel, queued) * 60 + channel.jitter_secs.max(0) / 2,
+        );
         cursor = slot + interval;
     }
     out
@@ -293,7 +357,7 @@ mod tests {
         let mut ch = channel("09:00", "17:00", "UTC");
         ch.interval_minutes = 60;
         let now = utc(2025, 5, 1, 16, 30);
-        let due = next_due(&ch, now, 0);
+        let due = next_due(&ch, now, 0, 0);
         assert_eq!(due, utc(2025, 5, 2, 9, 0));
     }
 
@@ -303,9 +367,9 @@ mod tests {
         ch.interval_minutes = 10;
         ch.jitter_secs = 60;
         let now = utc(2025, 5, 1, 12, 0);
-        assert_eq!(next_due(&ch, now, 0), utc(2025, 5, 1, 12, 10));
-        assert_eq!(next_due(&ch, now, 600), utc(2025, 5, 1, 12, 11));
-        assert_eq!(next_due(&ch, now, -30), utc(2025, 5, 1, 12, 10));
+        assert_eq!(next_due(&ch, now, 0, 0), utc(2025, 5, 1, 12, 10));
+        assert_eq!(next_due(&ch, now, 600, 0), utc(2025, 5, 1, 12, 11));
+        assert_eq!(next_due(&ch, now, -30, 0), utc(2025, 5, 1, 12, 10));
     }
 
     #[test]
@@ -358,15 +422,22 @@ mod tests {
         c: &Channel,
         next_due: DateTime<Utc>,
         sent_today: i64,
+        queued: i64,
         count: usize,
     ) -> Vec<String> {
         let mut c = c.clone();
         c.next_due_at = Some(next_due);
         c.last_sent_at = Some(next_due);
-        upcoming_slots(&c, next_due - Duration::minutes(5), sent_today, count)
-            .into_iter()
-            .map(|slot| slot.format("%m-%d %H:%M").to_string())
-            .collect()
+        upcoming_slots(
+            &c,
+            next_due - Duration::minutes(5),
+            sent_today,
+            queued,
+            count,
+        )
+        .into_iter()
+        .map(|slot| slot.format("%m-%d %H:%M").to_string())
+        .collect()
     }
 
     #[test]
@@ -376,13 +447,16 @@ mod tests {
         c.jitter_secs = 0;
         let due = utc(2025, 5, 1, 12, 0);
         assert_eq!(
-            upcoming(&c, due, 0, 3),
+            upcoming(&c, due, 0, 0, 3),
             vec!["05-01 12:00", "05-01 12:10", "05-01 12:20"],
             "one slot every ten minutes, starting at the stored due time"
         );
         // the mean jitter is added to the interval (10 min + half of 10 min)
         c.jitter_secs = 600;
-        assert_eq!(upcoming(&c, due, 0, 2), vec!["05-01 12:00", "05-01 12:15"]);
+        assert_eq!(
+            upcoming(&c, due, 0, 0, 2),
+            vec!["05-01 12:00", "05-01 12:15"]
+        );
     }
 
     #[test]
@@ -391,7 +465,7 @@ mod tests {
         c.interval_minutes = 60;
         c.jitter_secs = 0;
         assert_eq!(
-            upcoming(&c, utc(2025, 5, 1, 9, 30), 0, 2),
+            upcoming(&c, utc(2025, 5, 1, 9, 30), 0, 0, 2),
             vec!["05-01 09:30", "05-02 09:00"],
             "the second slot lands after the window, so it waits for tomorrow"
         );
@@ -405,7 +479,7 @@ mod tests {
         c.daily_cap = 2;
         // one already sent today: the second slot is the last of the day
         assert_eq!(
-            upcoming(&c, utc(2025, 5, 1, 20, 0), 1, 2),
+            upcoming(&c, utc(2025, 5, 1, 20, 0), 1, 0, 2),
             vec!["05-01 20:00", "05-02 00:00"]
         );
     }
@@ -415,10 +489,10 @@ mod tests {
         let mut c = channel("00:00", "23:59", "UTC");
         let due = utc(2025, 5, 1, 12, 0);
         c.paused = true;
-        assert!(upcoming(&c, due, 0, 3).is_empty());
+        assert!(upcoming(&c, due, 0, 0, 3).is_empty());
         c.paused = false;
         c.enabled = false;
-        assert!(upcoming(&c, due, 0, 3).is_empty());
+        assert!(upcoming(&c, due, 0, 0, 3).is_empty());
         // a due channel publishes on the next tick
         c.enabled = true;
         let now = utc(2025, 5, 1, 12, 0);
@@ -426,13 +500,87 @@ mod tests {
         c.interval_minutes = 10;
         c.jitter_secs = 0;
         assert_eq!(
-            upcoming_slots(&c, now, 0, 1)
+            upcoming_slots(&c, now, 0, 0, 1)
                 .iter()
                 .map(|slot| slot.format("%H:%M").to_string())
                 .collect::<Vec<_>>(),
             vec!["12:00"],
             "no stored next_due means now"
         );
+    }
+
+    #[test]
+    fn adaptive_pacing_scales_with_queue_depth() {
+        let mut c = channel("09:00", "23:00", "UTC");
+        c.interval_minutes = 120; // 840 minutes / 120 = 7 posts a day
+        assert_eq!(normal_queue_depth(&c), 7);
+        assert_eq!(paced_interval_minutes(&c, 100), 120, "off by default");
+
+        c.adaptive_pacing = true;
+        assert_eq!(paced_interval_minutes(&c, 0), 120);
+        assert_eq!(paced_interval_minutes(&c, 7), 120);
+        assert_eq!(paced_interval_minutes(&c, 14), 60);
+        assert_eq!(paced_interval_minutes(&c, 1), 480);
+        assert_eq!(paced_interval_minutes(&c, 56), 15);
+        assert_eq!(paced_interval_minutes(&c, 1000), 15, "8x faster at most");
+
+        c.daily_cap = 3;
+        assert_eq!(normal_queue_depth(&c), 3);
+        assert_eq!(paced_interval_minutes(&c, 3), 120);
+        assert_eq!(paced_interval_minutes(&c, 6), 60);
+    }
+
+    #[test]
+    fn adaptive_normal_depth_handles_wrapping_and_bad_windows() {
+        let mut c = channel("22:00", "02:00", "UTC");
+        c.interval_minutes = 30;
+        assert_eq!(normal_queue_depth(&c), 8);
+        c.interval_minutes = 300;
+        assert_eq!(normal_queue_depth(&c), 1);
+        c.active_from = "not a time".into();
+        assert_eq!(
+            normal_queue_depth(&c),
+            4,
+            "a malformed window is a full day"
+        );
+        c.active_from = "09:00".into();
+        c.active_to = "09:00".into();
+        assert_eq!(
+            normal_queue_depth(&c),
+            1,
+            "an empty window still has a floor"
+        );
+    }
+
+    #[test]
+    fn adaptive_slots_speed_up_for_a_long_queue_and_slow_for_a_short_one() {
+        let mut c = channel("00:00", "23:59", "UTC");
+        c.interval_minutes = 60;
+        c.jitter_secs = 0;
+        let due = utc(2025, 5, 1, 12, 0);
+        assert_eq!(
+            upcoming(&c, due, 0, 100, 2),
+            vec!["05-01 12:00", "05-01 13:00"],
+            "adaptive pacing off keeps the configured interval"
+        );
+
+        c.adaptive_pacing = true;
+        assert_eq!(
+            upcoming(&c, due, 0, 100, 4),
+            vec!["05-01 12:00", "05-01 12:14", "05-01 12:28", "05-01 12:42"],
+            "a long queue scales each following interval from the remaining depth"
+        );
+        assert_eq!(
+            upcoming(&c, due, 0, 2, 2),
+            vec!["05-01 12:00", "05-01 16:00"],
+            "the last waiting post is spread out to 4x the interval"
+        );
+        assert_eq!(
+            next_due(&c, due, 0, 100),
+            utc(2025, 5, 1, 12, 14),
+            "the send path uses the same adaptive interval"
+        );
+        assert_eq!(next_due(&c, due, 0, 0), utc(2025, 5, 1, 13, 0));
     }
 
     #[test]

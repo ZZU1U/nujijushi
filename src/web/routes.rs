@@ -719,7 +719,7 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
         });
         // when the next post would go out, if the scheduler is running
         let next_at = if queued > 0 {
-            crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
+            crate::queue::scheduler::upcoming_slots(channel, now, sent_today, queued, 1)
                 .into_iter()
                 .next()
                 .map(|slot| slot.to_rfc3339())
@@ -2895,7 +2895,7 @@ async fn channels_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<Channe
             })
             .await?;
         let next_at = if queued > 0 {
-            crate::queue::scheduler::upcoming_slots(channel, now, sent_today, 1)
+            crate::queue::scheduler::upcoming_slots(channel, now, sent_today, queued, 1)
                 .into_iter()
                 .next()
                 .map(|slot| slot.to_rfc3339())
@@ -2974,6 +2974,9 @@ fn channel_from_form(mut channel: Channel, form: &ChannelForm) -> Result<Channel
     }
     if form.shuffle_queue.is_some() {
         channel.shuffle_queue = ChannelForm::flag(&form.shuffle_queue);
+    }
+    if form.adaptive_pacing.is_some() {
+        channel.adaptive_pacing = ChannelForm::flag(&form.adaptive_pacing);
     }
     if let Some(policy) = form.nsfw_policy.as_deref().filter(|s| !s.is_empty()) {
         channel.nsfw_policy = policy.parse::<NsfwPolicy>()?;
@@ -3144,6 +3147,7 @@ async fn channel_edit_page(
             jitter_secs: channel.jitter_secs,
             artist_cooldown: channel.artist_cooldown,
             shuffle_queue: channel.shuffle_queue,
+            adaptive_pacing: channel.adaptive_pacing,
             nsfw_policy: channel.nsfw_policy.as_str(),
             min_media: channel.min_media,
             blocked_tags: channel.blocked_tags,
@@ -3441,6 +3445,7 @@ async fn queue_page(
             enabled: channel.enabled,
             paused: channel.paused,
             shuffle_queue: channel.shuffle_queue,
+            adaptive_pacing: channel.adaptive_pacing,
         },
         activity,
         items,

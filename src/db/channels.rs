@@ -13,7 +13,7 @@ const COLUMNS: &str = "
     active_from, active_to, tz, daily_cap, jitter_secs, artist_cooldown, nsfw_policy, min_media,
     blocked_tags, required_tags, parse_mode, template_name, template, attribution, tag_style,
     max_tags, silent, protect, include_source_tag, last_sent_at, next_due_at,
-    consecutive_failures, created_at, shuffle_queue";
+    consecutive_failures, created_at, shuffle_queue, adaptive_pacing";
 
 fn from_row(row: &Row) -> Result<Channel> {
     Ok(Channel {
@@ -33,6 +33,7 @@ fn from_row(row: &Row) -> Result<Channel> {
         jitter_secs: row.get("jitter_secs")?,
         artist_cooldown: row.get("artist_cooldown")?,
         shuffle_queue: get_bool(row, "shuffle_queue")?,
+        adaptive_pacing: get_bool(row, "adaptive_pacing")?,
         nsfw_policy: NsfwPolicy::parse(&row.get::<_, String>("nsfw_policy")?),
         min_media: row.get("min_media")?,
         blocked_tags: row.get("blocked_tags")?,
@@ -151,9 +152,10 @@ pub fn insert(conn: &Connection, channel: &Channel) -> Result<i64> {
             posts_per_slot, active_from, active_to, tz, daily_cap, jitter_secs, artist_cooldown,
             nsfw_policy, min_media, blocked_tags, required_tags, parse_mode, template_name,
             template, attribution, tag_style, max_tags, silent, protect, include_source_tag,
-            last_sent_at, next_due_at, consecutive_failures, created_at, shuffle_queue)
+            last_sent_at, next_due_at, consecutive_failures, created_at, shuffle_queue,
+            adaptive_pacing)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)
          RETURNING id",
         params![
             alias,
@@ -188,6 +190,7 @@ pub fn insert(conn: &Connection, channel: &Channel) -> Result<i64> {
             channel.consecutive_failures,
             fmt_ts(channel.created_at),
             channel.shuffle_queue as i64,
+            channel.adaptive_pacing as i64,
         ],
     )?;
     Ok(id)
@@ -202,7 +205,7 @@ pub fn update(conn: &Connection, channel: &Channel) -> Result<()> {
             min_media = ?15, blocked_tags = ?16, required_tags = ?17, parse_mode = ?18,
             template_name = ?19, template = ?20, attribution = ?21, tag_style = ?22,
             max_tags = ?23, silent = ?24, protect = ?25, include_source_tag = ?26,
-            shuffle_queue = ?27 WHERE id = ?28",
+            shuffle_queue = ?27, adaptive_pacing = ?28 WHERE id = ?29",
         params![
             alias,
             channel.title,
@@ -231,6 +234,7 @@ pub fn update(conn: &Connection, channel: &Channel) -> Result<()> {
             channel.protect as i64,
             channel.include_source_tag as i64,
             channel.shuffle_queue as i64,
+            channel.adaptive_pacing as i64,
             channel.id,
         ],
     )?;
