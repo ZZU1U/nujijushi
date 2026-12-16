@@ -4,7 +4,10 @@ version = "0.5.1"
 edition = "2024"
 rust-version = "1.95"
 description = "Local artwork archive with a scheduled Telegram channel publisher"
-license = "MIT"
+license = "WTFPL"
+homepage = "https://zx.ugo.si/nuji/"
+documentation = "https://zzu1u.github.io/nujijushi/"
+repository = "https://github.com/ZZU1U/nujijushi"
 
 [workspace]
 members = ["crates/nujijushi-sources"]

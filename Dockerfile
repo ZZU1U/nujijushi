@@ -30,6 +30,7 @@ RUN apt-get update \
     && install -d -m 0700 -o nujijushi -g nujijushi /data
 
 COPY --from=build /app/target/release/nujijushi /usr/local/bin/nujijushi
+COPY LICENSE /usr/share/doc/nujijushi/LICENSE
 COPY --from=build /app/crates/nujijushi-sources/src/twitter/LICENSE-signing /usr/share/doc/nujijushi/LICENSE-signing
 ENV HOME=/data \
     NUJIJUSHI_HOME=/data \
