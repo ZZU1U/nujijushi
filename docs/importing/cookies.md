@@ -4,7 +4,7 @@ nujijushi imports artwork URLs, local folders, and Telegram posts. Gallery sites
 
 ## Cookie files
 
-Export cookies for the site in Netscape format (e.g. with the "Get cookies.txt" browser extension) into `$NUJIJUSHI_HOME/cookies/`:
+Try a public post first. If a site needs a login, export only that site's cookies in Netscape format into `$NUJIJUSHI_HOME/cookies/` (normally `~/.nujijushi/cookies/` or `data/cookies/` on the Docker host). **Treat the file like a password.** Keep it private and out of chat, issue reports and version control.
 
 ```
 cookies/pixiv.txt      cookies/fanbox.txt      cookies/twitter.txt
@@ -29,7 +29,7 @@ For these supported sites, the importer looks up the site filename first and the
 | RedNote | native | [RedNote](rednote.md) |
 | Pawchive | native by default, gallery-dl fallback | no cookie needed; [Pawchive](pawchive.md) |
 | Danbooru, Gelbooru, ArtStation, DeviantArt, Bluesky, Tumblr | gallery-dl | the cookie files above |
-| local folders and Telegram posts | built in | [Quick start](../getting-started/quickstart.md) · [Telegram bot](../operating/bot.md) |
+| local folders and Telegram posts | built in | [Your first import](../getting-started/quickstart.md) · [Telegram bot](../operating/bot.md) |
 
 ## Watching a creator
 

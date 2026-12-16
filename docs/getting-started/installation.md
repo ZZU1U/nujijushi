@@ -1,18 +1,37 @@
 # Installation
 
-nujijushi is a single binary for Linux and macOS. It embeds the admin UI; external tools are only needed for gallery imports.
+Choose where the artwork should live. For a first try, download the app to your own computer. It includes the web interface and a local database. A folder of images is enough to get started.
+
+For an always-on Linux server, go to [Docker](../operating/docker.md) or [install with an AI assistant](agent-setup.md) instead.
+
+> Already have an archive? Stop the old app and [back up your data](../using/admin-ui.md) before opening it with a new version. Opening the database can upgrade it automatically.
 
 ## Binary
 
-Download and extract the archive for your platform from [GitHub Releases](https://github.com/ZZU1U/nujijushi/releases), then put `nujijushi` on your `PATH`.
+Open [GitHub Releases](https://github.com/ZZU1U/nujijushi/releases). Under **Assets**, choose the file ending in the text below, not the **Source code** downloads. The version number comes before this ending.
+
+| Your computer | Filename ending |
+| --- | --- |
+| Mac with Apple silicon (M-series) | `aarch64-apple-darwin.tar.gz` |
+| Mac with an Intel processor | `x86_64-apple-darwin.tar.gz` |
+| Linux, Intel or AMD 64-bit | `x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, 64-bit ARM | `aarch64-unknown-linux-gnu.tar.gz` |
+
+On a Mac, check **Apple menu → About This Mac**. On Linux, run `uname -m` in a terminal and match `x86_64` or `aarch64` to the table. The Linux downloads use glibc. There's no native Windows download.
+
+1. Extract the `.tar.gz` file using your file manager. Keep the extracted folder somewhere convenient.
+2. Open a terminal in the folder containing the **nujijushi** program. On macOS, type `cd ` (including the space) in Terminal, drag the folder into the window and press Return. On many Linux desktops, right-click inside the folder and choose **Open in Terminal**.
+3. Run `./nujijushi --help`. If you see the list of commands, continue to [your first import](quickstart.md). If you see “No such file or directory”, check that `ls` lists `nujijushi` and not just the downloaded archive.
+
+The `./` means “in this folder”. Elsewhere in these guides, use `./nujijushi` wherever you see `nujijushi` unless you put the program on your `PATH`.
 
 ## Docker
 
-For a Linux server, use Docker Compose with an image from GitHub Container Registry. [Docker deployment](../operating/docker.md) covers the initial setup, image tags, and backups.
+The [Docker guide](../operating/docker.md) walks through installing on a Linux server, signing in from your own computer and making backups. The container includes the gallery and video tools listed below.
 
 ## From source
 
-Rust 1.95 and Node.js 24 LTS are required.
+Only build from source if you want to compile the app yourself. Run these commands from the repository root with Rust 1.95 and Node.js 24 LTS:
 
 ```bash
 npm ci --prefix webui
@@ -24,7 +43,10 @@ A Rust-only build works with `cargo install --path . --locked`. If the Vite bund
 
 ## External tools
 
-Install `gallery-dl` for gallery-site imports and `ffmpeg` for video thumbnails or [Pixiv animations](../importing/pixiv.md#animated-artwork-ugoira). Pixiv animation conversion needs FFmpeg's H.264 encoder (`libx264`). **Fit video to Telegram** also needs `ffprobe` beside the configured `ffmpeg` executable and AAC encoding support; normal ffmpeg packages include these. Importing a folder of images only needs nujijushi. The native FANBOX backend needs `curl` on `PATH`; the container image includes it.
+Add these only when you need the corresponding feature:
+
+- **Gallery links:** install [gallery-dl](https://github.com/mikf/gallery-dl#installation) for the default Pixiv and X importers and many other sites. Some sites need [cookies](../importing/cookies.md). The native FANBOX importer needs `curl` on `PATH`.
+- **Video thumbnails and [Pixiv animations](../importing/pixiv.md#animated-artwork-ugoira):** install [FFmpeg](https://ffmpeg.org/download.html). Pixiv animation conversion needs its H.264 encoder (`libx264`). **Fit video to Telegram** also needs `ffprobe` beside the configured `ffmpeg` executable and AAC encoding support; normal FFmpeg packages include these.
 
 ## Native backends
 
@@ -43,4 +65,4 @@ Native backends take individual post URLs, and Pixiv's, Patreon's, and Pawchive'
 
 ## Next
 
-Run `nujijushi init`, then follow the [quick start](quickstart.md). `nujijushi doctor --offline` checks the local setup without contacting Telegram.
+Follow the [quick start](quickstart.md) to create the archive, sign in and import a folder. `nujijushi doctor --offline` checks an initialized installation without contacting Telegram.

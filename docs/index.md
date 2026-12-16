@@ -1,31 +1,37 @@
 # nujijushi
 
-nujijushi is a local artwork archive that publishes curated posts to Telegram channels on a schedule. It runs as a single Rust binary with a CLI, a web admin UI, and a Telegram bot.
-
-- **Import** artwork from sites like Pixiv, X, and Danbooru via `gallery-dl`, from local folders, or from Telegram posts.
-- **Curate** a searchable archive with tags, ratings, thumbnails, and deduplicated media files.
-- **Publish** albums with captions built from artist and source metadata, per-channel schedules, and NSFW rules.
-- **Mirror** the archive to a local folder, WebDAV server, S3-compatible bucket, or private Telegram channel.
+Keep a searchable archive of artwork on your computer or server, and schedule selected posts to your Telegram channels. Import links or folders, browse the saved files by artist and tag, then connect your own bot and review each post before it goes out.
 
 ## Start here
 
-| I want to | Read |
-|---|---|
-| install it, then import a first post | [Installation](getting-started/installation.md) · [Quick start](getting-started/quickstart.md) |
-| change a setting | [Configuration](getting-started/configuration.md) |
-| import from Pixiv, FANBOX, Patreon, X, RedNote, or Pawchive | [Sources and cookies](importing/cookies.md) |
-| run it on a server | [Docker](operating/docker.md) · [Webhooks](operating/webhook.md) |
-| script against a running instance | [Admin API](using/admin-api.md) |
-| work on the code | [Development](development/index.md) |
+- **On a Mac or Linux computer:** [Choose a download](getting-started/installation.md#binary) and [import your first folder](getting-started/quickstart.md). No Telegram account or separate database needed.
+- **On a Linux server:** [Set up Docker and sign in over SSH](operating/docker.md). The web interface stays off the public internet.
+- **With an AI assistant:** [Copy a setup prompt and review the plan](getting-started/agent-setup.md). You handle tokens and sign-in yourself.
+
+[![Channel settings with posting schedule, caption preview and queue controls](https://zx.ugo.si/nuji/screenshots/channel.png)](https://zx.ugo.si/nuji/#screenshots)
+
+*Telegram channel settings and caption preview in the web interface.* [See all five screenshots](https://zx.ugo.si/nuji/#screenshots)
 
 ## How it works
 
-An import copies media into `$NUJIJUSHI_HOME` and records the post in the [metadata database](operating/database.md) (SQLite by default). You review the post, queue it for a channel, and the scheduler publishes it when that channel's next slot comes up. The CLI, the admin UI, and the bot are three front ends over the same services: a post queued from Telegram shows up in the web UI and is sent by the same worker, under the same rules.
+**An import makes a copy.** A saved post can contain several images or videos. The files live in your [archive folder](getting-started/configuration.md#data-layout), with artist, tag and other details in a [database](operating/database.md). Identical files share disk space. Back up the folder and any external database.
 
-The [architecture guide](https://github.com/ZZU1U/nujijushi/blob/main/codebase.md) follows each request flow in detail.
+**A queue is a list of posts for one channel.** Saving a post and putting it in a queue are separate choices. The web interface, command line and bot all see the same queue. With scheduled publishing enabled, the next eligible post goes out when the channel has a slot.
+
+## What would you like to do?
+
+| Task | Guide |
+| --- | --- |
+| Save links from Pixiv, X, FANBOX, Patreon and more | [Sources and cookies](importing/cookies.md) · [Browser extension](https://github.com/ZZU1U/nujijushi/tree/main/extension) |
+| Collect new work from an artist automatically | [Artist sources](importing/watches.md) |
+| Find and organize saved posts | [Web interface](using/admin-ui.md) · [Tag suggestions](using/tag-suggestions.md) · [Mobile app](using/mobile-app.md) |
+| Publish to Telegram | [First preview](getting-started/quickstart.md#publish-to-telegram) · [Captions](using/captions.md) · [Schedules](using/scheduling.md) · [Bot commands](operating/bot.md) |
+| Keep another copy of the media | [Storage mirrors](operating/storage.md) |
+| Diagnose a problem | [Troubleshooting](operating/troubleshooting.md) · [Health checks](operating/monitoring.md) |
+| Automate an existing installation | [Commands](using/commands.md) · [Admin API](using/admin-api.md) · [Plain-text guide index](https://zx.ugo.si/nuji/llms.txt) |
 
 ## Get the code
 
-The source is on [GitHub](https://github.com/ZZU1U/nujijushi). Release binaries are on [Releases](https://github.com/ZZU1U/nujijushi/releases); container images are on GitHub Container Registry.
+[Source on GitHub](https://github.com/ZZU1U/nujijushi) · [Releases](https://github.com/ZZU1U/nujijushi/releases) · [Development](development/index.md) · [WTFPL v2](https://github.com/ZZU1U/nujijushi/blob/main/LICENSE)
 
-Archive and republish artwork you have the right to share.
+Only archive and share work you have permission to use. The software license doesn't cover the artwork.

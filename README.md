@@ -1,89 +1,76 @@
 # nujijushi
 
-[![ci](https://github.com/ZZU1U/nujijushi/actions/workflows/ci.yml/badge.svg)](https://github.com/ZZU1U/nujijushi/actions/workflows/ci.yml)
+**A private artwork archive and Telegram publishing queue that you run on your own computer or server.** Save images and videos from the web or a folder, organize them by artist and tag, and schedule selected posts to your Telegram channels. Your files stay on your disk even if the original link stops working.
 
-nujijushi is a local artwork archive that publishes curated posts to Telegram channels on a schedule. It runs as a single Rust binary with a CLI, a web admin UI, and a Telegram bot.
+[**See the app**](https://zx.ugo.si/nuji/#screenshots) · [Telegram publishing](https://zx.ugo.si/nuji/#publishing) · [Download](https://github.com/ZZU1U/nujijushi/releases) · [User guide](https://zzu1u.github.io/nujijushi/) · [Install with an agent](docs/getting-started/agent-setup.md) · [WTFPL v2](LICENSE)
 
-- **Import** artwork from sites like Pixiv, X, Danbooru, and Pawchive via `gallery-dl`, from local folders, or from Telegram posts.
-- **Curate** a searchable SQLite archive with tags, ratings, thumbnails, and deduplicated media files.
-- **Publish** albums with captions built from artist and source metadata, per-channel schedules, and NSFW rules.
-- **Mirror** the archive to a local folder, WebDAV server, S3-compatible bucket, or private Telegram channel.
+[![A saved illustration in nujijushi, with its source, artist, tags, editing controls and Telegram queue](site/screenshots/post.png)](https://zx.ugo.si/nuji/#screenshots)
 
-**[Documentation](https://zzu1u.github.io/nujijushi/)** · [Releases](https://github.com/ZZU1U/nujijushi/releases) · [Container images](https://github.com/ZZU1U/nujijushi/pkgs/container/nujijushi)
+[Posts grid](site/screenshots/posts.png) · [Artist archive](site/screenshots/artist.png) · [Channel settings](site/screenshots/channel.png) · [Dashboard](site/screenshots/dashboard.png)
 
 ## Install
 
-Download and extract the binary for your platform from [GitHub Releases](https://github.com/ZZU1U/nujijushi/releases), then put it on your `PATH`.
+| Where do you want to keep your collection? | Start here |
+| --- | --- |
+| My Linux computer or Mac | [Pick the right download](docs/getting-started/installation.md#binary), then follow the quick start below. |
+| A Linux server | [Docker Compose and private access over SSH](docs/operating/docker.md) · [Container images](https://github.com/ZZU1U/nujijushi/pkgs/container/nujijushi) |
+| A server, with help from an AI assistant | [Copy the setup prompt](docs/getting-started/agent-setup.md) · [Plain-text guide index](site/llms.txt) |
+| I already have an archive | [Back up before upgrading](docs/using/admin-ui.md) or [move a Docker installation](docs/operating/docker.md#back-up-and-move-the-archive). |
 
-For a Linux server, use the [Docker image](https://zzu1u.github.io/nujijushi/operating/docker.html). To build from a checkout with Rust 1.95 and Node.js 24 LTS:
+## Quick start
 
-```bash
+For a **new local archive**, open a private terminal in the folder containing the extracted program. Run these commands one at a time:
+
+```sh
+./nujijushi init
+./nujijushi serve
+```
+
+1. Save the `ui token` from `init` like a password. Don't paste it into chat. You can skip the Telegram instructions.
+2. Leave `serve` running and sign in at **[127.0.0.1:8788](http://127.0.0.1:8788/)**. The dashboard's publishing checklist can wait.
+3. Open **Import** and paste the full path to a small folder of images. Leave **After import → Do not queue** selected and click **Start import**. Check **Jobs**, then open **Posts** to see your artwork.
+
+That's a working private archive. No bot, extra tools or database setup needed. Press `Ctrl+C` to stop the app; next time, run only `./nujijushi serve`. Your [archive folder](docs/getting-started/configuration.md#data-layout) defaults to `~/.nujijushi`.
+
+**Ready to publish?** Follow the [first Telegram preview](docs/getting-started/quickstart.md#publish-to-telegram). `serve` runs the web interface and background jobs. `run` also starts the scheduler and normally the bot. Don't start both for the same archive.
+
+## What you can do
+
+- **Collect.** Import from Pixiv, FANBOX, Patreon, X, RedNote, Pawchive, Telegram and [other sources](docs/importing/cookies.md). [Clip links in your browser](extension/README.md) or [watch an artist](docs/importing/watches.md) for new work.
+- **Organize.** [Link artist accounts](docs/using/admin-ui.md#link-artist-accounts), search by tags, review duplicates and optionally [get tag suggestions](docs/using/tag-suggestions.md). Identical files share one copy.
+- **Share.** Choose posts, preview [captions](docs/using/captions.md) with credit and source links, and set each channel's [schedule](docs/using/scheduling.md) and [content rules](docs/using/nsfw.md).
+- **Keep a second copy.** [Mirror files](docs/operating/storage.md) to a directory, WebDAV, S3-compatible storage or a private Telegram channel. Back up your settings and database separately.
+
+## Documentation
+
+The [web interface](docs/using/admin-ui.md), [mobile app](docs/using/mobile-app.md), [Telegram bot](docs/operating/bot.md), [command line](docs/using/commands.md) and [JSON API](docs/using/admin-api.md) all work with the same archive. The default [database](docs/operating/database.md) is SQLite; PostgreSQL and MySQL are also supported.
+
+- [Guide index](docs/SUMMARY.md) · [Example settings](config.example.toml) · [Environment variables](.env.example)
+- [Troubleshooting](docs/operating/troubleshooting.md) — run `nujijushi doctor --offline` to check a configured installation without contacting Telegram.
+- [Server setup for agents](docs/getting-started/agent-setup.md) — confirm the plan first, leave credentials and sign-in to the owner, and verify private access without publishing.
+
+## Development commands
+
+[![CI](https://github.com/ZZU1U/nujijushi/actions/workflows/ci.yml/badge.svg)](https://github.com/ZZU1U/nujijushi/actions/workflows/ci.yml)
+
+One Rust binary embeds the web UI. To [build from source](docs/getting-started/installation.md#from-source) with Rust 1.95 and Node.js 24 LTS:
+
+```sh
 npm ci --prefix webui
 npm run build --prefix webui
 NUJIJUSHI_REQUIRE_WEBUI=1 cargo install --path . --locked
 ```
 
-Install `gallery-dl` for gallery-site imports and `ffmpeg` if you want video thumbnails. Importing a folder of images only needs nujijushi. Pixiv, X, FANBOX, Pawchive, and RedNote have native importers; Pawchive is native by default and uses gallery-dl as its fallback. Cookie files and fallbacks are covered under [Importing](https://zzu1u.github.io/nujijushi/importing/cookies.html).
+The [justfile](justfile) includes `just check` (UI build, formatting check, Clippy and tests), `just e2e` (Playwright), `just serve`, `just run` and `just zigbuild` (Linux x86-64; run `just zigbuild-setup` once). `just docs` builds the [mdBook guides](docs/) and `just docs-serve` previews them. The [landing page](site/index.html) is a separate static site.
 
-## Quick start
-
-```bash
-nujijushi init   # creates ~/.nujijushi and prints the admin UI token
-nujijushi run    # scheduler, admin UI on http://127.0.0.1:8788/, Telegram bot
-```
-
-Sign in with the token from `init`. The dashboard walks you through connecting Telegram, importing artwork, and holding the first post for preview. Confirm the preview to let the scheduler publish it.
-
-From the CLI, the same path is:
-
-```bash
-nujijushi channel add art @yourchannel --interval 180 --nsfw spoil
-nujijushi import ./artwork
-nujijushi ls --state approved
-nujijushi queue add 1 --channel art
-nujijushi preview art
-nujijushi push --channel art --dry-run
-```
-
-Use the channel's numeric `-100…` ID for a private channel, and add your Telegram user ID to `[access] admins` if you want to manage the archive from the bot. The [quick start](https://zzu1u.github.io/nujijushi/getting-started/quickstart.html) has the full walkthrough, including the guided web setup. The same instance also serves a phone-first app at `/app` that works as a [Telegram Mini App](https://zzu1u.github.io/nujijushi/using/mobile-app.html).
-
-## Development commands
-
-The checkout includes a [`justfile`](justfile) for the common local tasks. Run
-`just` to list everything.
-
-```bash
-just check          # build the UI, then fmt, clippy, and cargo tests
-just e2e            # build the binary and run the Playwright suite
-just serve          # serve the UI and background jobs
-just run            # schedules, web UI, and bot
-just zigbuild       # Linux x86_64 release via cargo-zigbuild
-```
-
-`just zigbuild` defaults to `x86_64-unknown-linux-gnu` and writes
-`target/x86_64-unknown-linux-gnu/release/nujijushi`. Install the cross
-toolchain once with `just zigbuild-setup` (or `rustup target add
-x86_64-unknown-linux-gnu` and `cargo install cargo-zigbuild`).
-
-Release binaries embed the frontend and run with the usual `nujijushi run` or `nujijushi serve` command. Stop older processes and back up your archive before upgrading a database used by an older binary.
-
-## Documentation
-
-The guides live at **<https://zzu1u.github.io/nujijushi/>** and are built from [`docs/`](docs/) with mdBook. `just docs` builds the site locally and `just docs-serve` serves it with live reload.
-
-| Guide | Covers |
-|---|---|
-| [Documentation site](https://zzu1u.github.io/nujijushi/) | Installation, configuration, imports, publishing, operations, and troubleshooting |
-| [Example config](config.example.toml) · [Environment overrides](.env.example) | Settings, defaults, and environment variable names |
-| [Browser extension](extension/README.md) | Clip artwork URLs for batch import |
-| [Architecture](codebase.md) · [Contributing](AGENTS.md) | Request flows, invariants, and development checks |
-
-For setup problems, start with `nujijushi doctor`. Use `nujijushi doctor --offline` to check local configuration and dependencies.
-
-Archive and republish artwork you have the right to share.
+[Development guide](docs/development/index.md) · [Architecture](codebase.md) · [Contributor and coding-agent instructions](AGENTS.md)
 
 ## Acknowledgments
 
-- Thanks to mikf and the gallery-dl contributors. Their work powers nujijushi's imports from online galleries and artwork feeds. [gallery-dl](https://codeberg.org/mikf/gallery-dl) · [Supported sites](https://gdl-org.github.io/docs/supportedsites.html)
-- Thanks to AlpinDale for creating FoidFinder, which powers the optional artwork tag suggestions. [FoidFinder](https://github.com/AlpinDale/foidfinder) · [AlpinDale](https://github.com/AlpinDale)
-- Thanks to the Nazurin project for inspiring nujijushi. [Nazurin](https://github.com/y-young/nazurin)
+Thanks to mikf and the [gallery-dl](https://codeberg.org/mikf/gallery-dl) contributors for [gallery imports](https://gdl-org.github.io/docs/supportedsites.html), [AlpinDale](https://github.com/AlpinDale) for [FoidFinder](https://github.com/AlpinDale/foidfinder), and [Nazurin](https://github.com/y-young/nazurin) for the inspiration.
+
+## License
+
+nujijushi's own code is licensed under the [WTFPL, version 2](LICENSE). Third-party materials retain their own terms, including the [signing code](crates/nujijushi-sources/src/twitter/LICENSE-signing), [React Bits](webui/public/assets/react-bits-LICENSE.txt), [Geist](webui/src/fonts/geist-LICENSE.txt) and [Geist Mono](webui/src/fonts/geist-mono-LICENSE.txt).
+
+The license doesn't cover the artwork shown or imported. Only archive and share work you have permission to use.

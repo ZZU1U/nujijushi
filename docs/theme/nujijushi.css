@@ -2,26 +2,27 @@
 .light {
   --bg: #f7f1e6;
   --fg: #332921;
-  --sidebar-bg: #f2ebdd;
+  --sidebar-bg: #f0e8da;
   --sidebar-fg: #594a3d;
   --sidebar-non-existant: #b3a390;
   --sidebar-active: #69452f;
-  --sidebar-spacer: #e3d8c6;
+  --sidebar-header-border-color: #69452f;
+  --sidebar-spacer: #e3d8c8;
   --scrollbar: #c7b8a3;
   --icons: #8a7763;
   --icons-hover: #332921;
   --links: #69452f;
-  --inline-code-color: #6b3f22;
-  --theme-popup-bg: #f7f1e6;
+  --inline-code-color: #5c3b28;
+  --theme-popup-bg: #fbf7ef;
   --theme-popup-border: #c7b8a3;
-  --theme-hover: #ece2d2;
-  --quote-bg: #efe6d7;
+  --theme-hover: #efe6d7;
+  --quote-bg: #f0e8da;
   --quote-border: #d8c9b4;
   --table-border-color: #d8c9b4;
-  --table-header-bg: #ece2d2;
-  --table-alternate-bg: #f4ede1;
+  --table-header-bg: #efe6d7;
+  --table-alternate-bg: #fbf7ef;
   --searchbar-border-color: #c7b8a3;
-  --searchbar-bg: #fffaf1;
+  --searchbar-bg: #fffdf8;
   --searchbar-fg: #332921;
   --searchbar-shadow-color: #c7b8a3;
   --searchresults-header-fg: #594a3d;
@@ -30,6 +31,13 @@
   --search-mark-bg: #e8cf9e;
   --warning-border: #b4693a;
   --color-scheme: light;
+}
+
+/* Keep links legible against both the page and sidebar in the default dark theme. */
+.navy {
+  --links: #d9b184;
+  --sidebar-active: #d9b184;
+  --sidebar-header-border-color: #c08f5e;
 }
 
 h1,
@@ -49,10 +57,48 @@ a {
   border-right: 1px solid var(--sidebar-spacer);
 }
 
-.light .sidebar .chapter-item .active {
+.sidebar .chapter-item .active {
   font-weight: 600;
 }
 
-.light .content main {
+.content main {
   max-width: 46em;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.content main h1, .content main h2, .content main h3 {
+  line-height: 1.25;
+}
+
+.content main h2 {
+  margin-top: 1.6em;
+}
+
+.content main a:not(.header) {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+
+.content main a:hover {
+  text-decoration-color: currentColor;
+}
+
+.content main img {
+  border-radius: .5em;
+  max-width: 100%;
+}
+
+.content main pre code.language-text {
+  white-space: pre-wrap;
+}
+
+.content main td, .content main th {
+  text-align: left;
+  vertical-align: top;
+  padding: .5em .75em;
+}
+
+.content main li + li {
+  margin-top: .35em;
 }

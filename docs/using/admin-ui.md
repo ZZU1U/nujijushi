@@ -1,6 +1,8 @@
 # Admin UI
 
-`nujijushi run` (or `nujijushi serve`) serves it on `127.0.0.1:8788`. Auth is a single token (`[web] token`) exchanged for an HttpOnly cookie; forms carry a CSRF token. Binding to a non-loopback address is possible but logs a warning. The UI follows the browser's light or dark preference; there is no separate theme setting.
+Open [http://127.0.0.1:8788/](http://127.0.0.1:8788/) on the computer running nujijushi, or use your [SSH tunnel](../operating/docker.md#start-and-check-the-ui). Sign in with the UI token from `init`. New here? [Import a folder](../getting-started/quickstart.md#import-a-folder) or [see the screenshots](https://zx.ugo.si/nuji/#screenshots).
+
+Both `nujijushi serve` and `nujijushi run` start the UI. Only `run` starts the posting scheduler. The browser exchanges the token (`[web] token`) for an HttpOnly cookie; forms carry a CSRF token. Binding to a non-loopback address logs a warning. The UI follows your browser's light or dark preference.
 
 Before upgrading an existing archive, stop older nujijushi workers and take a full backup. For SQLite, use `nujijushi export --with-media --out <backup-directory>`. For a [server database](../operating/database.md#what-changes-with-a-server-backend), save the archive directory and dump the database separately. The new binary applies pending migrations when it opens the archive.
 
@@ -8,7 +10,16 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). On s
 
 ## Pages
 
-Dashboard (queue depth, next slot per channel, unconfirmed sends, recent sends, recent jobs; refreshes while visible) · posts grid with filters + bulk approve, reject, mark NSFW/SFW, add to queue and delete (sent and rejected posts are hidden by default; `?sent=all` and `?state=all` bring them back; state-coloured badges, a guest submitter is named) · post detail with caption previews per channel and the total size of the media · channel list + create/remove · channel editor with live caption preview, send activity and next-slot preview · ordered queue with projected order, pin/skip/requeue/remove · next-slots preview with artwork thumbnails · import box with post-import queueing · **jobs** with kind/state filters, a job-type reference and a new-jobs probe · **artists** with a searchable index of artists (linked accounts combined) showing saved posts, source records and watched feeds, plus a sources-without-an-artist panel · **users** with today's guest quotas and search · **settings** grouped into defaults, browser preferences, storage usage, maintenance and system status.
+| Open | What you can do |
+| --- | --- |
+| **Dashboard** | Check queue sizes, next slots, unconfirmed deliveries, recent sends and jobs. Refreshes while visible. |
+| [Posts](#posts-grid) | Search and filter, select a group to approve, reject, mark NSFW/SFW, queue or delete, or [open one post](#editing-a-post) for its total media size and caption previews. |
+| [Channels](#channel-activity) | Add or remove channels, edit their schedules, preview captions and check send activity. Open the [queue](#queue-projection-and-previews) to pin, skip, requeue or remove posts and preview upcoming slots with thumbnails. |
+| [Import](#importing) | Save links or folders. Optionally add the new posts to a channel queue. |
+| [Artists](#artists) | Browse linked accounts, saved posts, source records and watched feeds, including sources without an artist. |
+| [Users](#users-and-quotas) | Find a user and check today's guest quotas. |
+| [Settings](#settings) | Change defaults and browser preferences, manage storage and check system status. |
+| [Jobs](#jobs) | Filter background work by type or state, look up job types and check for new jobs. |
 
 ## Settings
 
@@ -32,7 +43,9 @@ On **Posts**, filters apply as you change them and more cards load as you scroll
 
 The card's **AI** capsule slot identifies posts with the `ai_generated` tag; the capsule also carries state, Sent and NSFW. Use the AI artwork filter to see only those posts or hide them. The filter doesn't change the archive or anyone else's view.
 
-Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded posts** selects the cards currently on screen and in the loaded feed. Changing a filter or opening another page clears the selection, so the next bulk action only uses what you picked in the current view.
+Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded** selects the cards currently on screen and in the loaded feed. Changing a filter or opening another page clears the selection, so the next bulk action only uses what you picked in the current view.
+
+Sent and rejected posts are hidden by default. Use `?sent=all` and `?state=all` to include them. Cards show the post state and identify guest submitters.
 
 Open **Artist archive** on a post with an identified artist. **Saved posts** includes sent and rejected entries, which the main grid hides by default, and has its own search, tag and **Filters** row. **Source archive** lists captured source records separately, including ones without a saved post.
 

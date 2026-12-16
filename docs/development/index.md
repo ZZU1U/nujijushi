@@ -25,6 +25,8 @@ mdbook serve        # live preview on http://127.0.0.1:3000
 
 Install mdBook with `cargo install mdbook --locked`. `cargo test --test docs` fails when a page is missing from the summary, when a relative link points at a file that does not exist, or when a `#heading` anchor has no matching heading.
 
+The [landing page](https://zx.ugo.si/nuji/) is a separate static site. Open `site/index.html` or serve just `site/` locally. Keep its asset links relative so it works under `/nuji/`. The [plain-text index](https://zx.ugo.si/nuji/llms.txt) links directly to the Markdown guides. When changing the [agent setup prompt](../getting-started/agent-setup.md), update the copyable version on the landing page too.
+
 ## Guides in the repository
 
 - [Architecture](https://github.com/ZZU1U/nujijushi/blob/main/codebase.md) — data model, request flows, concurrency, and the traps already paid for.

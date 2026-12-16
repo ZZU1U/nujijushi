@@ -1,221 +1,97 @@
 # nujijushi clip
 
-A tiny Chromium extension for the boring half of importing: **clicking through a
-bookmarks feed and collecting the post URLs.**
+Collect artwork links as you browse, then copy them into nujijushi in one batch.
+The list stays in your browser. **No server or token is needed to clip and copy.**
 
-Click a `+` on any post, collect a dozen, press **copy**, paste the list into
-nujijushi's `/import` box. One URL per line, no duplicates, no typing.
+## Install and copy your first link
 
-The default setup works as a standalone clipboard tool:
+1. Get the nujijushi source folder. If you only have the app, download **Source code
+   (zip)** from [Releases](https://github.com/ZZU1U/nujijushi/releases) and unzip it
+   somewhere permanent. There is nothing to build.
+2. Open `chrome://extensions` in Chrome 116+ or `edge://extensions` in Edge with
+   side panel support. Turn on **Developer mode**, choose **Load unpacked** and
+   select the `extension` folder containing [manifest.json](manifest.json), not
+   the whole project.
+3. Open an individual artwork post and click **+** or press `Alt+Shift+L`.
+   Choose **nujijushi clip** in the extensions menu or press `Alt+Shift+A`
+   to open the side panel.
+4. You should see one row. Click **copy 1** and paste into a text editor to
+   check that you get one URL. Clipping it again with `Alt+Shift+L` won't add a duplicate.
+   The crossed-out row means *copied*, not *imported*.
 
-* clipping and copying links need no server or token;
-* page buttons are injected on X, Pixiv, FANBOX, Patreon, RedNote, and
-  Xiaohongshu. The keyboard shortcut uses `activeTab`;
-* paste the copied URLs into the admin **Import** page, which accepts one target
-  per line and ignores blank lines and `#` comments. For the CLI, pass each URL
-  as a separate argument.
+To import it, sign in to the [nujijushi admin UI](../docs/using/admin-ui.md),
+open **Import** and paste the list, one URL per line. Leave **After import** set
+to **Do not queue** if shown, then click **Start import**. Check **Jobs** on that
+page for the result. With the default settings, the artwork appears in **Posts**.
+For the command line, pass each URL as a separate argument to `nujijushi import`.
 
-## Install
+## Collect more links
 
-1. Chrome/Edge 116+ (needs the side panel API). `chrome://extensions` →
-   *Developer mode* → *Load unpacked* → pick this `extension/` folder.
-2. Click the toolbar button (or `Alt+Shift+A`) to open the panel, then pin it so it
-   stays docked next to the timeline.
-3. `chrome://extensions/shortcuts` if `Alt+Shift+L` / `Alt+Shift+A` collide with
-   something else.
-
-Updating: after editing files press *Reload* on the extensions page, then reload the
-tab — content scripts are not injected into pages that were already open.
-
-## Connect to nujijushi
-
-Click the gear in the side panel to open the options tab. Enter your server URL
-and the same admin token you use to sign in to the WebUI, then save the connection.
-**Test connection** checks the URL and token. Use HTTPS for a remote server. A local URL such as
-`http://127.0.0.1:8788` also works, including through an SSH tunnel. Include the
-path prefix if your server uses one, for example `https://archive.example.org/art`.
-The token has full admin access.
-
-Enable **Send directly to nujijushi** to change the button on each post. A click
-queues that post and marks its clip as copied after the server accepts the job.
-It appears on the server’s **Import** page with the other import jobs.
-
-In **Watch artist**, choose **Use current tab** from an artist page or an open
-post. Check or edit the proposed profile URL and name, then select **Add watch**.
-You can also paste a supported profile URL. **Initial posts** is the first-check
-limit; it defaults to 10 and accepts 1–3000. If the extension cannot read the tab,
-open the panel from the toolbar button on that tab and try again.
-
-Patreon creator feeds work the same way: **Use current tab** on `/c/<creator>/posts`,
-`/cw/<creator>/posts`, a legacy `/<creator>` page, or `/user?u=<id>` proposes the
-creator watch. From a post opened under `/<creator>/posts/<slug>-<id>` it uses that
-creator; for the standard `/posts/<slug>-<id>` permalink it reads the page's
-canonical link. A post with no creator in its URL and no readable canonical link
-asks you to paste the profile URL instead.
-
-## Workflow
-
-```
-x.com/i/bookmarks            side panel                nujijushi /import
-┌──────────────────┐   click ┌────────────────┐  copy  ┌──────────────────┐
-│ @a · 2h      [+] │ ──────► │ x.com @a/…  ✕  │ ─────► │ https://x.com/…  │
-│ text …           │         │ x.com @b/…  ✕  │ paste  │ https://x.com/…  │
-│ ♡ 12  ⟲ 3  ↗  [+]│         │ [copy 2]       │        │ [start import]   │
-└──────────────────┘         └────────────────┘        └──────────────────┘
-```
-
-Clipped posts get a green left edge and their button turns into a check, so you can
-see what you already took while scrolling. Clicking again removes it.
-
-## The four ways in
-
-| how | when |
+| Where you are | What to do |
 |---|---|
-| the `+` / `✓` button on a post | the normal path: bookmarks, home, lists, profiles, search |
-| `Alt+Shift+L` | the post is open in its own tab |
-| right-click → *Clip link* / *Clip selected links* / *Clip this page* | odd layouts, or a page with several links in the selection |
-| *paste links* box in the panel | you already have a blob of URLs somewhere (also handles a `%0A`-joined list) |
+| X, Pixiv, RedNote or Xiaohongshu | Click **+** on a post or thumbnail. Click **✓** to remove it. On X, open a quoted post separately to clip it. |
+| FANBOX or Patreon | Open the individual post and click the floating button. Creator feeds are for watches. |
+| A post with no button | Press `Alt+Shift+L` or right-click and choose **Clip this page to nujijushi**. |
+| A link or selected text | Right-click → **Clip link to nujijushi** or **Clip selected links**. |
+| A list you already have | In the panel, open **paste links**, paste the list and click **add**. Newlines and `%0A` both work. |
 
-Every path canonicalizes first, so the same post pasted in a different shape is the
-same entry.
+**copy N** copies new links in the order you added them. If all links are already
+crossed out, it copies the whole list again. When you have both old and new links,
+**copy all N** includes both. Use **✕** to remove one row or **clear** to remove
+all. **Settings → Clear the list after copying** is off by default. A blocked
+clipboard never clears the list.
 
-## Copy behaviour
+The extension recognizes alternate links to the same post, including X photo
+links, pages of a Pixiv artwork and Patreon links with different titles. RedNote
+links keep `xsec_token` and `xsec_source` when copied. Paste a fresh full link to
+update an expired one. App short links stay separate until import.
 
-* `copy N` copies the **not yet copied** entries, one per line, in click order.
-  Copied rows are struck through; `copy all N` appears when some are already copied.
-* `clear` empties the list (asks first). Per-row `✕` removes one.
-* Settings → *clear the list right after a successful copy* gives you the one-click
-  loop: click, click, copy, paste, done. Off by default, because a blocked clipboard
-  must never eat your list.
+## Optional: send posts directly or watch an artist
 
-## What counts as the same post
+1. Click the panel gear (**Settings**). Enter the **Server URL** (default
+   `http://127.0.0.1:8788`) and the **Admin token** you use to sign in. The default
+   works through the [SSH tunnel](../docs/operating/docker.md#start-and-check-the-ui) too.
+   For a remote connection without a tunnel, use HTTPS and include any path prefix, e.g. `https://archive.example.org/art`.
+   Don't append `/import`. The token grants full admin access and is saved in
+   this browser profile. Enter it yourself; don't share it with an installer.
+2. Click **Test connection** and allow access to your server when prompted.
+   Look for `Connected to nujijushi.` Then click **Save connection**. Testing
+   alone doesn't save the settings.
 
-`lib/canonical.js` maps a URL to a stable identity before anything is stored, so all
-of these are one entry:
+**Direct import:** Turn on **Send directly to nujijushi**. Clicking an on-page
+button now requests an import instead of adding or removing a link. The page
+shows a job number and the panel marks the link as copied once the server accepts
+it. Check **Import → Jobs** for completion. Shortcuts, right-clicks and pasted
+links still only add to the list.
 
-| site | forms | identity |
-|---|---|---|
-| X / Twitter | `x.com`, `twitter.com`, `mobile.`, `fxtwitter`, `vxtwitter`, `nitter`, `/i/web/status/<id>`, `/photo/1`, `?s=20&t=…` | `x:<status id>` |
-| pixiv | `/artworks/<id>`, `/en/artworks/<id>`, `/i/<id>`, `member_illust.php?illust_id=`, `?p=3` (page kept as a hint only) | `pixiv:<id>` |
-| Patreon | `/posts/<slug>-<id>`, `/posts/<id>`, `/<creator>/posts/<slug>-<id>`, `/c/<creator>/posts/<slug>-<id>`, `/cw/<creator>/posts/<slug>-<id>` (all copied as `/posts/<id>`) | `patreon:<id>` |
-| FANBOX | `<creator>.fanbox.cc/posts/<id>` and `www.fanbox.cc/@<creator>/posts/<id>` | `fanbox:<creator>:<id>` |
-| RedNote / Xiaohongshu | `/explore/<id>`, `/discovery/item/<id>`, `/user/profile/<author>/<id>`, and their `/en/` variants | `rednote:<id>` |
-| RedNote app share links | `xhslink.com` and `xhslink.cn` | short link until the importer resolves it |
-| danbooru / gelbooru / safebooru | `/posts/<id>`, `index.php?s=view&id=` | `<source>:<id>` |
-| artstation / deviantart / tumblr / bluesky / mastodon / t.me | id- or slug-based | `<source>:<id>` |
-| anything else | `utm_*`, `fbclid`, `si`, `s`, `t`, `ref`, fragments and trailing slashes stripped, query sorted | `url:<host><path>[?<query>]` |
+**Watch artist:** Direct import can stay off. On a profile or post, choose
+**Watch artist → Use current tab**. Check the proposed profile URL and name,
+or enter them yourself. **Initial posts** limits the first check (default 10,
+range 1–3000). **Add watch** starts automatic checks. Manage the feed under
+[Artists](../docs/importing/watches.md). If the panel can't read the tab, reopen
+it from the toolbar on that tab or paste the artist's profile URL.
 
-Non-links (folder paths, `javascript:`, `chrome://`, loose words) are refused rather
-than stored as junk. A list that arrives percent-encoded (`...status/1%0A...status/2`)
-is split like real newlines, and a single "link" that still contains `%0A` is refused
-instead of being stored as one broken URL.
+## If something doesn't work
 
-URLs are also normalised before copying. An X post is written as
-`https://x.com/<handle>/status/<id>`, with `i` in place of the handle on handle-free links.
+- **No buttons:** Reload tabs that were open during installation. Check
+  **Settings → On-page buttons**. After updating the extension files, click
+  **Reload** on the extensions page, then reload the artwork tab.
+- **Shortcut taken:** Change it at `chrome://extensions/shortcuts` or
+  `edge://extensions/shortcuts`.
+- **Import failed:** Clipping saves a URL, not your browser login. Check the job
+  message and the server's [cookie files](../docs/importing/cookies.md). For
+  [Patreon](../docs/importing/patreon.md), public posts need no login; supporter
+  posts require an authorized session in `cookies/patreon.txt`.
 
-RedNote links keep `xsec_token` and `xsec_source` in the copied URL. Paste a fresh
-share URL for an already clipped note to refresh its link.
+## For contributors
 
-Patreon post links are rewritten to `https://www.patreon.com/posts/<id>`, the form
-the native importer and gallery-dl both accept, so the slug and the creator prefix
-never affect dedupe. Creator pages are not post clips; use the panel's watch form.
-Public posts import without cookies; export a signed-in session to
-`cookies/patreon.txt` for supporter-only posts (see
-[the Patreon guide](../docs/importing/patreon.md)).
+Add [URL rules](lib/canonical.js) and [tests](lib/canonical.test.mjs).
+For on-page buttons, include the host in
+[the manifest](manifest.json) and [the worker's allowed sites](lib/admin.js).
+A [site adapter](content/sites/pixiv.js) registers `match` and `scan` with `NJS.register`.
+Return `{url, el, slot}` for each post: `el` is the highlighted row and `slot`
+holds the button. [The page script](content/clip.js) handles rescans and clicks;
+[the worker](background.js) handles writes and server requests.
 
-## Adding a site
-
-Two parts, and most sites only need the first.
-
-1. **Identity** — add a `match<Site>()` to `lib/canonical.js` and cases to
-   `lib/canonical.test.mjs`. That alone makes the paste box, the shortcut and the
-   context menus use that identity. The fallback pill uses it on pages matched by
-   `content_scripts` in `manifest.json`.
-2. **Per-post buttons on a timeline** — add `content/sites/<site>.js`:
-
-```js
-window.NJS = window.NJS || {};
-window.NJS.register({
-  id: "danbooru",
-  // only run on pages this adapter understands
-  match: (location) => /(^|\.)donmai\.us$/.test(location.hostname),
-  // map the current DOM to posts; return [] when nothing matches
-  scan(root, location) {
-    return [...root.querySelectorAll("article.post")].map((article) => {
-      const link = window.NJS.canonical.canonicalize(article.querySelector("a.post-link").href);
-      return { key: link.key, url: link.url, source: "danbooru", label: link.label, el: article, slot: article };
-    });
-  },
-});
-```
-
-Then add the file to `content_scripts[0].js` in `manifest.json` after the `lib/`
-scripts, and add the site's URLs to `matches`. Set `fallback: true` if it
-should only run when no real adapter matched (that is how the page pill works).
-
-**The engine owns the rest** (`content/clip.js`):
-
-* it rescans on DOM mutations (X recycles its rows — a click must survive scrolling),
-* it injects exactly one `.njs-btn` per `slot` and repaints it from storage,
-* it stops `mousedown`/`click` propagation so the site does not treat the click as a
-  navigation,
-* it toggles through the service worker, which is the only writer.
-
-An adapter must therefore be pure DOM → array. No listeners, no storage, no state.
-`el` is the row that gets the clipped edge; `slot` is where the button goes. They
-can differ when a site wraps a post in a clickable row (X's rebuilt app does).
-
-## Files
-
-| file | role |
-|---|---|
-| `manifest.json` | MV3: side panel, one content-script bundle, two shortcuts |
-| `background.js` | single writer for the bin, toolbar badge, context menus, commands |
-| `lib/canonical.js` | URL → `{key, url, source, label, page}` (pure, shared by every context) |
-| `lib/store.js` | the bin: `chrome.storage.local` map + settings |
-| `content/clip.js` | the engine (registry, observer, injection, painting) — loaded **first** |
-| `content/sites/*.js` | adapters: `x`, `pixiv`, `rednote`, `generic` |
-| `content/clip.css` | injected styling, namespaced `.njs-*` |
-| `panel.html/.css/.js` | the side panel |
-| `options.html/.css/.js` | connection, clipping preferences, and on-page button settings |
-
-Storage shape (`chrome.storage.local`, key `njs.bin`):
-
-```js
-{ v: 1,
-  items: { "x:123": { url, source, label, page, addedAt, seq, copied } },
-  settings: { autoClear: false, adapters: { x: true, pixiv: true, rednote: true, generic: true } } }
-```
-
-A keyed map, so dedupe and toggle are O(1); `seq` keeps click order.
-
-## Tests
-
-```bash
-node --test extension/lib/*.test.mjs
-```
-
-Node-only, no dependencies, no browser. `store.test.mjs` stubs `chrome.storage.local`,
-so dedupe, click order and copy marking are covered without Chrome. The DOM side has
-no harness — use `TESTING.md`.
-
-## Known limits
-
-* X's markup is not an API, and X now serves two web apps. The legacy app uses
-  `article[data-testid="tweet"]` and a `<time>` permalink. The rebuilt app (with
-  `data-app-version` on `<html>`) has no post test ids: rows are
-  `div[role="link"][data-href="/<handle>/status/<id>"]`, quotes are nested
-  `<article>`s, and the action bar exposes `[data-engagement-action]`. The `x`
-  adapter handles both, including compact rows without `[role="group"]`. If those
-  hooks change, only `content/sites/x.js` needs a fix; everything else
-  (canonicalizing, clipboard, panel) keeps working.
-* Only top-level posts get a button. A quoted post is part of the outer post, so
-  clipping the outer link is the one action.
-* Patreon posts are clipped from the post page (pill, shortcut, context menu or
-  paste), not from cards in a creator feed. The feed itself is for **Watch artist**.
-* Only the URLs matter, so a post whose link you clipped but which nujijushi cannot
-  fetch will fail at import time, not here.
-* No icons shipped (Chrome shows the default puzzle piece). Add `icons/` and an
-  `icons` block in the manifest if you want to publish it.
-* No "select all"/"harvest page" on purpose: a bookmarks feed contains mostly noise,
-  and a bulk button makes it too easy to queue 200 posts you did not look at.
+From the project root, run `node --test extension/lib/*.test.mjs` (no dependencies).
+Use the [browser checklist](TESTING.md) to check buttons and the panel.

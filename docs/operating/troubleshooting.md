@@ -1,8 +1,20 @@
 # Troubleshooting
 
+## First sign-in and import
+
+| Problem | Try this |
+| --- | --- |
+| `command not found: nujijushi` | Open the [folder with the extracted program](../getting-started/installation.md#binary) and use `./nujijushi` instead of `nujijushi`. |
+| The browser can't connect | Keep `serve` running. On a server, check the [port and SSH tunnel](docker.md#start-and-check-the-ui) first. Don't expose port 8788 to the internet. |
+| My token doesn't work | Use the `ui token`, not the Telegram bot token. Check `[web] token` privately in the correct archive's `config.toml` or check whether `NUJIJUSHI_UI_TOKEN` overrides it. Don't post these values or rerun `init --force`. |
+| The dashboard says nothing is publishing | This is expected with `serve`. You can still [import and organize artwork](../getting-started/quickstart.md#import-a-folder). |
+| My folder isn't found | Use the full path **on the machine running nujijushi**. In Docker, use the path inside the container. Check that the app can read the folder and that it contains images or videos. |
+
+## Tools, sites and publishing
+
 | symptom | cause / fix |
 |---|---|
-| `nujijushi doctor` reports a missing tool | install `gallery-dl`, `ffmpeg` (including `ffprobe` for video fitting), or `curl` on the `PATH` the service uses; `--offline` skips the network checks |
+| `nujijushi doctor` reports a missing tool | install `gallery-dl`, `ffmpeg` (including `ffprobe` for video fitting), or `curl` on the `PATH` the service uses; `--offline` skips the Telegram checks |
 | `gallery-dl produced no media` | wrong URL form, `Cloudflare challenge`, or login required → add `cookies/<site>.txt` and retry |
 | a watch or import stops with `Not enough local storage` | the archive volume is nearly full. Free space (or configure a mirror sink and retention), then use **Check now** on the watch or re-run the import: finished posts are kept and the rest stay pending. `nujijushi doctor` warns below 1 GiB free and fails below 128 MiB. |
 | a Pixiv animation imports no media or fails conversion | Pixiv Ugoira needs a frame-to-video conversion. Upgrade nujijushi and ensure the configured FFmpeg supports `libx264`, then retry. [Pixiv animations](../importing/pixiv.md#animated-artwork-ugoira) |

@@ -1,11 +1,13 @@
 # Summary
 
-[Introduction](index.md)
+[Overview](index.md)
 
 # Getting started
 
 - [Installation](getting-started/installation.md)
-- [Quick start](getting-started/quickstart.md)
+- [Your first import](getting-started/quickstart.md)
+- [Docker on a server](operating/docker.md)
+- [Install with an agent](getting-started/agent-setup.md)
 - [Configuration](getting-started/configuration.md)
 
 # Importing
@@ -21,14 +23,14 @@
 
 # Using
 
-- [Commands](using/commands.md)
+- [Admin UI](using/admin-ui.md)
+- [Mobile app](using/mobile-app.md)
+- [Tag suggestions](using/tag-suggestions.md)
 - [Scheduling](using/scheduling.md)
 - [NSFW rules](using/nsfw.md)
 - [Captions](using/captions.md)
 - [Telegram limits](using/telegram-limits.md)
-- [Admin UI](using/admin-ui.md)
-- [Tag suggestions](using/tag-suggestions.md)
-- [Mobile app](using/mobile-app.md)
+- [Commands](using/commands.md)
 - [Admin API](using/admin-api.md)
 
 # Operating
@@ -39,7 +41,6 @@
 - [Outbound proxy](operating/proxy.md)
 - [Storage mirrors](operating/storage.md)
 - [Database backends](operating/database.md)
-- [Docker](operating/docker.md)
 - [Merging archives](operating/merge.md)
 - [Health and metrics](operating/monitoring.md)
 - [Troubleshooting](operating/troubleshooting.md)
