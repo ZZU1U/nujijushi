@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nujijushi — Art archive and Telegram publishing</title>
+  <meta name="description" content="nujijushi is a self-hosted artwork archive with Telegram publishing built in. Organize artwork by artist and tag, preview captions, and schedule posts to your channels.">
+  <meta name="theme-color" content="#f7f1e6">
+  <link rel="icon" href="data:,">
+  <link rel="canonical" href="https://zx.ugo.si/nuji/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://zx.ugo.si/nuji/">
+  <meta property="og:title" content="nujijushi — Art archive and Telegram publishing">
+  <meta property="og:description" content="Keep artwork on your own computer or server, then preview and schedule selected posts to your Telegram channels.">
+  <meta property="og:image" content="https://zx.ugo.si/nuji/screenshots/channel.png">
+  <meta property="og:image:alt" content="Channel settings in nujijushi with a posting schedule and live Telegram caption preview.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="alternate" type="text/plain" title="Documentation for AI assistants" href="./llms.txt">
+  <link rel="stylesheet" href="./style.css?v=5">
+  <script defer src="./site.js?v=4"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap topbar">
+      <a class="brand" href="./">nujijushi</a>
+      <nav aria-label="Main">
+        <a class="wide" href="#publishing">Publishing</a>
+        <a class="wide" href="#archive">Archive</a>
+        <a href="#install">Install</a>
+        <a href="https://zzu1u.github.io/nujijushi/">Docs <span aria-hidden="true">↗</span></a>
+        <a class="github" href="https://github.com/ZZU1U/nujijushi">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section class="hero" aria-labelledby="intro">
+      <div class="pitch">
+        <h1 id="intro">Keep the art.<br>Post it when you’re ready.</h1>
+        <p class="lead">nujijushi is a self-hosted art archive with Telegram publishing built in. Collect images and videos in a searchable library, choose what to share, then schedule each channel from your own computer or server.</p>
+        <div class="actions">
+          <a class="button primary" href="#install">Install nujijushi</a>
+          <a class="button" href="#publishing">Telegram publishing</a>
+        </div>
+        <p class="meta">Linux · macOS · Docker · WTFPL v2</p>
+      </div>
+
+      <section class="tour" id="screenshots" aria-label="App screenshots">
+        <div class="tour-tabs" role="group" aria-label="Choose a screenshot" hidden>
+          <button type="button" aria-pressed="true">Channels</button>
+          <button type="button" aria-pressed="false">Dashboard</button>
+          <button type="button" aria-pressed="false">Post editor</button>
+          <button type="button" aria-pressed="false">Posts</button>
+          <button type="button" aria-pressed="false">Artists</button>
+        </div>
+        <div class="prints">
+          <figure>
+            <a href="./screenshots/channel.png" aria-label="Open full-size screenshot: channel settings and caption preview"><img src="./screenshots/channel.png" width="1440" height="900" fetchpriority="high" alt="Channel settings with posting schedule, live caption preview and queue controls"></a>
+            <figcaption><span>01 / 05</span> Channel settings and caption preview</figcaption>
+          </figure>
+          <figure>
+            <a href="./screenshots/dashboard.png" aria-label="Open full-size screenshot: dashboard"><img src="./screenshots/dashboard.png" width="1440" height="1000" loading="lazy" alt="Dashboard with per-channel queues, next posting slots, recent sends and import jobs"></a>
+            <figcaption><span>02 / 05</span> Dashboard and recent sends</figcaption>
+          </figure>
+          <figure>
+            <a href="./screenshots/post.png" aria-label="Open full-size screenshot: post editor"><img src="./screenshots/post.png" width="1440" height="1000" loading="lazy" alt="Post editor showing artwork beside its source, tags, notes and Telegram delivery choices"></a>
+            <figcaption><span>03 / 05</span> Post editor and delivery</figcaption>
+          </figure>
+          <figure>
+            <a href="./screenshots/posts.png" aria-label="Open full-size screenshot: saved posts"><img src="./screenshots/posts.png" width="1440" height="900" loading="lazy" alt="Saved posts grid with tag search, filters and curation controls"></a>
+            <figcaption><span>04 / 05</span> Saved posts and filters</figcaption>
+          </figure>
+          <figure>
+            <a href="./screenshots/artist.png" aria-label="Open full-size screenshot: artist archive"><img src="./screenshots/artist.png" width="1440" height="900" loading="lazy" alt="An artist’s archive with their saved artwork and original-source links"></a>
+            <figcaption><span>05 / 05</span> Artist archive</figcaption>
+          </figure>
+        </div>
+      </section>
+    </section>
+
+    <section id="publishing" class="section" aria-labelledby="publishing-title">
+      <div class="section-head">
+        <h2 id="publishing-title">Telegram publishing</h2>
+        <p>Point the queue at a Telegram channel you control. nujijushi handles the caption, posting hours and delivery, so you can review each post before it goes out.</p>
+      </div>
+      <div class="features">
+        <article>
+          <h3>Queue for each channel</h3>
+          <p>Choose the posts to share and put them in a channel’s queue. Set their order, pin a favorite, skip one, or preview the upcoming slots with their artwork.</p>
+          <a href="https://zzu1u.github.io/nujijushi/using/admin-ui.html#queue-projection-and-previews">Queue controls ↗</a>
+        </article>
+        <article>
+          <h3>Preview every caption</h3>
+          <p>See the message in each channel’s style before publishing. Credit the artist, link the original source, add tags and choose how NSFW posts appear as spoilers.</p>
+          <a href="https://zzu1u.github.io/nujijushi/using/captions.html">Captions and formatting ↗</a>
+        </article>
+        <article>
+          <h3>Set the pace</h3>
+          <p>Give each channel its own interval, active hours, time zone and daily limit. The scheduler sends the next eligible post when a slot is due.</p>
+          <a href="https://zzu1u.github.io/nujijushi/using/scheduling.html">Schedules and retries ↗</a>
+        </article>
+      </div>
+      <div class="note">
+        <p><strong>Ready to preview a post?</strong> Connect your own bot, add it to a private test channel, and review the caption before switching to <code>./nujijushi run</code>. <code>serve</code> keeps scheduled posts off while you set things up.</p>
+        <div class="link-row">
+          <a href="https://zzu1u.github.io/nujijushi/getting-started/quickstart.html#publish-to-telegram">First Telegram preview ↗</a>
+          <a href="https://zzu1u.github.io/nujijushi/using/nsfw.html">NSFW rules ↗</a>
+          <a href="https://zzu1u.github.io/nujijushi/operating/bot.html">Telegram bot ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="archive" class="section" aria-labelledby="archive-title">
+      <div class="section-head">
+        <h2 id="archive-title">The archive behind the queue</h2>
+        <p>nujijushi saves the files and remembers where they came from, so you can find a work again or share it later.</p>
+      </div>
+      <div class="features">
+        <article>
+          <h3>Keep what you like</h3>
+          <p>Import local folders, post links or creator pages from Pixiv, X, FANBOX, Patreon, RedNote, Bluesky and other sources. Clip links in your browser or follow an artist’s feed.</p>
+          <a href="https://zzu1u.github.io/nujijushi/importing/cookies.html">Sources and cookies ↗</a>
+        </article>
+        <article>
+          <h3>Find it again</h3>
+          <p>Link an artist’s accounts, search tags and filter posts for review. The same library opens in a desktop browser or on your phone, and identical files share one copy.</p>
+          <a href="https://zzu1u.github.io/nujijushi/using/admin-ui.html#posts-grid">Browse the interface ↗</a>
+        </article>
+        <article>
+          <h3>Keep your own copies</h3>
+          <p>SQLite is built in, with PostgreSQL and MySQL support if you need them. Mirror artwork to another disk, WebDAV, S3-compatible storage or a private Telegram channel.</p>
+          <a href="https://zzu1u.github.io/nujijushi/operating/storage.html">Storage mirrors ↗</a>
+        </article>
+      </div>
+    </section>
+
+    <section id="install" class="section install" aria-labelledby="start">
+      <div class="section-head">
+        <h2 id="start">Get started</h2>
+        <p>Start with a local archive. Add Telegram when you’re ready.</p>
+        <div class="link-row">
+          <a href="https://zzu1u.github.io/nujijushi/getting-started/installation.html">Installation guide ↗</a>
+          <a href="https://zzu1u.github.io/nujijushi/getting-started/quickstart.html">First import walkthrough ↗</a>
+        </div>
+      </div>
+      <div class="paths">
+        <details name="install" open>
+          <summary>On your computer</summary>
+          <p><a href="https://github.com/ZZU1U/nujijushi/releases">Download</a> and extract the Linux or macOS app. <a href="https://zzu1u.github.io/nujijushi/getting-started/installation.html#binary">Which file do I need?</a></p>
+          <p>In a terminal, open the folder with the extracted program and run:</p>
+          <pre><code>./nujijushi init
+./nujijushi serve</code></pre>
+          <p>Leave the terminal open. Sign in at <a href="http://127.0.0.1:8788/">127.0.0.1:8788</a> with the <code>ui token</code> from <code>init</code>, then choose <strong>Import</strong>. Add a Telegram bot and switch to <code>./nujijushi run</code> when you’re ready to publish.</p>
+        </details>
+        <details name="install" id="server">
+          <summary>On a Linux server</summary>
+          <p>Use Docker Compose for a private, always-on archive. Keep the web interface on the server’s local address and connect from your computer over SSH.</p>
+          <p>SQLite is built in. PostgreSQL, MySQL and media mirrors are optional. The container includes the web interface, gallery-dl and FFmpeg.</p>
+          <a href="https://zzu1u.github.io/nujijushi/operating/docker.html">Follow the Docker guide ↗</a>
+        </details>
+        <details name="install" id="agent">
+          <summary>Install with an AI assistant</summary>
+          <p>Paste this into your assistant for a new Linux server. Review the plan before making changes. Keep passwords, keys and tokens out of chat.</p>
+          <blockquote id="prompt">Read <a href="https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/getting-started/agent-setup.md">https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/getting-started/agent-setup.md</a> and help me set up nujijushi privately on a fresh Linux server. Confirm the target and plan before making changes. Leave secrets and sign-in to me. Stop if an installation exists. No public access, Telegram or scheduled publishing.</blockquote>
+          <div class="actions">
+            <button class="button primary" id="copy" type="button" hidden>Copy prompt</button>
+            <a href="https://zzu1u.github.io/nujijushi/getting-started/agent-setup.html">Read the setup plan ↗</a>
+          </div>
+          <span role="status" id="copy-status"></span>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div class="footer-top">
+        <a class="brand" href="./">nujijushi</a>
+        <nav aria-label="Resources">
+          <a href="https://zzu1u.github.io/nujijushi/">Documentation ↗</a>
+          <a href="./llms.txt">llms.txt</a>
+          <a href="https://github.com/ZZU1U/nujijushi/releases">Releases ↗</a>
+          <a href="https://github.com/ZZU1U/nujijushi/blob/main/LICENSE">WTFPL v2</a>
+        </nav>
+      </div>
+      <p>Only archive and share artwork you have permission to use. The screenshots show a filtered view of the demo archive. <strong>NSFW:</strong> <a href="https://t.me/cutefunnyart">Telegram channel</a> · <a href="https://t.me/scnybot">demo bot</a>.</p>
+    </div>
+  </footer>
+</body>
+</html>

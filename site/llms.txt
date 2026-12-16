@@ -1,0 +1,35 @@
+# nujijushi
+
+> Self-hosted artwork archive and Telegram publishing queue for Linux and macOS. Import images and videos, organize artists and tags, and schedule posts to your own Telegram channels. One Rust binary includes the web UI, CLI and bot. SQLite is the default; no account, bot or external database is needed for a local folder.
+
+These links point to Markdown on main. Match the installed release when working with an older version. Confirm the target before changing anything. Do not read or request tokens, cookies, private configuration or unredacted logs. Leave initialization and sign-in to the operator. Opening an existing database can migrate it, even with doctor --offline.
+
+## Installation
+
+- [Agent setup](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/getting-started/agent-setup.md): Start here for a fresh Linux server. Approval, private Compose setup, operator handoff and verification.
+- [Installation](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/getting-started/installation.md): Match a release to the OS and CPU, or build from source.
+- [First import](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/getting-started/quickstart.md): Local sign-in, import, review, then connecting a bot and previewing a Telegram post.
+- [Docker](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/operating/docker.md): Server setup, SSH access, backups and upgrades. The default image command is run, not serve.
+- [Releases](https://github.com/ZZU1U/nujijushi/releases): Prebuilt binaries.
+
+## Operation
+
+- [Configuration](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/getting-started/configuration.md): Archive home, paths, environment overrides and database.
+- [Imports](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/importing/cookies.md): Source support, optional tools and credentials.
+- [Commands](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/using/commands.md): serve runs the UI and background jobs; run also starts scheduled publishing and normally the bot.
+- [Admin API](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/using/admin-api.md): Authentication and endpoints for an existing instance.
+- [Troubleshooting](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/operating/troubleshooting.md): Diagnose startup, import and delivery problems.
+- [Guide index](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/SUMMARY.md): All guides, with paths relative to docs/.
+
+## Telegram publishing
+
+- [First Telegram preview](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/getting-started/quickstart.md): Use a bot you control and a private test channel. Review the caption before enabling scheduled posts.
+- [Captions](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/using/captions.md): Channel templates, artist credit, tags and source links.
+- [Scheduling](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/using/scheduling.md): Per-channel intervals, active hours, pacing, queue order, retries and uncertain sends. Never publish without explicit approval.
+- [NSFW rules](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/using/nsfw.md): Blocked tags, spoilers and per-channel policy.
+- [Telegram bot](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/docs/operating/bot.md): Optional chat interface for imports, review, queueing and approved commands.
+
+## Optional
+
+- [Repository](https://github.com/ZZU1U/nujijushi): Source and WTFPL v2 license for the project's own code.
+- [Contributor instructions](https://raw.githubusercontent.com/ZZU1U/nujijushi/main/AGENTS.md): For code changes, not server installation.
