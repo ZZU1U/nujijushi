@@ -26,8 +26,8 @@ For a **new local archive**, open a private terminal in the folder containing th
 ./nujijushi serve
 ```
 
-1. Save the `ui token` from `init` like a password. Don't paste it into chat. You can skip the Telegram instructions.
-2. Leave `serve` running and sign in at **[127.0.0.1:8788](http://127.0.0.1:8788/)**. The dashboard's publishing checklist can wait.
+1. Save the `ui token` from `init` like a password. Don't paste it into chat.
+2. Leave `serve` running and sign in at **[127.0.0.1:8788](http://127.0.0.1:8788/)** to open the dashboard.
 3. Open **Import** and paste the full path to a small folder of images. Leave **After import → Do not queue** selected and click **Start import**. Check **Jobs**, then open **Posts** to see your artwork.
 
 That's a working private archive. No bot, extra tools or database setup needed. Press `Ctrl+C` to stop the app; next time, run only `./nujijushi serve`. Your [archive folder](docs/getting-started/configuration.md#data-layout) defaults to `~/.nujijushi`.
@@ -38,7 +38,7 @@ That's a working private archive. No bot, extra tools or database setup needed. 
 
 - **Collect.** Import from Pixiv, FANBOX, Patreon, X, RedNote, Pawchive, Telegram and [other sources](docs/importing/cookies.md). [Clip links in your browser](extension/README.md) or [watch an artist](docs/importing/watches.md) for new work.
 - **Organize.** [Link artist accounts](docs/using/admin-ui.md#link-artist-accounts), search by tags, review duplicates and optionally [get tag suggestions](docs/using/tag-suggestions.md). Identical files share one copy.
-- **Share.** Choose posts, preview [captions](docs/using/captions.md) with credit and source links, and set each channel's [schedule](docs/using/scheduling.md) and [content rules](docs/using/nsfw.md).
+- **Publish.** Choose posts, preview [captions](docs/using/captions.md) with credit and source links, and set each channel's [schedule](docs/using/scheduling.md) and [content rules](docs/using/nsfw.md).
 - **Keep a second copy.** [Mirror files](docs/operating/storage.md) to a directory, WebDAV, S3-compatible storage or a private Telegram channel. Back up your settings and database separately.
 
 ## Documentation
