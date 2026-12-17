@@ -14,6 +14,18 @@ cargo test --workspace --locked
 
 The checkout includes a [`justfile`](https://github.com/ZZU1U/nujijushi/blob/main/justfile): `just check` runs the frontend build and all three Rust checks, and `just e2e` runs the Playwright suite. Cross-compiling a Linux release is `just zigbuild`.
 
+### Live database tests
+
+The default suite is hermetic and skips server database tests. To check the PostgreSQL and MySQL backends against disposable local servers:
+
+```bash
+NUJIJUSHI_TEST_POSTGRES_URL='postgres://nujijushi:secret@127.0.0.1:5432/nujijushi_test?sslmode=disable' \
+NUJIJUSHI_TEST_MYSQL_URL='mysql://root@127.0.0.1:3306/nujijushi_test?sslmode=disable' \
+    cargo test --workspace --locked
+```
+
+CI runs these suites against PostgreSQL 14 and 17 and MySQL 8.0 and 8.4. For a focused local run, use `cargo test --lib live_tests -- --nocapture` and `cargo test --test live_flows -- --nocapture` with the matching URL set. Set `NUJIJUSHI_REQUIRE_LIVE_DB=postgres,mysql` in automation so a missing URL fails instead of skipping its tests. The databases are treated as disposable: the tests create schema objects and leave rows behind.
+
 ## Documentation
 
 The guides you are reading are an mdBook site built from `docs/`. The page order lives in [`docs/SUMMARY.md`](https://github.com/ZZU1U/nujijushi/blob/main/docs/SUMMARY.md).

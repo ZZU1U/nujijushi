@@ -168,6 +168,14 @@ pub fn migrate_server(backend: &mut sql::Backend) -> Result<i64> {
     server_lock::with_lock(backend, |db| migrate_server_locked(db, migrations))
 }
 
+#[cfg(test)]
+pub(in crate::db) fn with_server_migration_lock_for_test<T>(
+    backend: &mut sql::Backend,
+    f: impl FnOnce() -> T,
+) -> Result<T> {
+    server_lock::with_lock(backend, |_| Ok(f()))
+}
+
 fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Result<i64> {
     let dialect = backend.dialect();
     backend.execute_batch(
@@ -337,29 +345,93 @@ pub(super) mod tests {
                 seed_watch_backfill(&conn)?,
             )
         };
+        if backend.dialect() == Dialect::MySql {
+            // Simulate an interruption after the version-2 tables and views
+            // committed, before the version row or its backfill was written.
+            backend.execute_batch(migrations[1])?;
+        }
         // Groups and artist tags did not exist in the baseline. Pause at v7
         // to populate them before applying the profile migration.
         server_lock::with_lock(backend, |db| migrate_server_locked(db, &migrations[..7]))?;
         assert_ai_backfill(&backend.conn(), ai_ids)?;
-        assert_source_backfill(&backend.conn(), Some(source_ids))?;
+        assert_source_backfill(&backend.conn(), Some(source_ids), 0)?;
         assert_artist_group_backfill(&backend.conn())?;
         assert_watch_backfill(&backend.conn(), watch_ids)?;
         assert_server_jobs_post_state_index(&backend.conn())?;
         assert_shuffle_default(&backend.conn())?;
+        if backend.dialect() == Dialect::MySql {
+            // Simulate an interruption after the v3-v7 DDL committed, before
+            // their backfills ran or any of their version rows were written.
+            backend.execute_batch(
+                "DELETE FROM saved_post_sources;
+                 DELETE FROM source_posts WHERE metadata_legacy = 1;
+                 DELETE FROM authors
+                  WHERE source = 'pixiv' AND source_id = 'snapshot-author';
+                 UPDATE watched_sources SET author_id = NULL
+                  WHERE url IN ('https://www.pixiv.net/users/4242/artworks',
+                                'https://gallery.fanbox.cc/posts');
+                 DELETE FROM schema_migrations WHERE version >= 3 AND version <= 7;",
+            )?;
+            let removed: i64 = backend.conn().query_row(
+                "SELECT COUNT(*) FROM authors
+                  WHERE source = 'pixiv' AND source_id = 'snapshot-author'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(removed, 0, "the recovery fixture was reset");
+            server_lock::with_lock(backend, |db| migrate_server_locked(db, &migrations[..7]))?;
+            assert_source_backfill(&backend.conn(), Some(source_ids), 1)?;
+            let restored: i64 = backend.conn().query_row(
+                "SELECT COUNT(*) FROM authors
+                  WHERE source = 'pixiv' AND source_id = 'snapshot-author'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(restored, 1, "the v4 author backfill reran");
+            assert_watch_backfill(&backend.conn(), watch_ids)?;
+            assert_server_jobs_post_state_index(&backend.conn())?;
+            assert_shuffle_default(&backend.conn())?;
+        }
         backend.execute_batch(LEGACY_ARTISTS)?;
         let head = migrate_server(backend)?;
         assert!(head >= 9, "server schema reached {head}");
         assert_adaptive_default(&backend.conn())?;
         if backend.dialect() == Dialect::MySql && head == 9 {
-            // Replay the migrations as if interrupted after their DDL committed.
+            // Replay the profile migration after its tables and views committed,
+            // but without the owner rows or the version row.
+            backend.execute_batch(
+                "DELETE FROM artist_group_owners;
+                 DELETE FROM schema_migrations WHERE version >= 8;",
+            )?;
+            assert_eq!(migrate_server(backend)?, head);
+            let owners: Vec<(i64, i64)> = {
+                let conn = backend.conn();
+                let mut stmt = conn.prepare(
+                    "SELECT group_id, author_id FROM artist_group_owners
+                      WHERE group_id IN (710, 711) ORDER BY group_id",
+                )?;
+                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<Result<Vec<_>>>()?
+            };
+            assert_eq!(owners, [(710, 702), (711, 704)]);
+
+            // Replay every upgrade with all of its DDL already present and no
+            // version rows recorded.
             backend
                 .conn()
-                .execute("DELETE FROM schema_migrations WHERE version >= 6", [])?;
+                .execute("DELETE FROM schema_migrations WHERE version >= 2", [])?;
             assert_eq!(migrate_server(backend)?, head);
             assert_eq!(server_schema_version(&mut backend.conn())?, head);
             assert_server_jobs_post_state_index(&backend.conn())?;
             assert_shuffle_default(&backend.conn())?;
             assert_adaptive_default(&backend.conn())?;
+            let restored: i64 = backend.conn().query_row(
+                "SELECT COUNT(*) FROM authors
+                  WHERE source = 'pixiv' AND source_id = 'snapshot-author'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(restored, 1, "a full replay must not duplicate backfills");
         }
         assert_profile_upgrade(&backend.conn())
     }
@@ -608,7 +680,11 @@ pub(super) mod tests {
         Ok([curated, verbatim])
     }
 
-    fn assert_source_backfill(conn: &sql::Connection<'_>, seeded: Option<[i64; 2]>) -> Result<()> {
+    fn assert_source_backfill(
+        conn: &sql::Connection<'_>,
+        seeded: Option<[i64; 2]>,
+        standalone: i64,
+    ) -> Result<()> {
         assert!(column_exists(conn, "jobs", "source_post_id")?);
         let (posts, sources, links): (i64, i64, i64) = conn.query_row(
             "SELECT (SELECT COUNT(*) FROM posts), (SELECT COUNT(*) FROM source_posts),
@@ -616,14 +692,21 @@ pub(super) mod tests {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        assert_eq!(posts, sources, "each saved post has one source");
+        assert_eq!(
+            posts + standalone,
+            sources,
+            "each saved post has one source"
+        );
         assert_eq!(posts, links, "each saved post is linked to its source");
         let legacy: i64 = conn.query_row(
             "SELECT COUNT(*) FROM source_posts WHERE metadata_legacy <> 1 OR owns_media <> 0",
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(legacy, 0, "migrated sources are compatibility copies");
+        assert_eq!(
+            legacy, standalone,
+            "only independent snapshots are not compatibility copies"
+        );
         let mut stmt = conn.prepare("SELECT id, tags_json FROM source_posts ORDER BY id")?;
         for row in stmt.query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))

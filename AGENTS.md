@@ -218,6 +218,11 @@ to avoid reading the file.
 * `tests/flow.rs` — import → queue → publish against `tg::mock::MockTransport`
   (albums, spoilers, policy vetoes, transient vs permanent errors, partial delivery,
   stale leases, on-demand `publish_item`).
+* `src/db/live_tests.rs` + `tests/live_flows.rs` — live PostgreSQL/MySQL tests (schema
+  upgrades, migration replay and locking, and a full import → queue → publish flow).
+  They skip unless `NUJIJUSHI_TEST_POSTGRES_URL` / `NUJIJUSHI_TEST_MYSQL_URL` are set;
+  CI runs both backends, and `NUJIJUSHI_REQUIRE_LIVE_DB=postgres,mysql` makes missing
+  URLs fail instead of skipping.
 * `tests/bot.rs` — access control, commands, discovery, consent-free Telegram ingest.
 * `tests/web.rs` and `webui/tests/admin.spec.ts` — the admin JSON API and browser workflows.
 * `tests/webhook.rs` — the HTTP endpoint via `tower::oneshot` (secret handling, auth

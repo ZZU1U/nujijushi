@@ -10,10 +10,16 @@
 //! NUJIJUSHI_TEST_MYSQL_URL=mysql://root@127.0.0.1/nujijushi_test cargo test --lib live_tests
 //! ```
 //!
+//! Set `NUJIJUSHI_REQUIRE_LIVE_DB` to a comma-separated list of backend names
+//! (`postgres`, `mysql`) to fail instead of skipping when that backend's URL is
+//! missing. CI sets it so a misconfigured live database job cannot pass empty.
+//!
 //! They are the only automated check that the dialect translator produces SQL a
 //! real server accepts, so run them whenever a query changes.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::time::Duration;
 
 use crate::config::{Config, DatabaseUrl};
 use crate::db::sql::params;
@@ -27,20 +33,103 @@ use crate::source::{NormalizedPost, PostAuthor};
 
 use super::Db;
 
-fn disposable(env: &str) -> Option<Db> {
+static LIVE_DATABASE_TESTS: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    LIVE_DATABASE_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn live_url(env: &str, backend: &str) -> Option<String> {
     let url = std::env::var(env)
         .ok()
         .map(|url| url.trim().to_string())
-        .filter(|url| !url.is_empty())?;
-    let target = DatabaseUrl::parse(&url, Path::new("/tmp")).expect("valid database URL");
-    let mut backend = match &target {
-        DatabaseUrl::Postgres(url) => sql::Backend::postgres(url),
-        DatabaseUrl::MySql(url) => sql::Backend::mysql(url),
+        .filter(|url| !url.is_empty());
+    if url.is_none()
+        && std::env::var("NUJIJUSHI_REQUIRE_LIVE_DB").is_ok_and(|required| {
+            required
+                .split(',')
+                .any(|name| name.trim().eq_ignore_ascii_case(backend))
+        })
+    {
+        panic!("{env} must be set when NUJIJUSHI_REQUIRE_LIVE_DB requires {backend}");
+    }
+    url
+}
+
+fn open_backend(url: &str) -> sql::Backend {
+    let target = DatabaseUrl::parse(url, Path::new("/tmp")).expect("valid database URL");
+    match target {
+        DatabaseUrl::Postgres(url) => sql::Backend::postgres(&url),
+        DatabaseUrl::MySql(url) => sql::Backend::mysql(&url),
         DatabaseUrl::Sqlite(_) => panic!("expected a server database URL"),
     }
-    .expect("connect to the test database");
+    .expect("connect to the live test database")
+}
+
+fn disposable(env: &str, backend: &str) -> Option<Db> {
+    let url = live_url(env, backend)?;
+    let mut backend = open_backend(&url);
     migrate::tests::check_server_migrations(&mut backend).expect("upgrade the seeded baseline");
+    let target = DatabaseUrl::parse(&url, Path::new("/tmp")).expect("valid database URL");
     Some(Db::from_backend(backend, target.label()).expect("open and migrate the test database"))
+}
+
+fn assert_migrations_serialize(url: &str, head: i64) {
+    let mut holder = open_backend(url);
+    let mut contender = open_backend(url);
+    let (held_tx, held_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let holder_thread = std::thread::spawn(move || {
+        migrate::with_server_migration_lock_for_test(&mut holder, || {
+            held_tx.send(()).unwrap();
+            release_rx
+                .recv_timeout(Duration::from_secs(15))
+                .expect("release the test migration lock");
+        })
+    });
+    held_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the first connection acquires the migration lock");
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let contender_thread = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let result = migrate::migrate_server(&mut contender);
+        done_tx.send(result).unwrap();
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the contender thread starts");
+    match done_rx.recv_timeout(Duration::from_millis(400)) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+        Ok(result) => {
+            let _ = release_tx.send(());
+            let _ = holder_thread.join();
+            let _ = contender_thread.join();
+            panic!("a concurrent migration bypassed the held schema lock: {result:?}");
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = release_tx.send(());
+            let _ = holder_thread.join();
+            panic!("the contender exited without reporting a migration result");
+        }
+    }
+    release_tx.send(()).expect("release the migration lock");
+    holder_thread
+        .join()
+        .expect("the holder thread did not panic")
+        .expect("the holder releases the migration lock");
+    let version = done_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the contender finishes after the lock is released")
+        .expect("the contender migration succeeds");
+    contender_thread
+        .join()
+        .expect("the contender thread did not panic");
+    assert_eq!(version, head);
 }
 
 fn unique() -> String {
@@ -425,9 +514,10 @@ fn assert_artist_archive(
     // A second account on another platform joins the group, contributes its
     // saved post and source record, and leaves cleanly on unlink.
     let mut second = NormalizedPost::new("twitter", format!("artist-second-{suffix}"));
+    let second_name = format!("Smoke Second {suffix}");
     second.author = Some(PostAuthor {
         source_id: format!("artist-second-{suffix}"),
-        name: Some("Smoke Second".into()),
+        name: Some(second_name.clone()),
         handle: None,
         url: None,
     });
@@ -436,7 +526,7 @@ fn assert_artist_archive(
         .author
         .expect("second artist");
     assert_eq!(
-        artists::search_accounts(conn, &artist, "Smoke Second")?.len(),
+        artists::search_accounts(conn, &artist, &second_name)?.len(),
         1
     );
     tags::replace_artist_tags_for_author(conn, artist.id, "shared, inks")?;
@@ -608,7 +698,8 @@ fn assert_progress(conn: &mut sql::Connection<'_>, backend: &str) -> Result<()> 
 
 #[test]
 fn postgres_backend_round_trips_the_schema() {
-    let Some(db) = disposable("NUJIJUSHI_TEST_POSTGRES_URL") else {
+    let _serial = serial();
+    let Some(db) = disposable("NUJIJUSHI_TEST_POSTGRES_URL", "postgres") else {
         eprintln!("skipping: set NUJIJUSHI_TEST_POSTGRES_URL to run the PostgreSQL smoke test");
         return;
     };
@@ -618,10 +709,65 @@ fn postgres_backend_round_trips_the_schema() {
 
 #[test]
 fn mysql_backend_round_trips_the_schema() {
-    let Some(db) = disposable("NUJIJUSHI_TEST_MYSQL_URL") else {
+    let _serial = serial();
+    let Some(db) = disposable("NUJIJUSHI_TEST_MYSQL_URL", "mysql") else {
         eprintln!("skipping: set NUJIJUSHI_TEST_MYSQL_URL to run the MySQL smoke test");
         return;
     };
     assert_eq!(db.dialect(), crate::db::Dialect::MySql);
     smoke(&db, "mysql");
+}
+
+#[test]
+fn postgres_migration_lock_serializes_concurrent_openers() {
+    let _serial = serial();
+    let Some(url) = live_url("NUJIJUSHI_TEST_POSTGRES_URL", "postgres") else {
+        eprintln!("skipping: set NUJIJUSHI_TEST_POSTGRES_URL to run the PostgreSQL lock test");
+        return;
+    };
+    let Some(db) = disposable("NUJIJUSHI_TEST_POSTGRES_URL", "postgres") else {
+        unreachable!("the PostgreSQL URL was present")
+    };
+    let head = db.schema_version().unwrap();
+    drop(db);
+    assert_migrations_serialize(&url, head);
+}
+
+#[test]
+fn mysql_migration_lock_serializes_concurrent_openers() {
+    let _serial = serial();
+    let Some(url) = live_url("NUJIJUSHI_TEST_MYSQL_URL", "mysql") else {
+        eprintln!("skipping: set NUJIJUSHI_TEST_MYSQL_URL to run the MySQL lock test");
+        return;
+    };
+    let Some(db) = disposable("NUJIJUSHI_TEST_MYSQL_URL", "mysql") else {
+        unreachable!("the MySQL URL was present")
+    };
+    let head = db.schema_version().unwrap();
+    drop(db);
+    assert_migrations_serialize(&url, head);
+}
+
+#[test]
+fn mysql_migration_replay_is_safe_after_committed_ddl() {
+    let _serial = serial();
+    let Some(url) = live_url("NUJIJUSHI_TEST_MYSQL_URL", "mysql") else {
+        eprintln!("skipping: set NUJIJUSHI_TEST_MYSQL_URL to run the MySQL replay test");
+        return;
+    };
+    let Some(db) = disposable("NUJIJUSHI_TEST_MYSQL_URL", "mysql") else {
+        unreachable!("the MySQL URL was present")
+    };
+    let head = db.schema_version().unwrap();
+    drop(db);
+
+    let mut backend = open_backend(&url);
+    backend
+        .execute_batch("DELETE FROM schema_migrations WHERE version >= 2")
+        .unwrap();
+    assert_eq!(migrate::migrate_server(&mut backend).unwrap(), head);
+    assert_eq!(
+        migrate::server_schema_version(&mut backend.conn()).unwrap(),
+        head
+    );
 }

@@ -566,6 +566,7 @@ decides from the Bot API message, `is_retryable` drives the retry policy.
 |---|---|
 | unit tests in each module | parsing, layout, scheduling math, truncation, access matrix, sinks |
 | `tests/flow.rs` | import → queue → publish, incl. idempotency, partial delivery, `publish_item` |
+| `src/db/live_tests.rs` + `tests/live_flows.rs` | live PostgreSQL/MySQL schema upgrades, migration replay and locking, and import → queue → publish when the test database URLs are set (CI matrix) |
 | `tests/bot.rs` | roles, commands, discovery, t.me ingest, quotas, forwarding |
 | `tests/web.rs` | session/CSRF, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, artist profiles/shared tags/watch suggestions, watches, duplicate review, Mini App admin/guest sign-in, guest-scoped dashboard, media tickets and job pagination |
 | `tests/webhook.rs` | Telegram webhook authentication and update delivery |

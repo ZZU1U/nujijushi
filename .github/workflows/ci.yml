@@ -58,8 +58,8 @@ jobs:
         with:
           toolchain: "1.95.0"
       - uses: Swatinem/rust-cache@v2
-      # the suite is hermetic: external tools (gallery-dl, ffmpeg) are faked by
-      # the mock transport, so no extra setup is needed here
+      # The default suite is hermetic; live server database tests run in the
+      # live-postgres and live-mysql jobs below.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -68,6 +68,91 @@ jobs:
       - run: npm ci --prefix webui
       - run: npm run build --prefix webui
       - run: cargo test --workspace --locked
+
+  live-postgres:
+    name: live PostgreSQL ${{ matrix.postgres }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["14", "17"]
+    services:
+      database:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_USER: nujijushi
+          POSTGRES_PASSWORD: nujijushi
+          POSTGRES_DB: nujijushi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nujijushi -d nujijushi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+      - run: npm ci --prefix webui
+      - run: npm run build --prefix webui
+      - name: Run live PostgreSQL tests
+        env:
+          NUJIJUSHI_TEST_POSTGRES_URL: postgres://nujijushi:nujijushi@127.0.0.1:5432/nujijushi_test?sslmode=disable
+          NUJIJUSHI_REQUIRE_LIVE_DB: postgres
+        run: |
+          cargo test --locked --lib live_tests -- --nocapture
+          cargo test --locked --test live_flows -- --nocapture
+
+  live-mysql:
+    name: live MySQL ${{ matrix.mysql }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ["8.0", "8.4"]
+    services:
+      database:
+        image: mysql:${{ matrix.mysql }}
+        env:
+          MYSQL_ROOT_PASSWORD: nujijushi
+          MYSQL_DATABASE: nujijushi_test
+          MYSQL_USER: nujijushi
+          MYSQL_PASSWORD: nujijushi
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pnujijushi --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+      - run: npm ci --prefix webui
+      - run: npm run build --prefix webui
+      - name: Run live MySQL tests
+        env:
+          NUJIJUSHI_TEST_MYSQL_URL: mysql://nujijushi:nujijushi@127.0.0.1:3306/nujijushi_test?sslmode=disable
+          NUJIJUSHI_REQUIRE_LIVE_DB: mysql
+        run: |
+          cargo test --locked --lib live_tests -- --nocapture
+          cargo test --locked --test live_flows -- --nocapture
 
   browser:
     name: admin browser tests
