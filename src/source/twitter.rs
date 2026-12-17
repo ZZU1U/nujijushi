@@ -147,16 +147,23 @@ fn normalize_status(
     post.url = Some(url);
     post.description = normalize::tidy_description(&status.text);
     post.posted_at = Some(status.posted_at);
+    let author_description = status.author.description.clone();
     post.raw_json = Some(
         serde_json::json!({
             "tweet_id": post.source_id,
             "content": status.text,
             "hashtags": status.hashtags,
             "possibly_sensitive": status.sensitive,
+            "author_description": author_description,
         })
         .to_string(),
     );
-    post.tags = crate::db::tags::normalize_all(status.hashtags);
+    post.tags = normalize::add_text_tags(
+        crate::db::tags::normalize_all(status.hashtags),
+        None,
+        Some(&status.text),
+        author_description.as_deref(),
+    );
     post.rating = if status.sensitive || files.iter().any(|file| file.sensitive) {
         Rating::Explicit
     } else {

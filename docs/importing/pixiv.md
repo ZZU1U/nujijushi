@@ -10,7 +10,7 @@ Other Pixiv URL types use gallery-dl. Set `pixiv_backend = "gallery-dl"` to swit
 
 ## AI-generated artwork
 
-Pixiv reports some works as AI-generated in its own artwork metadata. The native backend reads `aiType` and gallery-dl metadata carries `illust_ai_type`; only the explicit value `2` counts. Untagged titles, descriptions and names are never used to guess, while explicit source tags still import as usual. The imported post carries the `ai_generated` tag. Existing imports are backfilled from stored explicit Pixiv flags, and a post whose tag you removed is left without it.
+Pixiv reports some works as AI-generated in its own artwork metadata. The native backend reads `aiType` and gallery-dl metadata carries `illust_ai_type`; the explicit value `2` marks the post. Titles, descriptions and source tags are also read by [text tag extraction](../using/tags.md#text-tags-from-posts-and-artists), so an explicit label such as `AI-generated`, `aiart`, `AI生成`, `AIイラスト` or `made with Midjourney` also adds the `ai_generated` tag; a bare `AI` in ordinary text or an artist name does not. Explicit source tags still import as usual. Existing imports are backfilled from stored explicit Pixiv flags and stored text/metadata, and a post whose tag you removed is left without it.
 
 Telegram captions disclose it at the front, outside the channel template: **AI-generated** #ai_generated. The disclosure is not counted against the channel's `max_tags`, it still appears when tags are turned off or a custom template omits them, and it survives caption truncation. Posts without the tag render as before.
 

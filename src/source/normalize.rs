@@ -76,17 +76,13 @@ pub(super) fn pixiv_rating(restriction: i64) -> Rating {
     }
 }
 
-pub(super) fn add_title_tags(mut tags: Vec<String>, title: Option<&str>) -> Vec<String> {
-    if let Some(title) = title {
-        tags.extend(
-            title
-                .split_whitespace()
-                .filter(|word| word.starts_with('#'))
-                .filter_map(tags::normalize),
-        );
-        tags = tags::normalize_all(tags);
-    }
-    tags
+pub(super) fn add_text_tags(
+    tags: Vec<String>,
+    title: Option<&str>,
+    description: Option<&str>,
+    artist_description: Option<&str>,
+) -> Vec<String> {
+    tags::add_text_tags(tags, &[title, description, artist_description])
 }
 
 /// Mark a post as AI-generated. Pixiv reports the flag explicitly; this tag is
@@ -97,9 +93,9 @@ pub(super) fn mark_ai_generated(tags: &mut Vec<String>) {
     }
 }
 
-/// Pixiv's AI flag in gallery-dl metadata or a stored native API body. Only the
-/// platform's explicit value counts (`2`); names and descriptions are not
-/// evidence.
+/// Pixiv's explicit AI flag in gallery-dl metadata or a stored native API body.
+/// Only the platform's own value (`2`) sets this flag; text cues are handled by
+/// the shared description extractor.
 pub(super) fn pixiv_ai_generated(meta: &Value) -> bool {
     ["illust_ai_type", "ai_type", "aiType"]
         .iter()
@@ -162,6 +158,97 @@ fn first_string_path_matching(
         .iter()
         .filter_map(|path| first_string_path(value, &[*path]))
         .find(|candidate| accept(candidate))
+}
+
+fn first_profile_text(meta: &Value, roots: &[&str]) -> Option<String> {
+    for root in roots {
+        for field in [
+            "description",
+            "bio",
+            "biography",
+            "comment",
+            "summary",
+            "about",
+            "one_liner",
+        ] {
+            for prefix in ["", "legacy."] {
+                let path = format!("{root}.{prefix}{field}");
+                if let Some(text) = first_string_path(meta, &[&path]) {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The source artist's bio, when the page metadata carries one. On X,
+/// gallery-dl puts the original author in `author` and the timeline/profile
+/// owner in `user`, so a repost or reply must not borrow the wrong account's
+/// bio. Other extractors expose creator/profile text under their own author
+/// objects.
+fn author_description(meta: &Value, twitter: bool, repost_id: Option<&str>) -> Option<String> {
+    if let Some(text) = first_string(meta, &["author_description"]) {
+        return Some(text);
+    }
+    if twitter {
+        return first_profile_text(meta, &["author"]).or_else(|| {
+            (repost_id.is_none() && meta.get("author").is_none())
+                .then(|| first_profile_text(meta, &["user"]))
+                .flatten()
+        });
+    }
+    first_profile_text(
+        meta,
+        &[
+            "author",
+            "user",
+            "creator",
+            "campaign",
+            "artist",
+            "user_profile",
+            "profile",
+        ],
+    )
+}
+
+fn metadata_text_parts(meta: &Value) -> (Option<String>, Option<String>, Option<String>) {
+    let category = first_string(meta, &["category"]).unwrap_or_default();
+    let source = normalize_source_name(&category);
+    let twitter = source == "twitter" || source == "x";
+    let repost_id = if twitter {
+        twitter_repost_id(meta)
+    } else {
+        None
+    };
+    let title = first_string(meta, &["title", "subject"]);
+    let description = first_string(
+        meta,
+        &["description", "content", "commentary", "note", "caption"],
+    )
+    .map(|text| {
+        if repost_id.is_some() {
+            strip_repost_prefix(&text).to_string()
+        } else {
+            text
+        }
+    });
+    let artist = author_description(meta, twitter, repost_id.as_deref());
+    (title, description, artist)
+}
+
+/// Text tags recoverable from metadata stored by an earlier import. The
+/// migration uses this to apply the extractor to existing posts and source
+/// snapshots, including X author bios that were present in raw gallery-dl JSON.
+pub(crate) fn metadata_text_tags(raw_json: &str) -> Vec<String> {
+    let Ok(meta) = serde_json::from_str::<Value>(raw_json) else {
+        return Vec::new();
+    };
+    let (title, description, artist) = metadata_text_parts(&meta);
+    tags::add_text_tags(
+        Vec::new(),
+        &[title.as_deref(), description.as_deref(), artist.as_deref()],
+    )
 }
 
 /// Pawchive's gallery-dl metadata carries the service and creator alongside the
@@ -642,20 +729,12 @@ pub fn from_gallery_metadata(
     }
 
     // `title` and `caption` overlap on several sites: never duplicate one into the other.
-    post.title = first_string(meta, &["title", "subject"]).and_then(|t| tidy_description(&t));
-    post.description = first_string(
-        meta,
-        &["description", "content", "commentary", "note", "caption"],
-    )
-    .map(|text| {
-        if repost_id.is_some() {
-            strip_repost_prefix(&text).to_string()
-        } else {
-            text
-        }
-    })
-    .and_then(|d| tidy_description(&d))
-    .filter(|d| Some(d) != post.title.as_ref());
+    let (raw_title, raw_description, author_bio) = metadata_text_parts(meta);
+    post.title = raw_title.as_deref().and_then(tidy_description);
+    post.description = raw_description
+        .as_deref()
+        .and_then(tidy_description)
+        .filter(|d| Some(d) != post.title.as_ref());
     if post.title.is_none() && post.description.is_none() {
         post.title = first_string(meta, &["caption"]).and_then(|t| tidy_description(&t));
     }
@@ -673,7 +752,12 @@ pub fn from_gallery_metadata(
             "tag_string_meta",
         ],
     );
-    post.tags = add_title_tags(tags, post.title.as_deref());
+    post.tags = add_text_tags(
+        tags,
+        raw_title.as_deref(),
+        raw_description.as_deref(),
+        author_bio.as_deref(),
+    );
     if source == "pixiv" && pixiv_ai_generated(meta) {
         mark_ai_generated(&mut post.tags);
     }
@@ -1025,7 +1109,7 @@ mod tests {
     }
 
     #[test]
-    fn pixiv_ai_flag_is_explicit_and_never_guessed() {
+    fn pixiv_ai_flag_and_explicit_text_signals_are_mapped() {
         for key in ["illust_ai_type", "ai_type", "aiType"] {
             let mut meta = json!({"category": "pixiv", "id": 123});
             meta[key] = json!(2);
@@ -1047,7 +1131,7 @@ mod tests {
                 );
             }
         }
-        // Wording alone is not evidence.
+        // AI spellings in tags and text feed the same canonical tag.
         let meta = json!({
             "category": "pixiv",
             "id": 123,
@@ -1056,11 +1140,130 @@ mod tests {
             "tags": ["aiart"]
         });
         let post = from_gallery_metadata(&meta, vec![], "pixiv", None).unwrap();
+        assert_eq!(
+            post.tags
+                .iter()
+                .filter(|tag| *tag == tags::AI_GENERATED)
+                .count(),
+            1,
+            "{:?}",
+            post.tags
+        );
+        // A bare "ai" in ordinary text or a display name is not evidence.
+        let meta = json!({
+            "category": "pixiv",
+            "id": 123,
+            "title": "First Aid",
+            "caption": "a portrait of Ai",
+            "user_name": "AI Artist"
+        });
+        let post = from_gallery_metadata(&meta, vec![], "pixiv", None).unwrap();
         assert!(!post.tags.contains(&tags::AI_GENERATED.to_string()));
         // An explicit flag on another source is not a Pixiv AI signal.
         let meta = json!({"category": "twitter", "tweet_id": 9, "aiType": 2});
         let post = from_gallery_metadata(&meta, vec![], "twitter", None).unwrap();
         assert!(!post.tags.contains(&tags::AI_GENERATED.to_string()));
+    }
+
+    #[test]
+    fn post_and_artist_descriptions_supply_text_tags() {
+        let meta = json!({
+            "category": "twitter",
+            "tweet_id": 10,
+            "date": "2024-05-01T12:00:00+00:00",
+            "author": {
+                "id": 1,
+                "name": "artist",
+                "nick": "Artist",
+                "description": "AIイラストと落書き / WIP"
+            },
+            "user": {
+                "id": 2,
+                "name": "viewer",
+                "nick": "Viewer",
+                "description": "doodle"
+            },
+            "content": "new sketch #BlueSky"
+        });
+        let post = from_gallery_metadata(&meta, vec![], "twitter", None).unwrap();
+        assert!(
+            post.tags.contains(&tags::AI_GENERATED.to_string()),
+            "{:?}",
+            post.tags
+        );
+        assert!(post.tags.contains(&"wip".to_string()), "{:?}", post.tags);
+        assert!(post.tags.contains(&"rkgk".to_string()), "{:?}", post.tags);
+        assert!(post.tags.contains(&"sketch".to_string()), "{:?}", post.tags);
+        assert!(
+            post.tags.contains(&"bluesky".to_string()),
+            "{:?}",
+            post.tags
+        );
+        assert!(
+            !post.tags.contains(&"doodle".to_string()),
+            "{:?}",
+            post.tags
+        );
+    }
+
+    #[test]
+    fn a_repost_uses_the_original_authors_bio_not_the_wrapper() {
+        let meta = json!({
+            "category": "twitter",
+            "tweet_id": 200,
+            "retweet_id": 100,
+            "date": "2024-05-01T12:00:00+00:00",
+            "author": {
+                "id": 1,
+                "name": "original",
+                "nick": "Original",
+                "description": "rkgk"
+            },
+            "user": {
+                "id": 2,
+                "name": "reposter",
+                "nick": "Reposter",
+                "description": "aiart"
+            },
+            "content": "RT @original: a warm evening"
+        });
+        let post = from_gallery_metadata(&meta, vec![], "twitter", None).unwrap();
+        assert!(post.tags.contains(&"rkgk".to_string()), "{:?}", post.tags);
+        assert!(
+            !post.tags.contains(&tags::AI_GENERATED.to_string()),
+            "{:?}",
+            post.tags
+        );
+
+        let meta = json!({
+            "category": "twitter",
+            "tweet_id": 202,
+            "retweet_id": 101,
+            "date": "2024-05-01T12:00:00+00:00",
+            "author": {"id": 1, "name": "original", "nick": "Original"},
+            "user": {"id": 2, "name": "reposter", "nick": "Reposter", "description": "aiart"},
+            "content": "RT @original: a warm evening"
+        });
+        let post = from_gallery_metadata(&meta, vec![], "twitter", None).unwrap();
+        assert!(
+            !post.tags.contains(&tags::AI_GENERATED.to_string()),
+            "{:?}",
+            post.tags
+        );
+    }
+
+    #[test]
+    fn patreon_campaign_summary_supplies_text_tags() {
+        let meta = json!({
+            "category": "patreon",
+            "id": 1,
+            "content": "plain post text",
+            "creator": {"id": "2", "full_name": "Artist"},
+            "campaign": {"name": "Studio", "summary": "Ink drawings, WIP and rkgk."}
+        });
+        let post = from_gallery_metadata(&meta, vec![], "patreon", None).unwrap();
+        assert!(post.tags.contains(&"rkgk".to_string()), "{:?}", post.tags);
+        assert!(post.tags.contains(&"wip".to_string()), "{:?}", post.tags);
     }
 
     #[test]
@@ -1594,7 +1797,12 @@ mod tests {
         );
         assert_eq!(
             post.tags,
-            vec!["sketch".to_string(), "portrait".to_string()]
+            vec![
+                "sketch".to_string(),
+                "portrait".to_string(),
+                "art".to_string(),
+                "wip".to_string()
+            ]
         );
         assert_eq!(post.rating, Rating::Explicit);
         assert_eq!(

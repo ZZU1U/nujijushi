@@ -310,19 +310,10 @@ fn build_post(link: &TelegramLink, caption: Option<&str>, files: Vec<PostFile>) 
     post
 }
 
-/// Hashtags inside a caption become tags (Telegram posts have no tag fields).
+/// Hashtags and plain-text cues inside a caption become tags (Telegram posts
+/// have no tag fields).
 pub fn hashtags(caption: &str) -> Vec<String> {
-    let raw: Vec<String> = caption
-        .split_whitespace()
-        .filter(|word| word.starts_with('#'))
-        .map(|word| {
-            word.trim_start_matches('#')
-                .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
-                .to_string()
-        })
-        .filter(|word| !word.is_empty())
-        .collect();
-    let mut tags = tags::normalize_all(raw);
+    let mut tags = tags::text_tags(caption);
     tags.truncate(30);
     tags
 }
@@ -683,6 +674,12 @@ mod tests {
         assert!(tags.contains(&"digital_art".to_string()));
         assert!(tags.contains(&"nsfw".to_string()));
         assert_eq!(tags.len(), 3, "plain words are not tags");
+    }
+
+    #[test]
+    fn description_cues_become_tags() {
+        let tags = hashtags("rkgk wip #AIart");
+        assert_eq!(tags, ["ai_generated", "wip", "rkgk"]);
     }
 
     #[test]

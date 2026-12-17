@@ -26,6 +26,7 @@ pub struct Author {
     pub id: String,
     pub name: Option<String>,
     pub url: Option<String>,
+    pub description: Option<String>,
 }
 
 #[derive(Debug)]
@@ -148,7 +149,22 @@ pub(super) fn post(row: &Value, included: &Value, expected: Option<&str>) -> Res
                 })
             })
             .or_else(|| Some(super::CreatorRef::User(id.clone()).url()));
-        Author { id, name, url }
+        let description = campaign
+            .and_then(|v| text(v, "summary"))
+            .or_else(|| {
+                user.and_then(|v| {
+                    text(v, "about")
+                        .or_else(|| text(v, "description"))
+                        .or_else(|| text(v, "bio"))
+                })
+            })
+            .or_else(|| campaign.and_then(|v| text(v, "one_liner")));
+        Author {
+            id,
+            name,
+            url,
+            description,
+        }
     });
     let url = post_url(&id);
     let tags = linked(row, "user_defined_tags")

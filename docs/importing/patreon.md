@@ -18,6 +18,8 @@ https://www.patreon.com/cw/{creator}/posts/{slug}-{numeric_post_id}
 
 The bare numeric id is the archive identity, and the stored post URL is always the canonical `https://www.patreon.com/posts/{numeric_post_id}`. A standard `/posts/` link can redirect to the creator-scoped `/cw/{creator}/posts/{slug}-{numeric_post_id}` form (and older creator nesting still appears); all of these forms import the same post. Only still images and videos are archived. Other attachments (PDF, PSD, audio and similar) are skipped, matching the publishing surface.
 
+The creator's campaign summary (or about text) in the post bootstrap feeds [text tag extraction](../using/tags.md#text-tags-from-posts-and-artists), along with the post title and description.
+
 A creator page URL imports the creator's posts through gallery-dl. A watch is the better tool for following a creator:
 
 ```text

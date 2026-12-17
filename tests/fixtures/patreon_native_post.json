@@ -20,7 +20,7 @@
     }
   },
   "included": [
-    {"type": "campaign", "id": "123", "attributes": {"name": "Paper Studio", "is_nsfw": false, "url": "/c/paper-studio"}},
+    {"type": "campaign", "id": "123", "attributes": {"name": "Paper Studio", "summary": "Ink drawings, WIP and rkgk.", "is_nsfw": false, "url": "/c/paper-studio"}},
     {"type": "user", "id": "456", "attributes": {"full_name": "Paper Bird", "url": "/user?u=456"}},
     {"type": "post_tag", "id": "user_defined;Ink", "attributes": {"value": "Ink"}},
     {"type": "media", "id": "42", "attributes": {"download_url": "https://c10.patreonusercontent.com/files/ink?signature=temporary", "file_name": "ink.png"}},

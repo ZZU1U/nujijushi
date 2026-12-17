@@ -147,12 +147,14 @@ fn normalize_artwork(artwork: Artwork, url: String, files: Vec<PostFile>) -> Nor
         .filter(|desc| post.title.as_ref() != Some(desc));
     post.rating = normalize::pixiv_rating(artwork.restriction.into());
     post.posted_at = Some(artwork.published_at);
-    post.tags = normalize::add_title_tags(
+    post.tags = normalize::add_text_tags(
         crate::db::tags::normalize_all(artwork.tags),
-        post.title.as_deref(),
+        Some(artwork.title.as_str()),
+        Some(artwork.description.as_str()),
+        None,
     );
-    // Pixiv's own aiType flag is the only evidence used here; `2` means the
-    // work is AI-generated. The tag is disclosed separately in captions.
+    // Pixiv's explicit aiType flag marks the work independently of text cues;
+    // `2` means AI-generated. The tag is disclosed separately in captions.
     if artwork.ai_type == 2 {
         normalize::mark_ai_generated(&mut post.tags);
     }

@@ -8,4 +8,6 @@ With no cookie file, individual imports use gallery-dl. Profile watches continue
 
 Import an artist's `https://x.com/{artist}` profile to include their own artwork and reposts, or `https://x.com/{artist}/reposts` for reposts only. Use a gallery-dl release that recognizes X's reposts timeline, such as 1.32.21 (bundled in the Docker image). Reposted artwork is saved under the original post ID and credited to the original author, not the account that shared it.
 
+Post text and the author bio available from X metadata feed [text tag extraction](../using/tags.md#text-tags-from-posts-and-artists). A caption such as `rkgk`, `wip` or `aiart` adds its tag even without a hashtag; a repost uses the original author's bio, not the reposting account's.
+
 [Artist sources](watches.md) also check both timelines. An older work shared in a new repost is picked up as new activity. If the original post is already archived, the feed skips it.

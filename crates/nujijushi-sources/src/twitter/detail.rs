@@ -18,6 +18,7 @@ pub struct Author {
     pub id: u64,
     pub handle: Option<String>,
     pub name: Option<String>,
+    pub description: Option<String>,
 }
 
 pub struct Media {
@@ -80,6 +81,15 @@ pub(super) fn parse(response: Value, id: u64) -> Result<Status, Error> {
                     .or_else(|| user.pointer("/legacy/name"))
             })
             .and_then(Value::as_str)
+            .map(str::to_owned),
+        description: user
+            .and_then(|user| {
+                user.pointer("/legacy/description")
+                    .or_else(|| user.pointer("/description"))
+            })
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|description| !description.is_empty())
             .map(str::to_owned),
     };
     let note = tweet.pointer("/note_tweet/note_tweet_results/result");

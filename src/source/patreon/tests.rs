@@ -136,7 +136,7 @@ async fn post_import_uses_originals_and_does_not_send_session_to_cdn() {
             .unwrap()
             .contains("Finished in ink.")
     );
-    assert_eq!(post.tags, ["ink"]);
+    assert_eq!(post.tags, ["ink", "sketch", "wip", "rkgk"]);
     assert_eq!(post.rating, Rating::Sfw);
     let author = post.author.as_ref().unwrap();
     assert_eq!(author.source_id, "456");

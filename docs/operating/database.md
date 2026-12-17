@@ -118,6 +118,9 @@ migration 0036. Version 7 adds the per-channel queue shuffle setting, like SQLit
 migration 0037. Version 8 adds the shared artist profile and ownership tables,
 backfills one owner per existing artist group, and resolves artist tags and the
 published-gallery artist filter through the new views, like SQLite migration 0038.
+Version 9 adds the optional queue-depth pacing setting, like SQLite migration
+0039. Version 10 is a data-only pass that backfills tags derived from stored post
+and artist descriptions, like SQLite migration 0040.
 A schema change that must also apply to server databases adds a new numbered
 file to each directory. Renaming or editing an applied migration
 is not an option for any backend.

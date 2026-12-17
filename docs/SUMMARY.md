@@ -24,6 +24,7 @@
 # Using
 
 - [Admin UI](using/admin-ui.md)
+- [Tags](using/tags.md)
 - [Mobile app](using/mobile-app.md)
 - [Tag suggestions](using/tag-suggestions.md)
 - [Scheduling](using/scheduling.md)

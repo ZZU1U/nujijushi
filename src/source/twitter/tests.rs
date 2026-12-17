@@ -111,9 +111,17 @@ fn tweet(id: u64, modern: bool) -> Value {
     if matches!(id, 47 | 48) {
         media.clear();
     }
-    let user = json!({"screen_name": "source_artist", "name": "Display Artist", "id_str": "77"});
+    let mut user =
+        json!({"screen_name": "source_artist", "name": "Display Artist", "id_str": "77"});
+    if id == 42 {
+        user["description"] = json!("rkgkとAIart #wip");
+    }
     let profile = if modern {
-        json!({"rest_id":"77", "core":user})
+        json!({
+            "rest_id":"77",
+            "core":{"screen_name":"source_artist", "name":"Display Artist"},
+            "legacy":user
+        })
     } else {
         json!({"rest_id":"77", "legacy":user})
     };
@@ -327,6 +335,13 @@ async fn modern_signing_preserves_media_order_and_scopes_cookies() {
         Some("source_artist")
     );
     assert!(post.tags.contains(&"note".into()));
+    assert!(post.tags.contains(&"rkgk".into()), "{:?}", post.tags);
+    assert!(
+        post.tags.contains(&"ai_generated".into()),
+        "{:?}",
+        post.tags
+    );
+    assert!(post.tags.contains(&"wip".into()), "{:?}", post.tags);
     assert_eq!(post.rating, Rating::Explicit);
     assert_eq!(
         post.files

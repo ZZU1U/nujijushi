@@ -104,7 +104,8 @@ fn page(id: &str, mut content: Value) -> Response {
     content["noteId"] = json!(if id == DIFFERENT_ID { GALLERY_ID } else { id });
     content["title"] = json!("RedNote fixture");
     content["desc"] = json!("Image notes with an undefined character }.");
-    content["user"] = json!({"userId": AUTHOR, "nickname": "Source Artist"});
+    content["user"] =
+        json!({"userId": AUTHOR, "nickname": "Source Artist", "desc": "らくがきとWIP"});
     content["tagList"] = json!([{"name":"Artwork"}]);
     content["time"] = json!(1_731_099_600_123_i64);
     let state = json!({"note":{"noteDetailMap":{(id):{"note":content}}}});
@@ -199,7 +200,7 @@ async fn gallery_import_preserves_order_and_identity_across_urls() {
         post.description.as_deref(),
         Some("Image notes with an undefined character }.")
     );
-    assert_eq!(post.tags, ["artwork"]);
+    assert_eq!(post.tags, ["artwork", "wip", "rkgk"]);
     assert_eq!(post.posted_at.unwrap().timestamp(), 1_731_099_600);
     let author = post.author.unwrap();
     assert_eq!(author.source_id, AUTHOR);

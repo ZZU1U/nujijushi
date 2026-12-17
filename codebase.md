@@ -101,6 +101,7 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0037_shuffle_queue.sql` | `channels` | optional artist-interleaved queue ordering |
 | `0038_artist_profiles.sql` | `artist_group_owners`, `artist_profiles`, `artist_identities`, `artist_tag_links`, `visible_post_tag_links` | one shared artist profile per group, a stable owner, and artist tags resolved across every linked account |
 | `0039_adaptive_pacing.sql` | `channels` | optional queue-depth pacing: speed up a long queue and slow down a short one |
+| `0040_description_tags.sql` | — | data-only backfill of tags extracted from stored post and artist descriptions; the Rust runner applies the same extractor used by imports |
 
 An `authors` row still represents one `(source, source_id)` account. Grouping
 lets you browse the accounts together, share one editable profile (display name,
@@ -196,6 +197,11 @@ The CLI, bot and web use `jobs::import_target` or its progress-reporting variant
 2. Each importer returns `NormalizedPost`s: source, source id, author, title/description,
    tags, rating, `files` staged on disk. `source/normalize.rs` maps the messy per-site JSON
    (pixiv `x_restrict`, twitter `possibly_sensitive`, booru `rating`, …) into `Rating`.
+   `db::tags::text_tags` adds explicit `#hashtags` and a small plain-text cue vocabulary
+   (`aiart`/AI labels → `ai_generated`, `wip`, `rkgk`, `sketch`, `doodle`) from the title,
+   description and available source artist bio (X author descriptions, Patreon campaign
+   summaries/about text, FANBOX `creator.get` descriptions); X reposts use the original
+   author's bio.
    The author fields are the trap: they are **source-specific and two of them disagree**.
    gallery-dl's `extractor/twitter.py` writes `user.name` = *screen name* and `user.nick` =
    display name (`"name": core["screen_name"], "nick": core["name"]`), while pixiv's

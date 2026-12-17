@@ -20,6 +20,7 @@ pub struct Note {
 pub struct Author {
     pub id: String,
     pub name: Option<String>,
+    pub description: Option<String>,
 }
 
 pub struct Media {
@@ -80,6 +81,10 @@ pub(super) fn parse(html: &str, id: &str, url: String) -> Result<Note, Error> {
             id: field(user, "userId")?.to_owned(),
             name: field(user, "nickname")
                 .or_else(|| field(user, "nickName"))
+                .map(str::to_owned),
+            description: field(user, "desc")
+                .or_else(|| field(user, "description"))
+                .or_else(|| field(user, "bio"))
                 .map(str::to_owned),
         })
     });

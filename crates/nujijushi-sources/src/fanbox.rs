@@ -157,6 +157,21 @@ pub fn parse_post(value: &Value) -> Result<Post, Error> {
     })
 }
 
+/// The creator's public bio from `creator.get`. Missing or empty descriptions
+/// are not an error; they simply add no text tags.
+pub fn creator_description(value: &Value, expected_creator: &str) -> Option<String> {
+    let body = value.get("body").unwrap_or(value);
+    let creator_id = body.get("creatorId").and_then(Value::as_str)?;
+    if !creator_id.eq_ignore_ascii_case(expected_creator) {
+        return None;
+    }
+    body.get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|description| !description.is_empty())
+        .map(str::to_owned)
+}
+
 /// Media in gallery-dl's order: cover, HTML body media, images, files.
 /// Embeds are skipped on purpose; the app imports FANBOX with
 /// `extractor.fanbox.embeds=false` too.
@@ -475,6 +490,29 @@ mod tests {
         assert_eq!(post.media[3].width, Some(300));
         assert_eq!(post.media[5].extension, "pdf");
         assert_eq!(post.media[5].name.as_deref(), Some("paper.pdf"));
+    }
+
+    #[test]
+    fn reads_the_public_creator_description() {
+        let response = json!({
+            "body": {
+                "creatorId": "paper-bird",
+                "description": "rkgk and WIP illustrations",
+                "user": {"userId": "720", "name": "Paper Bird"}
+            }
+        });
+        assert_eq!(
+            creator_description(&response, "paper-bird").as_deref(),
+            Some("rkgk and WIP illustrations")
+        );
+        assert_eq!(creator_description(&response, "other"), None);
+        assert_eq!(
+            creator_description(
+                &json!({"body": {"creatorId": "paper-bird", "description": "  "}}),
+                "paper-bird"
+            ),
+            None
+        );
     }
 
     #[test]

@@ -152,9 +152,13 @@ async fn fetch_post(
         });
     }
 
+    let author_description = creator_description(cfg, reference, session).await;
     let mut metadata = parsed.metadata;
     if metadata.get("creatorId").is_none() {
         metadata["creatorId"] = Value::String(reference.creator.clone());
+    }
+    if let Some(description) = author_description {
+        metadata["author_description"] = Value::String(description);
     }
     let post = normalize::from_gallery_metadata(&metadata, files, "fanbox", Some(target))
         .ok_or_else(|| Error::other("FANBOX metadata is incomplete"))?;
@@ -168,6 +172,39 @@ async fn api_post(
     session: Option<&Session>,
 ) -> Result<Value> {
     let url = format!("{}/post.info?postId={}", fanbox::API_ORIGIN, reference.id);
+    let (body, code) = api_raw(cfg, &url, session).await?;
+    match code {
+        200 => serde_json::from_str(&body)
+            .map_err(|_| Error::other("FANBOX returned invalid post data")),
+        401 | 403 => Err(Error::other(format!(
+            "FANBOX refused the request (HTTP {code}); check cookies/fanbox.txt and set [proxy] when this host is blocked"
+        ))),
+        404 => Err(Error::other("FANBOX post is unavailable")),
+        _ => Err(Error::other(format!("FANBOX request failed (HTTP {code})"))),
+    }
+}
+
+/// The creator bio is optional metadata. A failed or missing creator lookup
+/// never prevents a post import; the post text still feeds tag extraction.
+async fn creator_description(
+    cfg: &Config,
+    reference: &fanbox::PostRef,
+    session: Option<&Session>,
+) -> Option<String> {
+    let url = format!(
+        "{}/creator.get?creatorId={}",
+        fanbox::API_ORIGIN,
+        reference.creator
+    );
+    let (body, code) = api_raw(cfg, &url, session).await.ok()?;
+    if code != 200 {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&body).ok()?;
+    fanbox::creator_description(&value, &reference.creator)
+}
+
+async fn api_raw(cfg: &Config, url: &str, session: Option<&Session>) -> Result<(String, u16)> {
     let mut args = vec![
         "-sS".to_string(),
         "--compressed".to_string(),
@@ -190,7 +227,7 @@ async fn api_post(
         args.push(session.path.display().to_string());
     }
     args.extend(crate::http::proxy_args(cfg, "--proxy"));
-    args.push(url);
+    args.push(url.to_string());
 
     let output = run_curl(cfg, &args).await?;
     let Some((body, code)) = split_status(&output.stdout) else {
@@ -199,15 +236,7 @@ async fn api_post(
             detail(&output)
         )));
     };
-    match code {
-        200 => serde_json::from_str(body)
-            .map_err(|_| Error::other("FANBOX returned invalid post data")),
-        401 | 403 => Err(Error::other(format!(
-            "FANBOX refused the request (HTTP {code}); check cookies/fanbox.txt and set [proxy] when this host is blocked"
-        ))),
-        404 => Err(Error::other("FANBOX post is unavailable")),
-        _ => Err(Error::other(format!("FANBOX request failed (HTTP {code})"))),
-    }
+    Ok((body.to_string(), code))
 }
 
 async fn download(
@@ -336,6 +365,18 @@ mod curl_tests {
             .unwrap();
             std::fs::write(dir.path().join("post.json"), public_post()).unwrap();
             std::fs::write(dir.path().join("restricted.json"), restricted_post()).unwrap();
+            std::fs::write(
+                dir.path().join("creator.json"),
+                serde_json::json!({
+                    "body": {
+                        "creatorId": "paper-bird",
+                        "description": "rkgk and WIP illustrations",
+                        "user": {"userId": "720", "name": "Paper Bird"}
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
             let script = dir.path().join("fake-curl");
             std::fs::write(
                 &script,
@@ -357,6 +398,7 @@ case "$url" in
   *postId=501*) cat "$dir/post.json"; printf '\n200' ;;
   *postId=12997938*) cat "$dir/restricted.json"; printf '\n200' ;;
   *postId=403*) printf '{"error":"general_error"}\n403' ;;
+  *creator.get?creatorId=paper-bird*) cat "$dir/creator.json"; printf '\n200' ;;
   *)
     if [ -n "$out" ]; then cp "$dir/image.png" "$out"
     else printf 'unexpected url %s\n' "$url" >&2; exit 3; fi ;;
@@ -458,6 +500,8 @@ esac
         assert_eq!(post.source_id, "501");
         assert_eq!(post.title.as_deref(), Some("Paper Bird"));
         assert_eq!(post.rating, Rating::Explicit);
+        assert!(post.tags.contains(&"rkgk".to_string()), "{:?}", post.tags);
+        assert!(post.tags.contains(&"wip".to_string()), "{:?}", post.tags);
         assert_eq!(
             post.author.as_ref().unwrap().handle.as_deref(),
             Some("paper-bird")

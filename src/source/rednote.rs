@@ -141,9 +141,15 @@ fn normalize_note(note: Note, files: Vec<PostFile>) -> NormalizedPost {
         .as_deref()
         .and_then(normalize::tidy_description)
         .filter(|description| post.title.as_ref() != Some(description));
-    post.tags = normalize::add_title_tags(
+    let author_description = note
+        .author
+        .as_ref()
+        .and_then(|author| author.description.clone());
+    post.tags = normalize::add_text_tags(
         crate::db::tags::normalize_all(note.tags),
-        post.title.as_deref(),
+        note.title.as_deref(),
+        note.description.as_deref(),
+        author_description.as_deref(),
     );
     post.posted_at = note.published_at;
     post.rating = if note.sensitive {

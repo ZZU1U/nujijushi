@@ -5,6 +5,7 @@ mod artist_tags;
 mod artist_watches;
 mod server_lock;
 mod source_posts;
+mod text_tags;
 
 use rusqlite::Connection;
 
@@ -51,6 +52,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0037_shuffle_queue.sql"),
     include_str!("../../migrations/0038_artist_profiles.sql"),
     include_str!("../../migrations/0039_adaptive_pacing.sql"),
+    include_str!("../../migrations/0040_description_tags.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -70,6 +72,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0007_shuffle_queue.sql"),
     include_str!("../../migrations/postgres/0008_artist_profiles.sql"),
     include_str!("../../migrations/postgres/0009_adaptive_pacing.sql"),
+    include_str!("../../migrations/postgres/0010_description_tags.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -81,6 +84,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0007_shuffle_queue.sql"),
     include_str!("../../migrations/mysql/0008_artist_profiles.sql"),
     include_str!("../../migrations/mysql/0009_adaptive_pacing.sql"),
+    include_str!("../../migrations/mysql/0010_description_tags.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -235,6 +239,9 @@ fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Res
             if version == 8 {
                 tx.execute(&artist_groups::backfill_owners_sql(dialect), [])?;
             }
+            if version == 10 {
+                text_tags::backfill(tx)?;
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
                 [version],
@@ -286,6 +293,9 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
                 }
                 if version == 38 {
                     tx.execute(&artist_groups::backfill_owners_sql(Dialect::Sqlite), [])?;
+                }
+                if version == 40 {
+                    text_tags::backfill_sqlite(&tx)?;
                 }
             }
             tx.pragma_update(None, "user_version", version.max(current))?;
@@ -1510,6 +1520,64 @@ pub(super) mod tests {
             check.query([]).unwrap().next().unwrap().is_none(),
             "no foreign key violations after the rebuild"
         );
+    }
+
+    #[test]
+    fn description_tag_migration_backfills_existing_text() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        for sql in &MIGRATIONS[..39] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 39).unwrap();
+        conn.execute(
+            "INSERT INTO posts (source, source_id, description, rating, imported_at, updated_at)
+             VALUES ('twitter', '1', 'rkgk WIP #aiart', 'sfw',
+                     '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO source_posts (source, source_id, description, rating, tags_json,
+                 imported_at, updated_at)
+             VALUES ('twitter', '1', 'work in progress', 'sfw', '[]',
+                     '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() as i64);
+        let tags: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id
+                     WHERE pt.post_id = 1 AND pt.origin = 'source' ORDER BY t.name",
+                )
+                .unwrap();
+            let rows = stmt.query_map([], |row| row.get(0)).unwrap();
+            rows.collect::<std::result::Result<_, _>>().unwrap()
+        };
+        assert_eq!(tags, ["ai_generated", "rkgk", "wip"]);
+        let snapshot: String = conn
+            .query_row(
+                "SELECT tags_json FROM source_posts WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(snapshot, r#"["wip"]"#);
+
+        // The data-only step is safe to repeat.
+        conn.pragma_update(None, "user_version", 39).unwrap();
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() as i64);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM post_tags WHERE post_id = 1 AND origin = 'source'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 3);
     }
 
     #[test]

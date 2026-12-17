@@ -152,7 +152,7 @@ async fn native_watched_import_outputs_one_video_and_keeps_artwork_metadata() {
     assert_eq!(post.description.as_deref(), Some("First sketch."));
     assert_eq!(post.rating, crate::model::Rating::Questionable);
     assert_eq!(post.author.as_ref().unwrap().source_id, "42");
-    assert_eq!(post.tags, ["ink"]);
+    assert_eq!(post.tags, ["ink", "sketch"]);
     let [file] = post.files.as_slice() else {
         panic!("expected one converted file")
     };

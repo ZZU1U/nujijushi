@@ -206,6 +206,10 @@ async fn stage(cfg: &Config, session: &Session, post: Post) -> NativeResult<Norm
 
 fn normalized(source: Post, files: Vec<PostFile>) -> NormalizedPost {
     let mut post = NormalizedPost::new("patreon", source.id);
+    let author_description = source
+        .author
+        .as_ref()
+        .and_then(|author| author.description.clone());
     post.title = source
         .title
         .as_deref()
@@ -215,9 +219,11 @@ fn normalized(source: Post, files: Vec<PostFile>) -> NormalizedPost {
         .as_deref()
         .and_then(normalize::tidy_description)
         .filter(|value| post.title.as_ref() != Some(value));
-    post.tags = normalize::add_title_tags(
+    post.tags = normalize::add_text_tags(
         crate::db::tags::normalize_all(source.tags),
-        post.title.as_deref(),
+        source.title.as_deref(),
+        source.content.as_deref(),
+        author_description.as_deref(),
     );
     post.rating = match (source.adult, normalize::rating_from_tags(&post.tags)) {
         (Some(true), _) | (_, Rating::Explicit) => Rating::Explicit,
@@ -232,6 +238,8 @@ fn normalized(source: Post, files: Vec<PostFile>) -> NormalizedPost {
         url: author.url,
         handle: None,
     });
+    post.raw_json = author_description
+        .map(|description| serde_json::json!({"author_description": description}).to_string());
     post.files = files;
     post
 }

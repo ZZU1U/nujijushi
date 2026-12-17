@@ -470,9 +470,11 @@ fn normalize_post(
     normalized.title = normalize::tidy_description(&post.title);
     normalized.description = normalize::tidy_description(&post.content)
         .filter(|description| normalized.title.as_ref() != Some(description));
-    normalized.tags = normalize::add_title_tags(
+    normalized.tags = normalize::add_text_tags(
         crate::db::tags::normalize_all(post.tags.clone()),
-        normalized.title.as_deref(),
+        Some(post.title.as_str()),
+        Some(post.content.as_str()),
+        None,
     );
     normalized.rating = normalize::rating_from_tags(&normalized.tags);
     if normalized.rating == Rating::Sfw {
