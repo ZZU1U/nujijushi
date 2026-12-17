@@ -915,15 +915,14 @@ fn send_from_row(row: &Row) -> Result<crate::model::SendLog> {
 /// Tags of the last `limit` sent posts in a channel (feed variety heuristic).
 pub fn recent_tags(conn: &Connection, channel_id: i64, limit: i64) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT t.name FROM queue q
-         JOIN active_post_tags pt ON pt.post_id = q.post_id
-         JOIN tags t ON t.id = pt.tag_id
-         WHERE q.channel_id = ?1 AND q.state = 'sent'
-           AND q.post_id IN (
+        "SELECT DISTINCT t.name
+         FROM (
              SELECT post_id FROM queue
              WHERE channel_id = ?1 AND state = 'sent'
-             ORDER BY sent_at DESC LIMIT ?2
-           )",
+             ORDER BY sent_at DESC, id DESC LIMIT ?2
+         ) recent
+         JOIN active_post_tags pt ON pt.post_id = recent.post_id
+         JOIN tags t ON t.id = pt.tag_id",
     )?;
     let rows = stmt.query_map(params![channel_id, limit], |row| row.get::<_, String>(0))?;
     let mut out = Vec::new();
