@@ -1861,32 +1861,26 @@ test('navigation motion follows the reduced-motion preference', async ({ page })
 })
 
 test('Posts appends batches, clears its selection on navigation, and cancels an obsolete batch', async ({ page }) => {
-  console.log('[posts-test] start')
   await page.setViewportSize({ width: 1000, height: 600 })
   const documents = countDocuments(page)
   await signIn(page, '/posts')
   const cards = page.locator('[data-post-card]')
   await expect(cards).toHaveCount(24)
-  console.log('[posts-test] first batch')
   const pick = cards.first().locator('[data-post-pick]')
   await pick.check({ force: true })
   await page.locator('[data-posts-more]').scrollIntoViewIfNeeded()
   await expect(cards).toHaveCount(48)
   await expect(pick).toBeChecked()
-  console.log('[posts-test] second batch')
 
   const post = cards.nth(32).getByRole('link', { name: /Open post/ })
   await post.scrollIntoViewIfNeeded()
   const scroll = await page.evaluate(() => scrollY)
-  console.log('[posts-test] clicking post', scroll)
   await post.click()
-  console.log('[posts-test] post opened, returning')
   await page.getByRole('link', { name: '← Posts' }).click()
   await expect(cards).toHaveCount(48)
   await expect(pick).not.toBeChecked()
   await expect(page.getByText('1 selected')).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(scroll)
-  console.log('[posts-test] returned to Posts')
 
   let started: () => void = () => {}
   let finish: () => void = () => {}
@@ -1897,23 +1891,22 @@ test('Posts appends batches, clears its selection on navigation, and cancels an 
     await releaseBatch
     await route.continue().catch(() => {})
   })
-  console.log('[posts-test] route installed, scrolling for third batch')
-  await page.locator('[data-posts-more]').scrollIntoViewIfNeeded()
-  console.log('[posts-test] waiting for third batch request')
+  // Start this owned request directly: scrolling can race with the restored
+  // Posts position and is covered by the automatic load above.
+  const loadMore = page.locator('[data-posts-more] button')
+  await expect(loadMore).toBeEnabled()
+  await loadMore.dispatchEvent('click')
   await startedBatch
-  console.log('[posts-test] third batch started, searching')
   try {
     await page.getByRole('textbox', { name: 'Search posts' }).fill('Different heights')
     await page.getByRole('textbox', { name: 'Search posts' }).press('Enter')
     await expect(cards).toHaveCount(1)
     await expect(page).toHaveURL(/search=Different\+heights/)
   } finally {
-    console.log('[posts-test] releasing obsolete batch')
     finish()
   }
   await expect(cards).toHaveCount(1)
   expect(documents()).toBe(1)
-  console.log('[posts-test] done')
 })
 
 test('leaving a Posts view drops its selection before a bulk queue action', async ({ page }) => {
