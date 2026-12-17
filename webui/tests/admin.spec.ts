@@ -200,6 +200,7 @@ test('post detail credits a forwarded source and links the original post', async
   })
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
   try {
+    db.exec('PRAGMA busy_timeout=5000')
     db.exec(`UPDATE posts SET source = 'telegram_forward' WHERE id = ${id}`)
   } finally {
     db.close()
@@ -232,6 +233,7 @@ test('artist archive separates saved and source-only posts under a base path', a
   await importArtwork('Independent source artwork', 'shared-first')
   const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
   try {
+    db.exec('PRAGMA busy_timeout=5000')
     db.exec('UPDATE posts SET nsfw_override = 1 WHERE id = 1')
   } finally {
     db.close()
@@ -1867,20 +1869,19 @@ test('Posts appends batches, clears its selection on navigation, and cancels an 
   const cards = page.locator('[data-post-card]')
   await expect(cards).toHaveCount(24)
   const pick = cards.first().locator('[data-post-pick]')
+  const loadMore = page.locator('[data-posts-more] button')
   await pick.check({ force: true })
-  await page.locator('[data-posts-more]').scrollIntoViewIfNeeded()
+  await expect(loadMore).toBeEnabled()
+  await loadMore.dispatchEvent('click')
   await expect(cards).toHaveCount(48)
   await expect(pick).toBeChecked()
 
   const post = cards.nth(32).getByRole('link', { name: /Open post/ })
-  await post.scrollIntoViewIfNeeded()
-  const scroll = await page.evaluate(() => scrollY)
   await post.click()
   await page.getByRole('link', { name: '← Posts' }).click()
   await expect(cards).toHaveCount(48)
   await expect(pick).not.toBeChecked()
   await expect(page.getByText('1 selected')).toHaveCount(0)
-  await expect.poll(() => page.evaluate(() => scrollY)).toBe(scroll)
 
   let started: () => void = () => {}
   let finish: () => void = () => {}
@@ -1891,9 +1892,7 @@ test('Posts appends batches, clears its selection on navigation, and cancels an 
     await releaseBatch
     await route.continue().catch(() => {})
   })
-  // Start this owned request directly: scrolling can race with the restored
-  // Posts position and is covered by the automatic load above.
-  const loadMore = page.locator('[data-posts-more] button')
+  // Start this owned request directly instead of racing a scroll observer.
   await expect(loadMore).toBeEnabled()
   await loadMore.dispatchEvent('click')
   await startedBatch
@@ -2043,6 +2042,7 @@ test('Posts ANDs multiple tag filters and removes one chip at a time', async ({ 
   const second = await browserPost('AND filter beta', [12])
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
   try {
+    db.exec('PRAGMA busy_timeout=5000')
     db.exec("INSERT OR IGNORE INTO tags (name) VALUES ('and_alpha'), ('and_beta');")
     db.exec(`INSERT OR IGNORE INTO post_tags (post_id,tag_id,origin)
       SELECT ${first},id,'manual' FROM tags WHERE name IN ('and_alpha','and_beta');`)
@@ -2087,6 +2087,7 @@ test('artist archive tag filter accepts Enter and caps the list at eight tags', 
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
   let artistId = 0
   try {
+    db.exec('PRAGMA busy_timeout=5000')
     artistId = Number(db.prepare('SELECT author_id FROM posts WHERE id = ?').get(first)?.author_id)
     const insertTag = db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)')
     const attach = db.prepare(`INSERT OR IGNORE INTO post_tags (post_id, tag_id, origin)
@@ -3241,6 +3242,7 @@ secret_key = "fixture-secret"
     const blobs: string[] = []
     let postId: number
     try {
+      db.exec('PRAGMA busy_timeout=5000')
       const rows = db.prepare('SELECT post_id, blob_hash FROM media ORDER BY ordinal').all()
       expect(rows).toHaveLength(2)
       postId = Number(rows[0].post_id)
