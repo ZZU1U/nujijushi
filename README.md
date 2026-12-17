@@ -4,7 +4,7 @@
 
 [**See the app**](https://zx.ugo.si/nuji/#screenshots) · [Telegram publishing](https://zx.ugo.si/nuji/#publishing) · [Download](https://github.com/ZZU1U/nujijushi/releases) · [User guide](https://zzu1u.github.io/nujijushi/) · [Install with an agent](docs/getting-started/agent-setup.md) · [WTFPL v2](LICENSE)
 
-[![A saved illustration in nujijushi, with its source, artist, tags, editing controls and Telegram queue](site/screenshots/post.png)](https://zx.ugo.si/nuji/#screenshots)
+[![A saved illustration in nujijushi, with its source, artist, notes and Telegram queue controls](site/screenshots/post.png)](https://zx.ugo.si/nuji/#screenshots)
 
 [Posts grid](site/screenshots/posts.png) · [Artist archive](site/screenshots/artist.png) · [Channel settings](site/screenshots/channel.png) · [Dashboard](site/screenshots/dashboard.png)
 

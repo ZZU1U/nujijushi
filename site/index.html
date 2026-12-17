@@ -3,21 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>nujijushi — Art archive and Telegram publishing</title>
+  <title>nujijushi</title>
   <meta name="description" content="nujijushi is a self-hosted artwork archive with Telegram publishing built in. Organize artwork by artist and tag, preview captions, and schedule posts to your channels.">
   <meta name="theme-color" content="#f7f1e6">
+  <meta name="color-scheme" content="light dark">
   <link rel="icon" href="data:,">
   <link rel="canonical" href="https://zx.ugo.si/nuji/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zx.ugo.si/nuji/">
-  <meta property="og:title" content="nujijushi — Art archive and Telegram publishing">
+  <meta property="og:title" content="nujijushi">
   <meta property="og:description" content="Keep artwork on your own computer or server, then preview and schedule selected posts to your Telegram channels.">
-  <meta property="og:image" content="https://zx.ugo.si/nuji/screenshots/channel.png">
-  <meta property="og:image:alt" content="Channel settings in nujijushi with a posting schedule and live Telegram caption preview.">
+  <meta property="og:image" content="https://zx.ugo.si/nuji/screenshots/posts.png?v=3">
+  <meta property="og:image:alt" content="The saved artwork gallery in nujijushi, with search, filters and curation controls.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="alternate" type="text/plain" title="Documentation for AI assistants" href="./llms.txt">
-  <link rel="stylesheet" href="./style.css?v=5">
-  <script defer src="./site.js?v=4"></script>
+  <script>
+    try {
+      const theme = localStorage.getItem('nujijushi-theme')
+      if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="./style.css?v=8">
+  <script defer src="./site.js?v=6"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -30,53 +37,84 @@
         <a href="#install">Install</a>
         <a href="https://zzu1u.github.io/nujijushi/">Docs <span aria-hidden="true">↗</span></a>
         <a class="github" href="https://github.com/ZZU1U/nujijushi">GitHub <span aria-hidden="true">↗</span></a>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark theme" hidden>Dark</button>
       </nav>
     </div>
   </header>
 
   <main id="main" class="wrap">
-    <section class="hero" aria-labelledby="intro">
-      <div class="pitch">
-        <h1 id="intro">Keep the art.<br>Post it when you’re ready.</h1>
-        <p class="lead">nujijushi is a self-hosted art archive with Telegram publishing built in. Collect images and videos in a searchable library, choose what to share, then schedule each channel from your own computer or server.</p>
-        <div class="actions">
-          <a class="button primary" href="#install">Install nujijushi</a>
-          <a class="button" href="#publishing">Telegram publishing</a>
-        </div>
-        <p class="meta">Linux · macOS · Docker · WTFPL v2</p>
-      </div>
+    <section class="hero-stage" id="screenshots" aria-labelledby="intro">
+      <div class="hero-pin">
+        <div class="hero-stage-inner">
+          <div class="hero-copy">
+            <h1 id="intro">Keep the art.<br>Post it when you’re ready.</h1>
+            <p class="lead">nujijushi is a self-hosted art archive with Telegram publishing built in. Collect images and videos in a searchable library, choose what to share, then schedule each channel from your own computer or server.</p>
+            <div class="actions">
+              <a class="button primary" href="#install">Install nujijushi</a>
+              <a class="button" href="#publishing">Telegram publishing</a>
+            </div>
+            <p class="meta">Linux · macOS · Docker · WTFPL v2</p>
+          </div>
 
-      <section class="tour" id="screenshots" aria-label="App screenshots">
-        <div class="tour-tabs" role="group" aria-label="Choose a screenshot" hidden>
-          <button type="button" aria-pressed="true">Channels</button>
-          <button type="button" aria-pressed="false">Dashboard</button>
-          <button type="button" aria-pressed="false">Post editor</button>
-          <button type="button" aria-pressed="false">Posts</button>
-          <button type="button" aria-pressed="false">Artists</button>
+          <div class="tour" role="group" aria-label="App screenshots">
+            <div class="tour-tabs" role="group" aria-label="Choose a screenshot" hidden>
+              <button type="button" aria-pressed="true">Gallery</button>
+              <button type="button" aria-pressed="false">Channels</button>
+              <button type="button" aria-pressed="false">Post editor</button>
+              <button type="button" aria-pressed="false">Dashboard</button>
+              <button type="button" aria-pressed="false">Artists</button>
+            </div>
+            <div class="prints">
+              <figure>
+                <a href="./screenshots/posts.png?v=3" aria-label="Open full-size screenshot: saved artwork gallery">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/posts.png?v=3">
+                    <img src="./screenshots/posts.png?v=3" width="2880" height="1800" fetchpriority="high" alt="The saved artwork gallery with search, filters and curation controls">
+                  </picture>
+                </a>
+                <figcaption><span>01 / 05</span> Saved artwork gallery</figcaption>
+              </figure>
+              <figure>
+                <a href="./screenshots/channel.png?v=3" aria-label="Open full-size screenshot: channel settings and caption preview">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/channel.png?v=3">
+                    <img src="./screenshots/channel.png?v=3" width="2880" height="1800" loading="lazy" alt="Channel settings and live caption preview with posting schedule and queue controls">
+                  </picture>
+                </a>
+                <figcaption><span>02 / 05</span> Channel settings and caption preview</figcaption>
+              </figure>
+              <figure>
+                <a href="./screenshots/post.png?v=3" aria-label="Open full-size screenshot: post editor">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/post.png?v=3">
+                    <img src="./screenshots/post.png?v=3" width="2880" height="1800" loading="lazy" alt="Post editor showing artwork beside its source, notes and Telegram delivery choices">
+                  </picture>
+                </a>
+                <figcaption><span>03 / 05</span> Post editor and delivery</figcaption>
+              </figure>
+              <figure>
+                <a href="./screenshots/dashboard.png?v=3" aria-label="Open full-size screenshot: dashboard">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/dashboard.png?v=3">
+                    <img src="./screenshots/dashboard.png?v=3" width="2880" height="1800" loading="lazy" alt="Dashboard with per-channel queues, next posting slots, recent sends and import jobs">
+                  </picture>
+                </a>
+                <figcaption><span>04 / 05</span> Dashboard and recent sends</figcaption>
+              </figure>
+              <figure>
+                <a href="./screenshots/artist.png?v=3" aria-label="Open full-size screenshot: artist archive">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/artist.png?v=3">
+                    <img src="./screenshots/artist.png?v=3" width="2880" height="1800" loading="lazy" alt="An artist’s archive with their saved artwork and original-source links">
+                  </picture>
+                </a>
+                <figcaption><span>05 / 05</span> Artist archive</figcaption>
+              </figure>
+            </div>
+          </div>
         </div>
-        <div class="prints">
-          <figure>
-            <a href="./screenshots/channel.png" aria-label="Open full-size screenshot: channel settings and caption preview"><img src="./screenshots/channel.png" width="1440" height="900" fetchpriority="high" alt="Channel settings with posting schedule, live caption preview and queue controls"></a>
-            <figcaption><span>01 / 05</span> Channel settings and caption preview</figcaption>
-          </figure>
-          <figure>
-            <a href="./screenshots/dashboard.png" aria-label="Open full-size screenshot: dashboard"><img src="./screenshots/dashboard.png" width="1440" height="1000" loading="lazy" alt="Dashboard with per-channel queues, next posting slots, recent sends and import jobs"></a>
-            <figcaption><span>02 / 05</span> Dashboard and recent sends</figcaption>
-          </figure>
-          <figure>
-            <a href="./screenshots/post.png" aria-label="Open full-size screenshot: post editor"><img src="./screenshots/post.png" width="1440" height="1000" loading="lazy" alt="Post editor showing artwork beside its source, tags, notes and Telegram delivery choices"></a>
-            <figcaption><span>03 / 05</span> Post editor and delivery</figcaption>
-          </figure>
-          <figure>
-            <a href="./screenshots/posts.png" aria-label="Open full-size screenshot: saved posts"><img src="./screenshots/posts.png" width="1440" height="900" loading="lazy" alt="Saved posts grid with tag search, filters and curation controls"></a>
-            <figcaption><span>04 / 05</span> Saved posts and filters</figcaption>
-          </figure>
-          <figure>
-            <a href="./screenshots/artist.png" aria-label="Open full-size screenshot: artist archive"><img src="./screenshots/artist.png" width="1440" height="900" loading="lazy" alt="An artist’s archive with their saved artwork and original-source links"></a>
-            <figcaption><span>05 / 05</span> Artist archive</figcaption>
-          </figure>
-        </div>
-      </section>
+        <p class="hero-hint" aria-hidden="true">Scroll to enlarge <span class="hero-hint-arrow">↓</span></p>
+      </div>
     </section>
 
     <section id="publishing" class="section" aria-labelledby="publishing-title">
