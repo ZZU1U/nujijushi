@@ -29,7 +29,27 @@ pub(crate) fn store(
     let author = post.author.as_ref();
     let now = fmt_ts(Utc::now());
     if archive_only && let Some(author) = author {
-        super::artists::ensure_source_author(conn, &post.source, author, &now)?;
+        let account_id = super::artists::ensure_source_author(
+            conn,
+            &post.source,
+            author,
+            post.author_description.as_deref(),
+            &now,
+        )?;
+        if let (Some(account_id), Some(description)) =
+            (account_id, post.author_description.as_deref())
+        {
+            conn.execute(
+                "UPDATE authors SET description = ?2 WHERE id = ?1",
+                params![account_id, description],
+            )?;
+            super::artists::sources::sync_description(
+                conn,
+                account_id,
+                super::artists::sources::ORIGIN_SOURCE,
+                Some(description),
+            )?;
+        }
     }
     // MySQL cannot read `RETURNING` and PostgreSQL needs the stored row
     // qualified in the conflict update, so the upsert and the read-back stay
@@ -288,6 +308,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::db::{Db, posts};
+    use crate::source::PostAuthor;
 
     fn file(hash: &str) -> NewMedia {
         NewMedia {
@@ -342,6 +363,72 @@ mod tests {
             let legacy = posts::store_import(conn, &other, &[file("cc33")], None, false, &cfg)?;
             assert!(posts::delete(conn, legacy.post_id.unwrap())?);
             assert!(details(conn, legacy.source_post_id.unwrap())?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn archive_only_imports_extract_inactive_suggestions_from_the_author_bio() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        cfg.create_saved_post = false;
+        db.with(|conn| {
+            let mut post = NormalizedPost::new("local", "archive-only-bio");
+            post.author = Some(PostAuthor {
+                source_id: "archive-only-artist".into(),
+                name: Some("Archive Artist".into()),
+                handle: None,
+                url: None,
+            });
+            post.author_description = Some(
+                "Pixiv: https://www.pixiv.net/users/321\nFanbox: https://archive.fanbox.cc".into(),
+            );
+            let stored = posts::store_import(conn, &post, &[], None, false, &cfg)?;
+            assert!(stored.post_id.is_none());
+            let author_id: i64 = conn.query_row(
+                "SELECT id FROM authors WHERE source_id = 'archive-only-artist'",
+                [],
+                |row| row.get(0),
+            )?;
+            let suggestions = super::super::artists::sources::for_artist(conn, author_id)?;
+            assert_eq!(
+                suggestions
+                    .suggested
+                    .iter()
+                    .map(|item| item.url.as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "https://www.pixiv.net/users/321/artworks",
+                    "https://archive.fanbox.cc/posts",
+                ]
+            );
+            assert!(super::super::watches::list(conn)?.is_empty());
+            assert!(super::super::jobs::list(conn, 10)?.is_empty());
+
+            // A later archive-only refresh updates the public bio and its
+            // suggestions without touching the saved posts (there are none).
+            post.author_description = Some("Pixiv: https://www.pixiv.net/users/654".into());
+            posts::store_import(conn, &post, &[], None, false, &cfg)?;
+            let suggestions = super::super::artists::sources::for_artist(conn, author_id)?;
+            assert_eq!(
+                suggestions
+                    .suggested
+                    .iter()
+                    .map(|item| item.url.as_str())
+                    .collect::<Vec<_>>(),
+                ["https://www.pixiv.net/users/654/artworks"]
+            );
+            let description: Option<String> = conn.query_row(
+                "SELECT description FROM authors WHERE id = ?1",
+                [author_id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(
+                description.as_deref(),
+                Some("Pixiv: https://www.pixiv.net/users/654")
+            );
             Ok(())
         })
         .unwrap();

@@ -145,6 +145,7 @@ fn normalize_note(note: Note, files: Vec<PostFile>) -> NormalizedPost {
         .author
         .as_ref()
         .and_then(|author| author.description.clone());
+    post.author_description = author_description.clone();
     post.tags = normalize::add_text_tags(
         crate::db::tags::normalize_all(note.tags),
         note.title.as_deref(),

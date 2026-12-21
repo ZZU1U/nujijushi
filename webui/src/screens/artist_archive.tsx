@@ -215,7 +215,8 @@ export function ArtistArchive({ path, search, mobile = false, canViewThumbnails 
               watches={data.watches} suggestions={data.watch_suggestions} />
             {data.can_edit_tags && data.artist_tags && <ArtistPageTags path={path} artistTags={data.artist_tags} />}
           </div>
-          <ArtistWatchSources path={path} watches={data.watches} view={view} mobile={mobile} reload={reload} />
+          <ArtistWatchSources path={path} watches={data.watches} view={view} mobile={mobile} reload={reload}
+            suggestions={data.source_suggestions} dismissedSuggestions={data.dismissed_source_suggestions} />
         </div>
       </>}
     </Resource>

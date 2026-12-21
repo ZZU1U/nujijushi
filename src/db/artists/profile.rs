@@ -103,6 +103,12 @@ pub(crate) fn save(
                 main_account_id = excluded.main_account_id, main_watch_id = excluded.main_watch_id",
             params![owner, (!name.is_empty()).then_some(name), description, account, watch],
         )?;
+        super::sources::sync_description(
+            conn,
+            owner,
+            super::sources::ORIGIN_PROFILE,
+            Some(description),
+        )?;
         Ok(owner)
     })
 }

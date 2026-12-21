@@ -148,6 +148,7 @@ fn normalize_status(
     post.description = normalize::tidy_description(&status.text);
     post.posted_at = Some(status.posted_at);
     let author_description = status.author.description.clone();
+    post.author_description = author_description.clone();
     post.raw_json = Some(
         serde_json::json!({
             "tweet_id": post.source_id,

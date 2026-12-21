@@ -210,6 +210,7 @@ fn normalized(source: Post, files: Vec<PostFile>) -> NormalizedPost {
         .author
         .as_ref()
         .and_then(|author| author.description.clone());
+    post.author_description = author_description.clone();
     post.title = source
         .title
         .as_deref()

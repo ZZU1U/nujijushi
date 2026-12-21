@@ -4,6 +4,7 @@ mod cookies;
 mod fanbox;
 pub(crate) mod fanbox_native;
 pub mod gallerydl;
+pub(crate) mod links;
 pub mod localdir;
 pub mod normalize;
 pub mod pair;
@@ -62,6 +63,8 @@ pub struct NormalizedPost {
     pub posted_at: Option<DateTime<Utc>>,
     pub tags: Vec<String>,
     pub author: Option<PostAuthor>,
+    /// The source artist's public bio, when the importer supplied one.
+    pub author_description: Option<String>,
     pub files: Vec<PostFile>,
     pub raw_json: Option<String>,
     /// Human note stored with the post (e.g. "public embed (degraded)").
@@ -81,6 +84,7 @@ impl NormalizedPost {
             posted_at: None,
             tags: Vec::new(),
             author: None,
+            author_description: None,
             files: Vec::new(),
             raw_json: None,
             notes: None,

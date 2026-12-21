@@ -51,6 +51,9 @@ export interface ArtistMergeCandidate {
 export interface ArtistMergeCandidates {
   candidates: ArtistMergeCandidate[]; remaining_accounts: number
 }
+export interface ArtistSourceSuggestion {
+  id: number; account_id: number; source: string; url: string; origin: 'source' | 'profile'
+}
 export interface ArtistSourceRecord {
   id: number; source: string; source_id: string; title: string | null; url: string | null; rating: string
   imported_at: string; archive_only: boolean; saved_post_id: number | null
@@ -74,6 +77,8 @@ export interface ArtistWatchSuggestion {
 export interface ArtistArchivePage {
   artist: ArtistAccount; accounts: ArtistAccount[]
   profile: { name: string | null; description: string; main_source: string; gallery_enabled: boolean }
+  source_description: string | null
+  source_suggestions: ArtistSourceSuggestion[]; dismissed_source_suggestions: ArtistSourceSuggestion[]
   watch_suggestions: ArtistWatchSuggestion[]
   watches: Watch[]; artist_tags: string[] | null; can_edit_tags: boolean
   view: ArtistArchiveView; saved: Card[]; sources: ArtistSourceRecord[]; next_cursor: string | null

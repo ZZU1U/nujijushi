@@ -1,6 +1,7 @@
 //! Embedded schema migrations for SQLite and server databases.
 
 mod artist_groups;
+mod artist_sources;
 mod artist_tags;
 mod artist_watches;
 mod server_lock;
@@ -53,6 +54,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0038_artist_profiles.sql"),
     include_str!("../../migrations/0039_adaptive_pacing.sql"),
     include_str!("../../migrations/0040_description_tags.sql"),
+    include_str!("../../migrations/0041_artist_source_suggestions.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -73,6 +75,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0008_artist_profiles.sql"),
     include_str!("../../migrations/postgres/0009_adaptive_pacing.sql"),
     include_str!("../../migrations/postgres/0010_description_tags.sql"),
+    include_str!("../../migrations/postgres/0011_artist_source_suggestions.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -85,6 +88,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0008_artist_profiles.sql"),
     include_str!("../../migrations/mysql/0009_adaptive_pacing.sql"),
     include_str!("../../migrations/mysql/0010_description_tags.sql"),
+    include_str!("../../migrations/mysql/0011_artist_source_suggestions.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -218,6 +222,9 @@ fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Res
             if version == 5 {
                 artist_watches::ensure_mysql_watches_column(&backend.conn())?;
             }
+            if version == 11 {
+                artist_sources::ensure_mysql_author_description(&backend.conn())?;
+            }
         }
         let mut conn = backend.conn();
         super::transaction(&mut conn, |tx| {
@@ -242,6 +249,9 @@ fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Res
             if version == 10 {
                 text_tags::backfill(tx)?;
             }
+            if version == 11 {
+                artist_sources::backfill(tx)?;
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
                 [version],
@@ -261,6 +271,18 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool> {
     )?)
 }
 
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Apply all pending migrations. Each migration runs in its own transaction.
 pub fn migrate(conn: &mut Connection) -> Result<i64> {
     let current = schema_version(conn)?;
@@ -272,6 +294,10 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
         let installed = match version {
             12 => has_table(conn, "reputation_events")?,
             13 => has_table(conn, "post_tag_suggestion_batches")?,
+            41 => {
+                has_column(conn, "authors", "description")?
+                    && has_table(conn, "artist_source_suggestions")?
+            }
             _ => version <= current,
         };
         if installed && version <= current {
@@ -296,6 +322,9 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
                 }
                 if version == 40 {
                     text_tags::backfill_sqlite(&tx)?;
+                }
+                if version == 41 {
+                    artist_sources::backfill_sqlite(&tx)?;
                 }
             }
             tx.pragma_update(None, "user_version", version.max(current))?;
@@ -1578,6 +1607,81 @@ pub(super) mod tests {
             )
             .unwrap();
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn artist_source_migration_backfills_bios_and_inactive_suggestions() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        for sql in &MIGRATIONS[..40] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 40).unwrap();
+        conn.execute_batch(
+            "INSERT INTO authors (id, source, source_id, name, created_at) VALUES
+                 (1, 'pixiv', '123', 'Paper Bird', '2025-01-01T00:00:00Z'),
+                 (2, 'fanbox', 'paper-bird', 'Paper Bird', '2025-01-01T00:00:00Z');
+             INSERT INTO posts (source, source_id, author_id, raw_json, rating, imported_at, updated_at)
+                 VALUES ('twitter', 'p1', 1,
+                     '{\"category\":\"twitter\",\"author\":{\"description\":\"Pixiv https://www.pixiv.net/users/777 and me https://www.pixiv.net/users/123 plus https://www.pixiv.net/artworks/4\"}}',
+                     'sfw', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z');
+             INSERT INTO source_posts (source, source_id, rating, author_source_id, raw_json,
+                 imported_at, updated_at)
+                 VALUES ('fanbox', 's1', 'sfw', 'paper-bird',
+                     '{\"category\":\"fanbox\",\"creatorId\":\"paper-bird\",\"author_description\":\"Support https://other.fanbox.cc and https://www.patreon.com/c/paper_bird\"}',
+                     '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z');
+             INSERT INTO watched_sources (name, url, initial_batch)
+                 VALUES ('Watched', 'https://x.com/watched/media', 10);",
+        )
+        .unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() as i64);
+        let description = |id: i64| {
+            conn.query_row(
+                "SELECT description FROM authors WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        assert!(
+            description(1)
+                .as_deref()
+                .is_some_and(|bio| bio.contains("pixiv.net/users/777"))
+        );
+        assert!(
+            description(2)
+                .as_deref()
+                .is_some_and(|bio| bio.contains("other.fanbox.cc"))
+        );
+        crate::db::with_conn(&mut conn, |conn| {
+            let first = crate::db::artists::sources::for_artist(conn, 1)?;
+            assert_eq!(
+                first
+                    .suggested
+                    .iter()
+                    .map(|item| (item.account_id, item.url.as_str(), item.source.as_str()))
+                    .collect::<Vec<_>>(),
+                [(1, "https://www.pixiv.net/users/777/artworks", "pixiv")]
+            );
+            assert!(first.dismissed.is_empty());
+            let second = crate::db::artists::sources::for_artist(conn, 2)?;
+            assert_eq!(
+                second
+                    .suggested
+                    .iter()
+                    .map(|item| item.url.as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "https://other.fanbox.cc/posts",
+                    "https://www.patreon.com/c/paper_bird/posts",
+                ]
+            );
+            assert_eq!(crate::db::watches::list(conn)?.len(), 1);
+            assert!(crate::db::jobs::list(conn, 10)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

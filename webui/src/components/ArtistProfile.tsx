@@ -55,10 +55,14 @@ export function ArtistProfile({ data, path }: { data: ArtistArchivePage; path: s
       <label className="artist-description-field">Private description
         <TextArea name="description" rows={3} maxLength={2000} defaultValue={profile.description}
           placeholder="Notes for admins only" />
+        <span className="hint">Links to Pixiv, FANBOX and other supported profile pages become inactive source suggestions.</span>
       </label>
       <button type="submit" disabled={saving}>Save profile</button>
     </ActionForm> : <>
       {artist.source === 'manual' && accounts.length === 1 && <span className="hint">Created in this archive; no upstream profile.</span>}
+      {data.source_description && <p className="artist-description artist-source-description">
+        <span className="hint">Source description · </span>{data.source_description}
+      </p>}
       {profile.description && <p className="artist-description"><span className="hint">Private description · </span>{profile.description}</p>}
       <div className="hint">Caption link: {selected
         ? <ExternalLink href={selected.url}>{selected.url} ↗</ExternalLink>

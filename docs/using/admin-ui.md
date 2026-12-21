@@ -65,6 +65,12 @@ Use **Merge artist** at the top of an artist page to combine another artist into
 
 **Merge** links every account of the suggested artist into this artist, so accounts and watched feeds from several platforms are gathered at once. The opened artist keeps its profile, caption link and artist tags; the moved accounts' own profiles stay dormant and return if the accounts are unlinked later. Posts, queues, storage paths and watched feeds stay in place. The suggested artist disappears from the **Artists** index and its old page URLs open the merged artist. A merge that would take a group past the limit of 16 accounts is refused. Use **Unlink** in **Artist accounts** to separate an account again.
 
+### Sources found in descriptions
+
+The artist page also shows an imported public description and links found in it, and extracts supported profile links from **Private description** when you save the profile. In **Watched sources**, the **Found in description** section lists links to Pixiv, FANBOX, Patreon, X, Bluesky and other supported creator pages as **Not active** suggestions. Artwork links, unrelated sites, the accounts already linked to the artist and feeds already watched are not suggested.
+
+Suggestions do not start checks or import anything. Choose **Activate** to create an enabled watched source for the artist with the default first check limit of 10 posts; it then appears under **Watched sources** and can be paused or removed like any other feed. **Dismiss** hides a suggestion without activating it; dismissed links persist across re-imports and can be brought back from **Dismissed sources**.
+
 The post gallery loads full-resolution images as you scroll. Click an image to open it in an in-page preview; arrows move through the gallery, Escape or the backdrop closes it, and **Open original in new tab** is there when you need the file itself. To keep full-resolution media unloaded during browsing, enable **Settings → Use thumbnails for media previews**; previews then use the archive thumbnails for images and videos, while clicking still opens the preview. This preference is stored in the browser, not in the archive. The phone app's post detail has the same **thumbnails only** chip and shares the preference.
 
 **Settings → Post grid density** controls how many cards fit per row in Posts and artist archives: **Compact** fits the most, **Standard** is the default, and **Large** gives each card the most space. The setting is stored in this browser only and applies immediately.
@@ -94,10 +100,12 @@ When `[import] create_saved_post = false`, the queue options disappear. An impor
 Use **Edit profile** at the top of an artist page to set the shared identity:
 
 * **Artist name** replaces the name shown in the archive, search and Browse. Leave it blank to use the original account name. Imports never overwrite it.
-* **Private description** is for admins only and never appears in captions or the guest catalogue.
+* **Private description** is for admins only and never appears in captions or the guest catalogue. Supported profile links in it become inactive source suggestions; see [Sources found in descriptions](#sources-found-in-descriptions).
 * **Caption link** chooses where the artist's name links in outgoing captions: a linked account's profile, a watched feed's URL, or the default. With no choice, captions use the [configured gallery link](captions.md#artist-links) when it is set, otherwise plain text. The artwork's own source link stays independent.
 
 The profile belongs to the artist group, not to one account. Opening another linked account shows the same name, description and caption link.
+
+An imported public bio appears as **Source description** under the artist name. It is read-only and never replaces the curated private description; links in either description feed the same inactive suggestion list.
 
 Use **Create artist** to make a name-only artist before any artwork is imported. It receives its own stable archive identity; add watched sources on the page that opens. This is useful for setting up feeds first, or for grouping accounts that are imported later. Imported accounts can be linked to it afterwards.
 

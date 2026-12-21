@@ -1,6 +1,7 @@
 //! Artist archive lookups and manually linked source accounts.
 
 pub(crate) mod profile;
+pub(crate) mod sources;
 
 use std::collections::{HashMap, HashSet};
 
@@ -100,10 +101,11 @@ pub(super) fn ensure_source_author(
     conn: &Connection,
     source: &str,
     author: &PostAuthor,
+    description: Option<&str>,
     now: &str,
-) -> Result<()> {
+) -> Result<Option<i64>> {
     if !is_identified(source, &author.source_id) {
-        return Ok(());
+        return Ok(None);
     }
     let conflict = match conn.dialect() {
         Dialect::MySql => "ON DUPLICATE KEY UPDATE id = authors.id",
@@ -111,8 +113,8 @@ pub(super) fn ensure_source_author(
     };
     conn.execute(
         &format!(
-            "INSERT INTO authors (source, source_id, name, handle, url, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) {conflict}"
+            "INSERT INTO authors (source, source_id, name, handle, url, description, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) {conflict}"
         ),
         params![
             source,
@@ -120,10 +122,15 @@ pub(super) fn ensure_source_author(
             author.name,
             author.handle,
             author.url,
+            description,
             now
         ],
     )?;
-    Ok(())
+    Ok(Some(conn.query_row(
+        "SELECT id FROM authors WHERE source = ?1 AND source_id = ?2",
+        params![source, author.source_id],
+        |row| row.get(0),
+    )?))
 }
 
 pub(crate) fn accounts(conn: &Connection, artist: &Author) -> Result<Vec<Author>> {

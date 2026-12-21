@@ -459,6 +459,72 @@ test('an artist page merges a suggested same-name artist from its menu', async (
   }
 })
 
+test('profile description links appear as inactive sources until activated', async ({ page }) => {
+  const home = join(directory, 'artist-description-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const { child, url } = await startServer('', env)
+  try {
+    await signIn(page, '/artists', url)
+    const session = await (await page.request.get(url + '/api/v1/session')).json() as { csrf: string }
+    const created = await page.request.post(url + '/api/v1/artists', {
+      form: { csrf: session.csrf, name: 'Bio Links Artist' },
+    })
+    const { location } = await created.json() as { location: string }
+    const id = Number(location.split('/').pop())
+    await page.goto(url + '/artists/' + id)
+    await page.getByRole('button', { name: 'Edit profile' }).click()
+    await page.getByLabel('Private description').fill(
+      'Pixiv: https://www.pixiv.net/users/8080\nFANBOX: https://bio-ui.fanbox.cc\nShop: https://example.com/nope',
+    )
+    await page.getByRole('button', { name: 'Save profile' }).click()
+    await expect(page.getByRole('heading', { name: 'Found in description' })).toBeVisible()
+    const found = page.locator('[data-source-suggestion]')
+    await expect(found).toHaveCount(2)
+    const pixivRow = found.filter({ hasText: 'pixiv.net/users/8080' })
+    const fanboxRow = found.filter({ hasText: 'bio-ui.fanbox.cc' })
+    await expect(pixivRow).toHaveCount(1)
+    await expect(fanboxRow).toHaveCount(1)
+    await expect(pixivRow).toContainText('Not active')
+    await expect(pixivRow).toContainText('From private description')
+    await expect(page.locator('[data-watch]')).toHaveCount(0)
+    const before = await (await page.request.get(url + '/api/v1/artists/' + id)).json() as {
+      watches: unknown[]
+    }
+    expect(before.watches).toHaveLength(0)
+
+    await pixivRow.getByRole('button', { name: 'Activate', exact: true }).click()
+    await expect(found).toHaveCount(1)
+    const watch = page.locator('[data-watch]')
+    await expect(watch).toHaveCount(1)
+    await expect(watch).toContainText('pixiv.net/users/8080/artworks')
+    await expect(watch.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+    const after = await (await page.request.get(url + '/api/v1/artists/' + id)).json() as {
+      watches: { url: string; enabled: boolean; author_id: number }[]
+    }
+    expect(after.watches).toHaveLength(1)
+    expect(after.watches[0]).toMatchObject({
+      url: 'https://www.pixiv.net/users/8080/artworks', enabled: true, author_id: id,
+    })
+
+    await fanboxRow.getByRole('button', { name: 'Dismiss', exact: true }).click()
+    await expect(found).toHaveCount(0)
+    const dismissed = page.locator('.artist-dismissed-sources')
+    await expect(dismissed.locator('summary')).toHaveText('Dismissed sources (1)')
+    await dismissed.locator('summary').click()
+    await expect(dismissed.locator('[data-dismissed-source-suggestion]')).toHaveCount(1)
+    await expect(dismissed).toContainText('bio-ui.fanbox.cc/posts')
+    await expect(watch).toHaveCount(1)
+    await dismissed.getByRole('button', { name: 'Restore', exact: true }).click()
+    await expect(found).toHaveCount(1)
+    await expect(dismissed).toHaveCount(0)
+    await expect(watch).toHaveCount(1)
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('the artists index filters by platform and watched source alongside search', async ({ page }) => {
   const home = join(directory, 'artist-filter-admin')
   const env = { ...archiveEnv, NUJIJUSHI_HOME: home }

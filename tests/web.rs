@@ -10021,3 +10021,206 @@ async fn storage_settings_requires_an_admin_session() {
     let cookie = h.send(h.get("/api/v1/settings/storage")).await;
     assert_eq!(cookie.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn artist_description_links_stay_inactive_until_activated() {
+    use nujijushi::db::{posts, watches};
+
+    let h = harness();
+    let bio = "Pixiv https://www.pixiv.net/users/777 and FANBOX https://bio.fanbox.cc and shop https://example.com/store";
+    let (post, artist) = h
+        .state
+        .db
+        .with(|conn| -> nujijushi::error::Result<_> {
+            let mut post = NormalizedPost::new("local", "bio-post");
+            post.title = Some("Bio artwork".into());
+            post.author = Some(PostAuthor {
+                source_id: "bio-artist".into(),
+                name: Some("Bio Artist".into()),
+                handle: None,
+                url: None,
+            });
+            post.author_description = Some(bio.into());
+            let (id, _) = posts::upsert(conn, &post, &[])?;
+            let artist = posts::get(conn, id)?.author.expect("artist").id;
+            Ok((post, artist))
+        })
+        .unwrap();
+
+    let page = h.page(&format!("/artists/{artist}")).await;
+    assert_eq!(page["source_description"], bio);
+    let suggestions = page["source_suggestions"].as_array().unwrap();
+    assert_eq!(suggestions.len(), 2, "{suggestions:?}");
+    assert_eq!(
+        suggestions
+            .iter()
+            .map(|item| item["url"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "https://www.pixiv.net/users/777/artworks",
+            "https://bio.fanbox.cc/posts",
+        ]
+    );
+    assert!(suggestions.iter().all(|item| item["origin"] == "source"));
+    assert_eq!(page["watches"], serde_json::json!([]));
+    assert_eq!(page["dismissed_source_suggestions"], serde_json::json!([]));
+    assert!(
+        h.jobs().await.is_empty(),
+        "a suggestion never queues a check"
+    );
+    let pixiv_id = suggestions[0]["id"].as_i64().unwrap();
+    let fanbox_id = suggestions[1]["id"].as_i64().unwrap();
+    let endpoint = format!("/artists/{artist}/source-suggestions");
+
+    // Every write is authenticated and CSRF-protected.
+    let anonymous = Request::post(format!("/api/v1{endpoint}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "action=dismiss&suggestion_id={pixiv_id}"
+        )))
+        .unwrap();
+    assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
+    let stale = url_form(&[
+        ("csrf", "wrong"),
+        ("action", "dismiss"),
+        ("suggestion_id", &pixiv_id.to_string()),
+    ]);
+    assert_eq!(
+        h.send(h.post(&endpoint, &stale)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let dismiss = |id: i64| {
+        url_form(&[
+            ("csrf", &h.ws.csrf),
+            ("action", "dismiss"),
+            ("suggestion_id", &id.to_string()),
+        ])
+    };
+    let dismissed = h.send(h.post(&endpoint, &dismiss(pixiv_id))).await;
+    assert_eq!(dismissed.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&dismissed), "Source dismissed");
+    assert_eq!(
+        Harness::json(&dismissed)["location"],
+        format!("/artists/{artist}")
+    );
+    let page = h.page(&format!("/artists/{artist}")).await;
+    assert_eq!(page["source_suggestions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        page["dismissed_source_suggestions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(page["watches"], serde_json::json!([]));
+    assert!(h.jobs().await.is_empty());
+
+    // Re-importing the same bio neither revives a dismissal nor activates it.
+    h.state
+        .db
+        .with(|conn| posts::upsert(conn, &post, &[]).map(|_| ()))
+        .unwrap();
+    assert_eq!(
+        h.page(&format!("/artists/{artist}")).await["dismissed_source_suggestions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let restore = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "restore"),
+        ("suggestion_id", &pixiv_id.to_string()),
+    ]);
+    let restored = h.send(h.post(&endpoint, &restore)).await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&restored), "Source suggestion restored");
+    assert_eq!(
+        h.page(&format!("/artists/{artist}")).await["source_suggestions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let activate = |id: i64| {
+        url_form(&[
+            ("csrf", &h.ws.csrf),
+            ("action", "activate"),
+            ("suggestion_id", &id.to_string()),
+        ])
+    };
+    let activated = h.send(h.post(&endpoint, &activate(pixiv_id))).await;
+    assert_eq!(activated.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&activated), "Source activated");
+    let page = h.page(&format!("/artists/{artist}")).await;
+    assert_eq!(page["source_suggestions"].as_array().unwrap().len(), 1);
+    let feeds = page["watches"].as_array().unwrap();
+    assert_eq!(feeds.len(), 1);
+    assert_eq!(feeds[0]["url"], "https://www.pixiv.net/users/777/artworks");
+    assert_eq!(feeds[0]["enabled"], true);
+    assert_eq!(feeds[0]["author_id"], artist);
+    assert_eq!(feeds[0]["last_run_at"], serde_json::Value::Null);
+    assert!(
+        h.jobs().await.is_empty(),
+        "activation creates an enabled watch without queuing an immediate job"
+    );
+    // A dismissed link cannot be activated until it is restored.
+    assert!(
+        h.send(h.post(&endpoint, &dismiss(fanbox_id)))
+            .await
+            .status()
+            .is_success()
+    );
+    let refused = h.send(h.post(&endpoint, &activate(fanbox_id))).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(Harness::message(&refused).contains("Restore"));
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| watches::list(conn).map(|rows| rows.len()))
+            .unwrap(),
+        1
+    );
+
+    // Links typed into the private profile description are suggested too,
+    // without overwriting the imported source bio.
+    let profile = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("name", "Bio Artist"),
+        (
+            "description",
+            "Support: https://www.patreon.com/c/bio_support\nShop: https://example.com/shop",
+        ),
+        ("main_source", ""),
+    ]);
+    let saved = h
+        .send(h.post(&format!("/artists/{artist}/profile"), &profile))
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let page = h.page(&format!("/artists/{artist}")).await;
+    assert_eq!(page["source_description"], bio);
+    assert_eq!(
+        page["profile"]["description"],
+        "Support: https://www.patreon.com/c/bio_support\nShop: https://example.com/shop"
+    );
+    let profile_link = page["source_suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["origin"] == "profile")
+        .expect("profile suggestion");
+    assert_eq!(
+        profile_link["url"],
+        "https://www.patreon.com/c/bio_support/posts"
+    );
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| watches::list(conn).map(|rows| rows.len()))
+            .unwrap(),
+        1,
+        "saving the profile does not activate its links"
+    );
+}

@@ -342,9 +342,25 @@ fn upsert_post(
 ) -> Result<(i64, bool, bool)> {
     let now = Utc::now();
     let author_id = match &np.author {
-        Some(author) => Some(upsert_author(conn, &np.source, author, now)?),
+        Some(author) => Some(upsert_author(
+            conn,
+            &np.source,
+            author,
+            np.author_description.as_deref(),
+            now,
+        )?),
         None => None,
     };
+    if let Some(author_id) = author_id
+        && np.author_description.is_some()
+    {
+        super::artists::sources::sync_description(
+            conn,
+            author_id,
+            super::artists::sources::ORIGIN_SOURCE,
+            np.author_description.as_deref(),
+        )?;
+    }
 
     let existing: Option<i64> = conn
         .query_row(
@@ -473,23 +489,26 @@ fn upsert_author(
     conn: &Connection,
     source: &str,
     author: &crate::source::PostAuthor,
+    description: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<i64> {
     // No RETURNING: MySQL has none, and re-reading by the unique key keeps this
     // correct for both the insert and the update branch of the upsert.
     conn.execute(
-        "INSERT INTO authors (source, source_id, name, handle, url, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO authors (source, source_id, name, handle, url, description, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (source, source_id) DO UPDATE SET
             name = COALESCE(excluded.name, authors.name),
             handle = COALESCE(excluded.handle, authors.handle),
-            url = COALESCE(excluded.url, authors.url)",
+            url = COALESCE(excluded.url, authors.url),
+            description = COALESCE(excluded.description, authors.description)",
         params![
             source,
             author.source_id,
             author.name,
             author.handle,
             author.url,
+            description,
             fmt_ts(now)
         ],
     )?;

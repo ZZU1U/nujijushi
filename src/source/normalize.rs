@@ -237,6 +237,12 @@ fn metadata_text_parts(meta: &Value) -> (Option<String>, Option<String>, Option<
     (title, description, artist)
 }
 
+/// The source artist's bio from stored gallery-dl or native metadata.
+pub(crate) fn metadata_artist_description(raw_json: &str) -> Option<String> {
+    let meta = serde_json::from_str::<Value>(raw_json).ok()?;
+    metadata_text_parts(&meta).2
+}
+
 /// Text tags recoverable from metadata stored by an earlier import. The
 /// migration uses this to apply the extractor to existing posts and source
 /// snapshots, including X author bios that were present in raw gallery-dl JSON.
@@ -995,6 +1001,7 @@ pub fn from_gallery_metadata(
         });
     }
 
+    post.author_description = author_bio;
     post.files = files;
     post.raw_json = serde_json::to_string(meta).ok();
     Some(post)

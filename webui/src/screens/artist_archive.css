@@ -8,6 +8,7 @@
 .artist-profile-title h1 { margin: 0; font-size: 1.75rem; line-height: 1.2; letter-spacing: -.02em; }
 .artist-profile-title button { flex: none; }
 .artist-description { white-space: pre-wrap; margin: 0; max-width: 48rem; max-height: 7.5em; overflow: auto; }
+.artist-source-description { max-height: 8em; }
 .artist-shortcuts { display: flex; flex-wrap: wrap; gap: 0 .9rem; }
 .artist-shortcuts button.link {
   color: var(--accent); font-size: .82rem; padding: .35rem 0;
@@ -64,6 +65,30 @@
 }
 .artist-accounts-heading h2, .artist-accounts-heading p { margin: 0; }
 .artist-accounts-heading p { margin-top: .25rem; }
+.artist-description-sources {
+  margin: .7rem 0; padding: .6rem .7rem;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
+}
+.artist-description-sources-heading {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .6rem; margin-bottom: .35rem;
+}
+.artist-description-sources-heading h3 { margin: 0; font-size: .95rem; }
+.artist-source-suggestions { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .45rem; }
+.artist-source-suggestion {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+  gap: .4rem .75rem; min-width: 0; padding-top: .45rem; border-top: 1px solid var(--line);
+}
+.artist-source-suggestion:first-child { border-top: 0; padding-top: 0; }
+.artist-source-suggestion-actions { display: flex; flex-wrap: wrap; gap: .3rem; }
+.artist-source-suggestion-actions form { margin: 0; }
+.artist-dismissed-sources { margin-top: .55rem; padding-top: .45rem; border-top: 1px solid var(--line); }
+.artist-dismissed-sources summary { cursor: pointer; font-weight: 600; }
+.artist-dismissed-sources .artist-source-suggestion { align-items: center; }
+@media (max-width: 520px) {
+  .artist-source-suggestion-actions,
+  .artist-source-suggestion-actions form,
+  .artist-source-suggestion-actions button { width: 100%; }
+}
 .artist-accounts-list { list-style: none; margin: .65rem 0 0; padding: 0; }
 .artist-account-row { padding: .5rem 0; border-top: 1px solid var(--line); }
 .artist-account-row:last-child { padding-bottom: 0; }

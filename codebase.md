@@ -64,7 +64,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v39 via `PRAGMA user_version`)
+## Data model (SQLite, schema v41 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -102,6 +102,7 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0038_artist_profiles.sql` | `artist_group_owners`, `artist_profiles`, `artist_identities`, `artist_tag_links`, `visible_post_tag_links` | one shared artist profile per group, a stable owner, and artist tags resolved across every linked account |
 | `0039_adaptive_pacing.sql` | `channels` | optional queue-depth pacing: speed up a long queue and slow down a short one |
 | `0040_description_tags.sql` | — | data-only backfill of tags extracted from stored post and artist descriptions; the Rust runner applies the same extractor used by imports |
+| `0041_artist_source_suggestions.sql` | `authors.description`, `artist_source_suggestions` | store source bios, backfill supported profile links from existing descriptions, and hold them as inactive suggestions until activated |
 
 An `authors` row still represents one `(source, source_id)` account. Grouping
 lets you browse the accounts together, share one editable profile (display name,
@@ -118,6 +119,13 @@ without rewriting the author. Tag reads union the group through `artist_tag_link
 an explicit tag save rewrites every member's list under the membership lock, so a
 later unlink keeps the tags. Group membership changes are serialized and committed
 together.
+
+Artist descriptions never turn into feeds on their own. Imported public bios live
+in `authors.description`; `source::links` parses supported profile URLs from
+those bios and from the curated `artist_profiles.description`, and
+`artist_source_suggestions` stores them as suggested or dismissed. Activating a
+suggestion creates an enabled `watched_sources` row owned by the artist's
+representative account; until then no watch or job exists.
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. The metadata database

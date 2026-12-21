@@ -71,6 +71,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/artists/{id}/tags", post(artist_tags_action))
         .route("/artists/{id}/watches", post(artist_watches_action))
         .route(
+            "/artists/{id}/source-suggestions",
+            post(artist_source_suggestion_action),
+        )
+        .route(
             "/artists/{id}/merge",
             get(artist_merge_candidates).post(artist_merge_action),
         )
@@ -1229,10 +1233,25 @@ struct ArtistArchivePage {
     /// Shared artist tags, or null when the account cannot carry them.
     artist_tags: Option<Vec<String>>,
     can_edit_tags: bool,
+    /// Latest public bio supplied by a source account, rendered as plain text.
+    source_description: Option<String>,
+    /// Supported profile links found in descriptions, not yet watched.
+    source_suggestions: Vec<ArtistSourceSuggestionView>,
+    dismissed_source_suggestions: Vec<ArtistSourceSuggestionView>,
     view: ArtistArchiveView,
     saved: Vec<PostCardView>,
     sources: Vec<ArtistSourceView>,
     next_cursor: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct ArtistSourceSuggestionView {
+    id: i64,
+    account_id: i64,
+    source: String,
+    url: String,
+    /// "source" for an imported bio, "profile" for the curated description.
+    origin: String,
 }
 
 #[derive(serde::Serialize)]
@@ -1336,6 +1355,9 @@ async fn artist_page(
                 String::new()
             };
             let artist_tags = tag_db::for_artist(&tx, artist.id)?;
+            let source_description = artist_db::sources::source_description(&tx, id)?
+                .map(|text| crate::text::plain_if_markup(&text));
+            let source_suggestions = artist_db::sources::for_artist(&tx, id)?;
             let invalid_cursor =
                 || Error::invalid("Invalid artist archive cursor. Reload and try again.");
             let (saved, sources, next_cursor) = match query.view {
@@ -1403,6 +1425,29 @@ async fn artist_page(
                 watches,
                 artist_tags: Some(artist_tags),
                 can_edit_tags: true,
+                source_description,
+                source_suggestions: source_suggestions
+                    .suggested
+                    .into_iter()
+                    .map(|item| ArtistSourceSuggestionView {
+                        id: item.id,
+                        account_id: item.account_id,
+                        source: item.source,
+                        url: item.url,
+                        origin: item.origin,
+                    })
+                    .collect(),
+                dismissed_source_suggestions: source_suggestions
+                    .dismissed
+                    .into_iter()
+                    .map(|item| ArtistSourceSuggestionView {
+                        id: item.id,
+                        account_id: item.account_id,
+                        source: item.source,
+                        url: item.url,
+                        origin: item.origin,
+                    })
+                    .collect(),
                 view: query.view,
                 saved,
                 sources,
@@ -1474,6 +1519,51 @@ struct ArtistAccountQuery {
 #[derive(serde::Serialize)]
 struct ArtistAccountMatches {
     accounts: Vec<ArtistView>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ArtistSourceSuggestionAction {
+    Activate,
+    Dismiss,
+    Restore,
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistSourceSuggestionForm {
+    #[serde(default)]
+    csrf: String,
+    action: ArtistSourceSuggestionAction,
+    suggestion_id: i64,
+}
+
+/// Activate or hide a source suggestion found in an artist description.
+/// Suggestions never create jobs; activation creates the enabled watched feed.
+async fn artist_source_suggestion_action(
+    State(ws): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+    Form(form): Form<ArtistSourceSuggestionForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let message = ws
+        .app
+        .db
+        .call(move |conn| {
+            artist_db::get(conn, id)?;
+            match form.action {
+                ArtistSourceSuggestionAction::Activate => {
+                    artist_db::sources::activate(conn, id, form.suggestion_id)
+                }
+                ArtistSourceSuggestionAction::Dismiss => {
+                    artist_db::sources::set_dismissed(conn, id, form.suggestion_id, true)
+                }
+                ArtistSourceSuggestionAction::Restore => {
+                    artist_db::sources::set_dismissed(conn, id, form.suggestion_id, false)
+                }
+            }
+        })
+        .await?;
+    Ok(action_result(&format!("/artists/{id}"), &message))
 }
 
 #[derive(serde::Serialize)]

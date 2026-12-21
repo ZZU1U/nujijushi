@@ -1,8 +1,12 @@
 import { useEffect, useId, useState } from 'react'
-import type { ArtistArchivePage, ArtistArchiveView, ArtistWatchSuggestion, Watch } from '../api'
+import type {
+  ArtistArchivePage, ArtistArchiveView, ArtistSourceSuggestion, ArtistWatchSuggestion, Watch,
+} from '../api'
 import { artistPath } from '../routes'
+import { externalUrl } from '../utils'
 import { ActionForm, TextField } from '../ui'
 import { ArtistPlatform } from './ArtistAccounts'
+import { Badge } from './Badge'
 import { ExternalLink } from './ExternalLink'
 import { WatchRow } from './WatchRow'
 
@@ -39,12 +43,16 @@ export function ArtistWatchSuggestions({ suggestions, view, back }: {
  * accounts). Checks run through the existing watch endpoints and return here;
  * add, bulk pause/resume, and detach use the artist page's own action.
  */
-export function ArtistWatchSources({ path, watches, view, mobile = false, reload }: {
+export function ArtistWatchSources({
+  path, watches, view, mobile = false, reload, suggestions, dismissedSuggestions,
+}: {
   path: string
   watches: Watch[]
   view: ArtistArchiveView
   mobile?: boolean
   reload: (quiet?: boolean) => Promise<ArtistArchivePage | undefined>
+  suggestions: ArtistSourceSuggestion[]
+  dismissedSuggestions: ArtistSourceSuggestion[]
 }) {
   const heading = useId()
   const endpoint = path + '/watches'
@@ -57,6 +65,8 @@ export function ArtistWatchSources({ path, watches, view, mobile = false, reload
   const anyEnabled = watches.some((watch) => watch.enabled)
   const anyPaused = watches.some((watch) => !watch.enabled)
   const [formKey, setFormKey] = useState(0)
+  const [sourceBusy, setSourceBusy] = useState(false)
+  const suggestionEndpoint = path + '/source-suggestions'
 
   // Live checks (or a first check the scheduler has not picked up yet) change
   // the row while they run; refresh quietly until they settle. Everything else
@@ -103,6 +113,59 @@ export function ArtistWatchSources({ path, watches, view, mobile = false, reload
       Pixiv, FANBOX, Patreon or Pawchive creator pages, Pawchive posts, X or Bluesky media feeds,
       and Danbooru or Gelbooru tag searches.
     </p>
+    {(suggestions.length > 0 || dismissedSuggestions.length > 0) && <div className="artist-description-sources">
+      <div className="artist-description-sources-heading">
+        <h3>Found in description</h3>
+        <span className="hint">Profile links are saved as suggestions. Activate one to start watching it.</span>
+      </div>
+      {suggestions.length > 0 && <ul className="artist-source-suggestions" aria-label="Inactive sources found in descriptions">
+        {suggestions.map((item) => {
+          const href = externalUrl(item.url)
+          return <li key={item.id} className="artist-source-suggestion" data-source-suggestion={item.id}>
+            <div className="artist-watch-main">
+              <div className="artist-archive-row">
+                <ArtistPlatform source={item.source} />
+                {href
+                  ? <ExternalLink href={href}>{item.url} ↗</ExternalLink>
+                  : <span>{item.url}</span>}
+                <Badge>Not active</Badge>
+              </div>
+              <span className="hint">
+                {item.origin === 'profile' ? 'From private description' : 'From source description'}
+              </span>
+            </div>
+            <div className="artist-source-suggestion-actions">
+              <ActionForm className="inline" action={suggestionEndpoint}
+                fields={{ action: 'activate', suggestion_id: item.id }} onBusyChange={setSourceBusy}>
+                <button type="submit" className="small" disabled={sourceBusy}>Activate</button>
+              </ActionForm>
+              <ActionForm className="inline" action={suggestionEndpoint}
+                fields={{ action: 'dismiss', suggestion_id: item.id }} onBusyChange={setSourceBusy}>
+                <button type="submit" className="small ghost" disabled={sourceBusy}>Dismiss</button>
+              </ActionForm>
+            </div>
+          </li>
+        })}
+      </ul>}
+      {dismissedSuggestions.length > 0 && <details className="artist-dismissed-sources">
+        <summary>Dismissed sources ({dismissedSuggestions.length})</summary>
+        <ul className="artist-source-suggestions" aria-label="Dismissed description sources">
+          {dismissedSuggestions.map((item) => {
+            const href = externalUrl(item.url)
+            return <li key={item.id} className="artist-source-suggestion" data-dismissed-source-suggestion={item.id}>
+              <div className="artist-archive-row">
+                <ArtistPlatform source={item.source} />
+                {href ? <ExternalLink href={href}>{item.url} ↗</ExternalLink> : <span>{item.url}</span>}
+              </div>
+              <ActionForm className="inline" action={suggestionEndpoint}
+                fields={{ action: 'restore', suggestion_id: item.id }} onBusyChange={setSourceBusy}>
+                <button type="submit" className="small ghost" disabled={sourceBusy}>Restore</button>
+              </ActionForm>
+            </li>
+          })}
+        </ul>
+      </details>}
+    </div>}
     {watches.length === 0
       ? <p className="hint">No sources watched for this artist yet.</p>
       : <ul className="artist-watches-list" aria-label="Watched sources">
