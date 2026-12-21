@@ -56,6 +56,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0040_description_tags.sql"),
     include_str!("../../migrations/0041_artist_source_suggestions.sql"),
     include_str!("../../migrations/0042_artist_merge_dismissals.sql"),
+    include_str!("../../migrations/0043_phash_duplicate_reindex.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -78,6 +79,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0010_description_tags.sql"),
     include_str!("../../migrations/postgres/0011_artist_source_suggestions.sql"),
     include_str!("../../migrations/postgres/0012_artist_merge_dismissals.sql"),
+    include_str!("../../migrations/postgres/0013_phash_duplicate_reindex.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -92,6 +94,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0010_description_tags.sql"),
     include_str!("../../migrations/mysql/0011_artist_source_suggestions.sql"),
     include_str!("../../migrations/mysql/0012_artist_merge_dismissals.sql"),
+    include_str!("../../migrations/mysql/0013_phash_duplicate_reindex.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -436,9 +439,11 @@ pub(super) mod tests {
             assert_shuffle_default(&backend.conn())?;
         }
         backend.execute_batch(LEGACY_ARTISTS)?;
+        seed_phash_reindex(&backend.conn())?;
         let head = migrate_server(backend)?;
         assert!(head >= 9, "server schema reached {head}");
         assert_adaptive_default(&backend.conn())?;
+        assert_phash_reindex(&backend.conn())?;
         if backend.dialect() == Dialect::MySql && head == 9 {
             // Replay the profile migration after its tables and views committed,
             // but without the owner rows or the version row.
@@ -565,6 +570,65 @@ pub(super) mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(value, 0, "existing channels start with a fixed pace");
+        Ok(())
+    }
+
+    fn seed_phash_reindex(conn: &sql::Connection<'_>) -> Result<()> {
+        conn.execute_batch(
+            "INSERT INTO posts (id, source, source_id, imported_at, updated_at) VALUES
+                 (801, 'pixiv', 'phash-reset-1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                 (802, 'danbooru', 'phash-reset-2', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                 (803, 'twitter', 'phash-reset-3', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                 ('phash-reset-same', 'png', 10, '2026-01-01T00:00:00Z'),
+                 ('phash-reset-near', 'jpg', 10, '2026-01-01T00:00:00Z');
+             INSERT INTO media (id, post_id, ordinal, blob_hash, duplicate_indexed) VALUES
+                 (811, 801, 0, 'phash-reset-same', 1),
+                 (812, 802, 0, 'phash-reset-same', 1),
+                 (813, 803, 0, 'phash-reset-near', 1);
+             INSERT INTO image_fingerprints (blob_hash, hash, aspect) VALUES
+                 ('phash-reset-same', 7, 1.25), ('phash-reset-near', 9, 1.25);
+             INSERT INTO duplicate_matches
+                 (left_media_id, right_media_id, left_post_id, right_post_id, distance)
+                 VALUES (811, 813, 801, 803, 2), (812, 813, 802, 803, 3);
+             INSERT INTO duplicate_dismissals (left_post_id, right_post_id) VALUES (801, 803);
+             INSERT INTO duplicate_fingerprint_failures (blob_hash, attempts, retry_at)
+                 VALUES ('phash-reset-near', 2, 9999999999);",
+        )?;
+        Ok(())
+    }
+
+    fn assert_phash_reindex(conn: &sql::Connection<'_>) -> Result<()> {
+        for table in [
+            "image_fingerprints",
+            "duplicate_matches",
+            "duplicate_fingerprint_failures",
+        ] {
+            let count: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })?;
+            assert_eq!(count, 0, "{table} must be cleared");
+        }
+        let pending: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM media
+             WHERE id IN (811, 812, 813) AND duplicate_indexed = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(pending, 3, "all seeded stills are queued again");
+        let dismissed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM duplicate_dismissals WHERE left_post_id = 801 AND right_post_id = 803",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(dismissed, 1, "dismissals survive the reset");
+        let posts: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM posts WHERE id IN (801, 802, 803)",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(posts, 3);
         Ok(())
     }
 
@@ -1151,7 +1215,10 @@ pub(super) mod tests {
         )
         .unwrap();
 
-        migrate(&mut conn).unwrap();
+        // Exercise the v21 recovery step itself; later schema upgrades discard
+        // these dHash fingerprints again when the pHash index is introduced.
+        conn.execute_batch(MIGRATIONS[20]).unwrap();
+        conn.pragma_update(None, "user_version", 21).unwrap();
 
         let pending =
             crate::db::with_conn(&mut conn, |conn| crate::db::duplicates::pending(conn, 10))
@@ -1171,17 +1238,12 @@ pub(super) mod tests {
                 .unwrap(),
             0
         );
-        assert!(
-            crate::db::with_conn(&mut conn, |conn| crate::db::duplicates::evidence(
-                conn, 1, 2
-            ))
-            .unwrap()[0]
-                .exact
-        );
-        assert!(
-            crate::db::with_conn(&mut conn, |conn| crate::db::duplicates::pairs(conn, 0))
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM duplicate_dismissals", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            1
         );
     }
 
@@ -1701,5 +1763,70 @@ pub(super) mod tests {
         };
         assert!(insert("Too many", 3001).is_err());
         insert("Max", 3000).unwrap();
+    }
+
+    #[test]
+    fn phash_migration_discards_old_visual_index_and_queues_stills_again() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        for sql in &MIGRATIONS[..42] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 42).unwrap();
+        conn.execute_batch(
+            "INSERT INTO posts (id, source, source_id, imported_at, updated_at) VALUES
+                 (1, 'pixiv', 'p1', '', ''), (2, 'danbooru', 'p2', '', ''),
+                 (3, 'twitter', 'p3', '', '');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                 ('same', 'png', 10, ''), ('near', 'jpg', 10, '');
+             INSERT INTO media (id, post_id, ordinal, blob_hash, duplicate_indexed) VALUES
+                 (1, 1, 0, 'same', 1), (2, 2, 0, 'same', 1), (3, 3, 0, 'near', 1);
+             INSERT INTO image_fingerprints (blob_hash, hash, aspect) VALUES
+                 ('same', 7, 1.25), ('near', 9, 1.25);
+             INSERT INTO duplicate_matches
+                 (left_media_id, right_media_id, left_post_id, right_post_id, distance)
+                 VALUES (1, 3, 1, 3, 2), (2, 3, 2, 3, 3);
+             INSERT INTO duplicate_dismissals (left_post_id, right_post_id) VALUES (1, 3);
+             INSERT INTO duplicate_fingerprint_failures (blob_hash, attempts, retry_at)
+                 VALUES ('near', 2, 9999999999);",
+        )
+        .unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), MIGRATIONS.len() as i64);
+        crate::db::with_conn(&mut conn, |conn| {
+            for table in [
+                "image_fingerprints",
+                "duplicate_matches",
+                "duplicate_fingerprint_failures",
+            ] {
+                let count: i64 =
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?;
+                assert_eq!(count, 0, "{table} must be cleared");
+            }
+            let indexed: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM media WHERE duplicate_indexed <> 0",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(indexed, 0);
+            let pending = super::super::duplicates::pending(conn, 10)?;
+            assert_eq!(pending.len(), 3);
+            assert!(pending.iter().all(|item| !item.fingerprinted));
+            assert_eq!(
+                super::super::duplicates::pairs(conn, 0)?,
+                [(1, 2)],
+                "exact matches remain live after the derived index is cleared"
+            );
+            let dismissed: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM duplicate_dismissals WHERE left_post_id = 1 AND right_post_id = 3",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(dismissed, 1);
+            Ok(())
+        })
+        .unwrap();
     }
 }

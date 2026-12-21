@@ -342,6 +342,26 @@ pub async fn retry_duplicates(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct ReindexDuplicatesForm {
+    #[serde(default)]
+    csrf: String,
+}
+
+pub async fn reindex_duplicates(
+    State(ws): State<Arc<WebState>>,
+    Form(form): Form<ReindexDuplicatesForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let queued = ws.app.db.call(duplicates::reindex).await?;
+    let message = if queued == 0 {
+        "No still images are available for visual checks"
+    } else {
+        "Visual checks queued for reindexing"
+    };
+    Ok(action_result("/settings", message))
+}
+
 fn post_side(
     conn: &Connection,
     id: i64,

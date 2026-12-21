@@ -11,6 +11,8 @@ const WAITING_FROM: &str = "
     FROM media m JOIN blobs b ON b.hash = m.blob_hash
     LEFT JOIN duplicate_fingerprint_failures failure ON failure.blob_hash = m.blob_hash";
 const READY: &str = "(failure.retry_at IS NULL OR failure.retry_at <= unixepoch())";
+pub(crate) const MAX_HAMMING_DISTANCE: u32 = 5;
+const MAX_ASPECT_RATIO: f64 = 1.10;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Fingerprint {
@@ -93,6 +95,34 @@ pub(crate) fn retry_failed(conn: &Connection) -> Result<usize> {
         ),
         [],
     )
+}
+
+/// Discard every visual fingerprint and the near matches derived from them,
+/// then queue all still images the worker can fingerprint. Exact blob-hash
+/// matches are computed live, so posts, dismissals and recurring-media rules
+/// stay untouched.
+///
+/// An in-flight batch may finish after this commits. It uses the same current
+/// algorithm and leaves any other cleared row pending, so every image is still
+/// processed again; concurrent batches do not need to hold a shared lock.
+pub fn reindex(conn: &mut Connection) -> Result<i64> {
+    super::transaction(conn, |conn| {
+        conn.execute("DELETE FROM duplicate_matches", [])?;
+        conn.execute("DELETE FROM image_fingerprints", [])?;
+        conn.execute("DELETE FROM duplicate_fingerprint_failures", [])?;
+        conn.execute(
+            "UPDATE media SET duplicate_indexed = 0 WHERE duplicate_indexed <> 0",
+            [],
+        )?;
+        conn.query_row(
+            "SELECT COUNT(*)
+             FROM media m JOIN blobs b ON b.hash = m.blob_hash
+             WHERE m.duplicate_indexed = 0 AND m.is_video = 0
+               AND b.ext IN ('jpg', 'jpeg', 'png', 'webp')",
+            [],
+            |row| row.get(0),
+        )
+    })
 }
 
 /// Exponential backoff (seconds) after `attempts` failed fingerprints of one
@@ -224,7 +254,9 @@ fn near_candidates(
     for row in rows {
         let (hash, other, aspect) = row?;
         let distance = (fp.hash ^ other).count_ones();
-        if distance <= 5 && (fp.aspect.max(aspect) / fp.aspect.min(aspect)) <= 1.10 {
+        if distance <= MAX_HAMMING_DISTANCE
+            && (fp.aspect.max(aspect) / fp.aspect.min(aspect)) <= MAX_ASPECT_RATIO
+        {
             candidates.push((hash, distance));
         }
     }
@@ -734,6 +766,58 @@ mod tests {
         })
         .unwrap();
         assert_eq!(matches(), 1, "only the matched blob's rule is consulted");
+    }
+
+    #[test]
+    fn reindex_clears_visual_state_and_keeps_exact_and_moderation_rows() {
+        let db = fixture(
+            "INSERT INTO posts (id, source, source_id, imported_at, updated_at) VALUES
+                 (1, 'pixiv', 'p1', '', ''), (2, 'danbooru', 'p2', '', ''),
+                 (3, 'twitter', 'p3', '', '');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES
+                 ('same', 'png', 10, ''), ('near', 'jpg', 10, ''), ('animated', 'gif', 10, '');
+             INSERT INTO media (id, post_id, ordinal, blob_hash, duplicate_indexed) VALUES
+                 (1, 1, 0, 'same', 1), (2, 2, 0, 'same', 1), (3, 3, 0, 'near', 1),
+                 (4, 3, 1, 'animated', 1);
+             INSERT INTO image_fingerprints (blob_hash, hash, aspect) VALUES
+                 ('same', 7, 1.25), ('near', 9, 1.25);
+             INSERT INTO duplicate_matches
+                 (left_media_id, right_media_id, left_post_id, right_post_id, distance)
+                 VALUES (2, 3, 2, 3, 2);
+             INSERT INTO duplicate_fingerprint_failures (blob_hash, attempts, retry_at)
+                 VALUES ('animated', 3, 9999999999);
+             INSERT INTO duplicate_dismissals (left_post_id, right_post_id) VALUES (1, 3);",
+        );
+        db.with(|conn| {
+            assert_eq!(reindex(conn)?, 3);
+            for table in [
+                "image_fingerprints",
+                "duplicate_matches",
+                "duplicate_fingerprint_failures",
+            ] {
+                let count: i64 =
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?;
+                assert_eq!(count, 0, "{table} must be cleared");
+            }
+            let pending = pending(conn, 10)?;
+            assert_eq!(pending.len(), 3);
+            assert!(pending.iter().all(|item| !item.fingerprinted));
+            assert_eq!(
+                pairs(conn, 0)?,
+                [(1, 2)],
+                "exact matches stay live and the dismissal stays in force"
+            );
+            let dismissed: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM duplicate_dismissals WHERE left_post_id = 1 AND right_post_id = 3",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(dismissed, 1);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

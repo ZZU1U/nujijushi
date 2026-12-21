@@ -1228,12 +1228,33 @@ test('settings groups its sections and jumps between them', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'Reclaim mirrored media', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Undo-history cleanup', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Rejected post media', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Duplicate review index', exact: true })).toBeVisible()
   for (const card of ['Build', 'Scheduler', 'Telegram', 'Access', 'Storage', 'Instance']) {
     await expect(page.getByRole('heading', { name: card, exact: true })).toBeVisible()
   }
   await nav.getByRole('link', { name: 'System' }).click()
   await expect(page).toHaveURL(/#system$/)
   await expect(page.getByRole('heading', { name: 'System', exact: true })).toBeInViewport()
+})
+
+test('settings can reindex visual duplicate checks', async ({ page }) => {
+  const requests: URLSearchParams[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/v1/duplicates/reindex')) {
+      requests.push(new URLSearchParams(request.postData() ?? ''))
+    }
+  })
+
+  await signIn(page, '/settings')
+  const section = page.locator('.settings-subsection')
+    .filter({ has: page.getByRole('heading', { name: 'Duplicate review index' }) })
+  await section.getByLabel('About the duplicate review index').click()
+  await expect(section.getByRole('note')).toContainText('pHash')
+  await page.keyboard.press('Escape')
+  await section.getByRole('button', { name: 'Reindex visual checks' }).click()
+  await expect(page.locator('.admin-notice')).toContainText('Visual checks queued for reindexing')
+  await expect.poll(() => requests.length).toBe(1)
+  expect(requests[0].get('csrf')).toBeTruthy()
 })
 
 test('post grid density is a per-browser setting', async ({ page }) => {

@@ -2484,6 +2484,27 @@ fn artwork() -> image::RgbImage {
     })
 }
 
+/// Smooth gradients and multiple overlapping shapes give perceptual hashes
+/// varied low-frequency coefficients, unlike the flat bars above.
+fn textured_artwork() -> image::RgbImage {
+    image::RgbImage::from_fn(180, 144, |x, y| {
+        let (x, y) = (f64::from(x), f64::from(y));
+        let red = 125.0
+            + 70.0 * (x / 13.0).sin()
+            + 35.0 * (y / 11.0).cos()
+            + 15.0 * ((x + y) / 7.0).sin();
+        let green = 120.0
+            + 60.0 * (x / 17.0 + 1.0).sin()
+            + 40.0 * (y / 7.0).cos()
+            + 20.0 * ((x - y) / 9.0).sin();
+        let blue = 130.0
+            + 50.0 * (x / 9.0 + 2.0).sin()
+            + 45.0 * (y / 13.0).cos()
+            + 25.0 * ((x + 2.0 * y) / 11.0).sin();
+        image::Rgb([red as u8, green as u8, blue as u8])
+    })
+}
+
 fn encode_image(img: image::RgbImage, format: image::ImageFormat) -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::DynamicImage::from(img)
@@ -3643,7 +3664,7 @@ async fn duplicate_index_retries_missing_blobs_and_reports_progress_across_resta
     use nujijushi::db::{duplicates, posts};
 
     let h = harness();
-    let original = artwork();
+    let original = textured_artwork();
     let bytes = encode_image(original.clone(), image::ImageFormat::Png);
     let resized =
         image::imageops::resize(&original, 270, 216, image::imageops::FilterType::Triangle);
@@ -3750,7 +3771,7 @@ async fn duplicate_inbox_indexes_and_dismisses_cross_source_media_pairs() {
     use nujijushi::db::{duplicates, posts, queue};
     let h = harness();
     let channel = h.add_channel().await;
-    let pattern = artwork();
+    let pattern = textured_artwork();
     let original = encode_image(pattern.clone(), image::ImageFormat::Png);
     let resized =
         image::imageops::resize(&pattern, 270, 216, image::imageops::FilterType::Triangle);
@@ -3850,6 +3871,79 @@ async fn duplicate_inbox_indexes_and_dismisses_cross_source_media_pairs() {
                 duplicates::evidence(conn, right, exact)?[0].left_position,
                 2
             );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_reindex_resets_visual_index_and_keeps_exact_pairs_and_dismissals() {
+    use nujijushi::db::duplicates;
+
+    let h = harness();
+    let pattern = textured_artwork();
+    let original = encode_image(pattern.clone(), image::ImageFormat::Png);
+    let resized =
+        image::imageops::resize(&pattern, 270, 216, image::imageops::FilterType::Triangle);
+    let recompressed = encode_image(resized, image::ImageFormat::Jpeg);
+    let left = archive_test_images(&h.state, "pixiv", "reindex-1", &[(&original, "png")]);
+    let near = archive_test_images(&h.state, "twitter", "reindex-2", &[(&recompressed, "jpg")]);
+    let exact = archive_test_images(&h.state, "danbooru", "reindex-3", &[(&original, "png")]);
+    nujijushi::duplicates::index_batch(&h.state).await.unwrap();
+    h.state
+        .db
+        .with(|conn| {
+            assert!(duplicates::pairs(conn, 0)?.contains(&(left, near)));
+            assert!(duplicates::dismiss(conn, left, near)?);
+            Ok(())
+        })
+        .unwrap();
+
+    let bad = h.send(h.post("/duplicates/reindex", "csrf=bad")).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        h.state
+            .db
+            .with(|conn| Ok(duplicates::pairs(conn, 0)?.contains(&(left, exact))))
+            .unwrap()
+    );
+
+    let response = h
+        .send(h.post("/duplicates/reindex", &format!("csrf={}", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::message(&response),
+        "Visual checks queued for reindexing"
+    );
+    h.state
+        .db
+        .with(|conn| {
+            assert_eq!(duplicates::pending(conn, 10)?.len(), 3);
+            let pairs = duplicates::pairs(conn, 0)?;
+            assert!(
+                pairs.contains(&(left, exact)),
+                "exact pairs stay visible while visual matches are rebuilt"
+            );
+            assert!(!pairs.contains(&(left, near)));
+            Ok(())
+        })
+        .unwrap();
+
+    nujijushi::duplicates::index_batch(&h.state).await.unwrap();
+    h.state
+        .db
+        .with(|conn| {
+            let pairs = duplicates::pairs(conn, 0)?;
+            assert_eq!(pairs.len(), 2, "{pairs:?}");
+            assert!(pairs.contains(&(left, exact)));
+            assert!(pairs.contains(&(near, exact)));
+            assert!(
+                !pairs.contains(&(left, near)),
+                "the dismissal still hides the rebuilt near pair"
+            );
+            let evidence = duplicates::evidence(conn, left, exact)?;
+            assert!(evidence.iter().all(|item| item.exact));
             Ok(())
         })
         .unwrap();

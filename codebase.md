@@ -64,7 +64,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v42 via `PRAGMA user_version`)
+## Data model (SQLite, schema v43 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -104,6 +104,7 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0040_description_tags.sql` | — | data-only backfill of tags extracted from stored post and artist descriptions; the Rust runner applies the same extractor used by imports |
 | `0041_artist_source_suggestions.sql` | `authors.description`, `artist_source_suggestions` | store source bios, backfill supported profile links from existing descriptions, and hold them as inactive suggestions until activated |
 | `0042_artist_merge_dismissals.sql` | `artist_merge_dismissals` | persistent not-similar account pairs for the archive-wide similar-artist review |
+| `0043_phash_duplicate_reindex.sql` | — | data-only reset of the dHash-based visual index; the worker rebuilds still-image fingerprints with pHash while exact matches and dismissals stay |
 
 An `authors` row still represents one `(source, source_id)` account. Grouping
 lets you browse the accounts together, share one editable profile (display name,
@@ -421,7 +422,9 @@ ID cursor. The card badge identifies Telegram submissions from guests.
   X watches scan `/media` and `/reposts` separately with gallery-dl and combine
   both before advancing their checkpoint. Reposts use the repost activity time
   for discovery but the original post ID and URL for downloads and deduplication.
-  `duplicates.rs` indexes still images in batches for the duplicate inbox.
+  `duplicates.rs` indexes still images in batches with a 64-bit DCT pHash for the
+  duplicate inbox. Settings can clear that derived index and queue every still
+  again; exact blob-hash pairs stay live and dismissals are kept.
 * `jobs/tag_suggestions/` sends still images to FoidFinder on loopback. The optional
   Danbooru fallback resolves character names and franchise metadata. Reviews,
   supporting image positions, and catalog mappings are stored in SQLite.

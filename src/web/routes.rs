@@ -110,6 +110,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/duplicates/dismiss", post(super::curation::dismiss))
         .route("/duplicates/retry", post(super::curation::retry_duplicates))
         .route(
+            "/duplicates/reindex",
+            post(super::curation::reindex_duplicates),
+        )
+        .route(
             "/recurring",
             get(super::recurring::list)
                 .post(super::recurring::create)

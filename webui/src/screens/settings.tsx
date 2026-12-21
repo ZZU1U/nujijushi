@@ -96,6 +96,7 @@ function Maintenance({ data }: { data: SettingsPage }) {
     <StoragePrune job={data.prune_job} system={data.system} />
     <StorageCleanup job={data.cleanup_job} />
     <RejectedMedia job={data.rejected_media_job} />
+    <DuplicateIndex />
   </section>
 }
 
@@ -378,6 +379,27 @@ function RejectedMedia({ job }: { job: SettingsPage['rejected_media_job'] }) {
       entries={[latestRunEntry('Rejected post media', currentJob)]} />}
     <p className="hint">Clearing runs as a background job; follow it on
       {' '}<PageLink href="/jobs?kind=storage_clear_rejected">Jobs</PageLink>.</p>
+  </div>
+}
+
+function DuplicateIndex() {
+  return <div className="settings-subsection">
+    <h3>Duplicate review index</h3>
+    <InfoTip label="About the duplicate review index">
+      <p>Duplicate review compares exact file hashes immediately. Visual checks use a local 64-bit
+        perceptual hash (pHash) to suggest still images that look like resized or recompressed copies
+        across sources.</p>
+      <p>Reindexing clears existing fingerprints, visual matches and retry history, then the worker rebuilds
+        them in the background. Exact matches, posts, dismissals, recurring-media rules and stored files
+        stay. Images that are only available remotely still cannot be fingerprinted.</p>
+    </InfoTip>
+    <div className="setting-row">
+      <span className="hint">Rebuild the index after a check was interrupted or matches seem incomplete.
+        Follow progress on <PageLink href="/duplicates">Duplicate artwork</PageLink>.</span>
+      <ActionForm action="/duplicates/reindex">
+        <button type="submit" className="small">Reindex visual checks</button>
+      </ActionForm>
+    </div>
   </div>
 }
 
