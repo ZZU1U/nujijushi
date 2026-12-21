@@ -649,7 +649,7 @@ test('the Artists tab lists accounts and manages sources on the artist page', as
     await page.goto(url + '/app')
     await page.getByRole('link', { name: 'Artists', exact: true }).click()
     await expect(page).toHaveURL(url + '/app/artists')
-    await expect(page.getByRole('heading', { name: 'Artists' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Artists', exact: true })).toBeVisible()
     const row = page.locator('[data-artist-row]').filter({ hasText: 'Watch App Artist' })
     await expect(row).toBeVisible()
     await expect(row).toContainText('Pixiv')

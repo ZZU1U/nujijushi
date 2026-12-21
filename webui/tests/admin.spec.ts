@@ -459,6 +459,87 @@ test('an artist page merges a suggested same-name artist from its menu', async (
   }
 })
 
+test('similar artists can be reviewed and merged in bulk from the artists index', async ({ page }) => {
+  const home = join(directory, 'artist-merge-review-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const { child, url } = await startServer('', env)
+  try {
+    await signIn(page, '/artists', url)
+    const session = await (await page.request.get(url + '/api/v1/session')).json() as { csrf: string }
+    const createArtist = async (name: string) => {
+      const response = await page.request.post(url + '/api/v1/artists', {
+        form: { csrf: session.csrf, name },
+      })
+      expect(response.ok()).toBe(true)
+      const result = await response.json() as { location: string }
+      return Number(result.location.split('/').pop())
+    }
+    const a = await createArtist('Review Twin')
+    const b = await createArtist('Review Twin')
+    const c = await createArtist('Review Twin')
+    const e = await createArtist('Review Twin')
+    const d = await createArtist('Review Solo')
+    await page.reload()
+
+    await page.getByRole('button', { name: 'Check similar artists' }).click()
+    const group = page.locator(`[data-artist-merge-group="${a}"]`)
+    await expect(group).toBeVisible()
+    await expect(group.locator('[data-artist-merge-review-candidate]')).toHaveCount(3)
+    await expect(group.locator(`[data-artist-merge-review-candidate="${d}"]`)).toHaveCount(0)
+    await expect(group.getByRole('button', { name: 'Merge all (3)' })).toBeVisible()
+    await expect(group.locator('[data-artist-merge-review-candidate="' + b + '"]')).toContainText('Same name')
+
+    // Unchecking a candidate keeps it out of the batch; mark another as not similar.
+    const cRow = group.locator(`[data-artist-merge-review-candidate="${c}"]`)
+    await cRow.getByRole('checkbox').uncheck()
+    await expect(group.getByRole('button', { name: 'Merge selected (2)' })).toBeVisible()
+    const eRow = group.locator(`[data-artist-merge-review-candidate="${e}"]`)
+    await eRow.getByRole('button', { name: 'Not similar', exact: true }).click()
+    await expect(group.locator('[data-artist-merge-review-candidate]')).toHaveCount(2)
+    await expect(group.locator(`[data-artist-merge-review-candidate="${e}"]`)).toHaveCount(0)
+    await expect(page.getByText('Not similar (1)', { exact: true })).toBeVisible()
+    await expect(group.getByRole('button', { name: 'Merge selected (1)' })).toBeVisible()
+    await expect(cRow.getByRole('checkbox')).not.toBeChecked()
+    await page.locator('.artist-merge-dismissed summary').click()
+    await expect(page.locator('[data-artist-merge-dismissed]')).toHaveCount(1)
+    await expect(page.locator('[data-artist-merge-dismissed]')).toContainText('Review Twin')
+
+    page.once('dialog', (dialog) => {
+      expect(dialog.message()).toContain('Merge Review Twin into Review Twin?')
+      expect(dialog.message()).toContain('profile and tags')
+      void dialog.accept()
+    })
+    await group.getByRole('button', { name: 'Merge selected (1)', exact: true }).click()
+    await expect(page.locator('.admin-notice')).toContainText('Merged 1 account into Review Twin')
+    await expect(group.locator(`[data-artist-merge-review-candidate="${b}"]`)).toHaveCount(0)
+    await expect(group.locator(`[data-artist-merge-review-candidate="${c}"]`)).toHaveCount(1)
+    await expect(page.locator('[data-artist-row]')).toHaveCount(4)
+    await expect(page.getByText('Not similar (1)', { exact: true })).toBeVisible()
+
+    const bPage = await (await page.request.get(url + '/api/v1/artists/' + b)).json() as {
+      artist: { id: number }; accounts: { id: number }[]
+    }
+    expect(bPage.artist.id).toBe(a)
+    expect(bPage.accounts.map((account) => account.id).sort()).toEqual([a, b].sort())
+    const cPage = await (await page.request.get(url + '/api/v1/artists/' + c)).json() as {
+      accounts: { id: number }[]
+    }
+    expect(cPage.accounts.map((account) => account.id)).toEqual([c])
+    const ePage = await (await page.request.get(url + '/api/v1/artists/' + e)).json() as {
+      accounts: { id: number }[]
+    }
+    expect(ePage.accounts.map((account) => account.id)).toEqual([e])
+    const dPage = await (await page.request.get(url + '/api/v1/artists/' + d)).json() as {
+      accounts: { id: number }[]
+    }
+    expect(dPage.accounts.map((account) => account.id)).toEqual([d])
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('profile description links appear as inactive sources until activated', async ({ page }) => {
   const home = join(directory, 'artist-description-admin')
   const env = { ...archiveEnv, NUJIJUSHI_HOME: home }

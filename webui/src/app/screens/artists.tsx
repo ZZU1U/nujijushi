@@ -4,6 +4,7 @@ import {
 } from '../../api'
 import { Actions, useActions } from '../../context'
 import { ArtistIndexSummary } from '../../components/ArtistIndexSummary'
+import { ArtistMergeReview } from '../../components/ArtistMergeReview'
 import { ArtistUnassigned } from '../../components/ArtistUnassigned'
 import { artistPath } from '../../routes'
 import { sourceLabel } from '../../labels'
@@ -121,6 +122,7 @@ export function ArtistsIndex() {
           {creating ? 'Cancel' : 'Create artist'}
         </button>
       </div>
+      <ArtistMergeReview mobile />
       {creating && <section className="app-panel" id="create-artist">
         <p className="hint">
           Imports create profiles automatically. Create one now to watch a feed and link accounts later.

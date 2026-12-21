@@ -9,6 +9,41 @@
 }
 .artist-create .fieldrow { margin-bottom: 0; }
 
+.artist-merge-review { margin-bottom: .8rem; }
+.artist-merge-review .artist-accounts-heading h2,
+.artist-merge-review .artist-accounts-heading p { margin: 0; }
+.artist-merge-review .artist-accounts-heading p { margin-top: .25rem; }
+.artist-merge-review-panel { margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--line); }
+.artist-merge-review .artist-archive-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .7rem; min-width: 0; }
+.artist-merge-review-groups { display: grid; gap: .7rem; }
+.artist-merge-review-group {
+  padding: .65rem .75rem; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel);
+}
+.artist-merge-review-keeper { display: grid; gap: .2rem; margin-bottom: .35rem; }
+.artist-merge-review-keeper p { margin: 0; }
+.artist-merge-review-row { align-items: flex-start; }
+.artist-merge-review-row > button { flex: none; }
+.artist-merge-review-check {
+  display: flex; align-items: flex-start; gap: .55rem;
+  flex: 1 1 16rem; min-width: 0; margin: 0; cursor: pointer;
+}
+.artist-merge-review-check input { flex: none; width: auto; margin: .22rem 0 0; }
+.artist-merge-review .artist-merge-summary { display: grid; gap: .2rem; min-width: 0; }
+.artist-merge-review .artist-merge-reasons { display: flex; flex-wrap: wrap; gap: .35rem; }
+.artist-merge-review-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: .4rem .75rem; margin-top: .55rem;
+}
+.artist-merge-dismissed { margin-top: .7rem; padding-top: .55rem; border-top: 1px solid var(--line); }
+.artist-merge-dismissed summary { cursor: pointer; font-weight: 600; }
+.artist-merge-dismissed p { margin: .35rem 0; }
+.artist-merge-dismissed .artist-account-row { padding: .4rem 0; }
+@media (max-width: 520px) {
+  .artist-merge-review-row > button,
+  .artist-merge-review-actions button { width: 100%; }
+}
+
 .artist-index-toolbar { margin-bottom: .4rem; }
 .artist-index-toolbar .post-search-input { flex: 1 1 15rem; min-width: 0; }
 .artist-index-toolbar select { width: auto; min-width: 0; max-width: 100%; }

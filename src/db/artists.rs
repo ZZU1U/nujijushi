@@ -1,5 +1,6 @@
 //! Artist archive lookups and manually linked source accounts.
 
+pub(crate) mod merge_review;
 pub(crate) mod profile;
 pub(crate) mod sources;
 
@@ -479,9 +480,12 @@ pub(crate) fn merge_candidates(
         );
     }
     let same_name = same_name_artists(conn, owner_id, &own_tokens)?;
+    let dismissed = merge_review::dismissed_artist_pairs(conn)?;
     let counts: HashMap<i64, i64> = super::duplicates::artist_match_counts(conn, &member_ids)?
         .into_iter()
-        .filter(|(id, _)| *id != owner_id)
+        .filter(|(id, _)| {
+            *id != owner_id && !merge_review::pair_is_dismissed(&dismissed, owner_id, *id)
+        })
         .collect();
 
     let limit = limit.clamp(1, 50);
@@ -491,6 +495,7 @@ pub(crate) fn merge_candidates(
             .keys()
             .copied()
             .chain(same_name.iter().copied())
+            .filter(|id| !merge_review::pair_is_dismissed(&dismissed, owner_id, *id))
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -545,63 +550,95 @@ pub(crate) fn merge_artist(
     other_artist_id: i64,
 ) -> Result<MergeOutcome> {
     locked_mutation(conn, |conn| {
-        get(conn, artist_id)?;
-        get(conn, other_artist_id)?;
-        let target_id = profile::load(conn, artist_id)?.artist_id;
-        let source_id = profile::load(conn, other_artist_id)?.artist_id;
-        if target_id == source_id {
-            return Err(Error::invalid(
-                "These artists are already in the same group",
-            ));
-        }
-        let target = get(conn, target_id)?;
-        let source = get(conn, source_id)?;
-        let target_accounts = accounts(conn, &target)?;
-        let source_accounts = accounts(conn, &source)?;
-        if target_accounts.len() + source_accounts.len() > MAX_ACCOUNTS {
-            return Err(Error::invalid(format!(
-                "Merging these artists would exceed the {MAX_ACCOUNTS}-account limit for one artist"
-            )));
-        }
-        let group = match group_id(conn, target.id)? {
-            Some(group) => group,
-            None => {
-                let create = match conn.dialect() {
-                    Dialect::MySql => "INSERT INTO artist_groups () VALUES () RETURNING id",
-                    _ => "INSERT INTO artist_groups DEFAULT VALUES RETURNING id",
-                };
-                let group = conn.insert_returning_id(create, [])?;
-                insert_member(conn, target.id, group)?;
-                conn.execute(
-                    "INSERT INTO artist_group_owners (group_id, author_id) VALUES (?1, ?2)",
-                    [group, target.id],
-                )?;
-                group
-            }
-        };
-        let source_group = group_id(conn, source.id)?;
-        for account in &source_accounts {
-            let moved = conn.execute(
-                "UPDATE artist_group_members SET group_id = ?1 WHERE author_id = ?2",
-                [group, account.id],
+        merge_artist_unlocked(conn, artist_id, other_artist_id)
+    })
+}
+
+pub(super) fn merge_artist_unlocked(
+    conn: &Connection,
+    artist_id: i64,
+    other_artist_id: i64,
+) -> Result<MergeOutcome> {
+    get(conn, artist_id)?;
+    get(conn, other_artist_id)?;
+    let target_id = profile::load(conn, artist_id)?.artist_id;
+    let source_id = profile::load(conn, other_artist_id)?.artist_id;
+    if target_id == source_id {
+        return Err(Error::invalid(
+            "These artists are already in the same group",
+        ));
+    }
+    let target = get(conn, target_id)?;
+    let source = get(conn, source_id)?;
+    let target_accounts = accounts(conn, &target)?;
+    let source_accounts = accounts(conn, &source)?;
+    if target_accounts.len() + source_accounts.len() > MAX_ACCOUNTS {
+        return Err(Error::invalid(format!(
+            "Merging these artists would exceed the {MAX_ACCOUNTS}-account limit for one artist"
+        )));
+    }
+    let group = match group_id(conn, target.id)? {
+        Some(group) => group,
+        None => {
+            let create = match conn.dialect() {
+                Dialect::MySql => "INSERT INTO artist_groups () VALUES () RETURNING id",
+                _ => "INSERT INTO artist_groups DEFAULT VALUES RETURNING id",
+            };
+            let group = conn.insert_returning_id(create, [])?;
+            insert_member(conn, target.id, group)?;
+            conn.execute(
+                "INSERT INTO artist_group_owners (group_id, author_id) VALUES (?1, ?2)",
+                [group, target.id],
             )?;
-            if moved == 0 {
-                insert_member(conn, account.id, group)?;
-            }
+            group
         }
-        if let Some(source_group) = source_group
-            && source_group != group
-        {
-            conn.execute("DELETE FROM artist_groups WHERE id = ?1", [source_group])?;
+    };
+    let source_group = group_id(conn, source.id)?;
+    for account in &source_accounts {
+        let moved = conn.execute(
+            "UPDATE artist_group_members SET group_id = ?1 WHERE author_id = ?2",
+            [group, account.id],
+        )?;
+        if moved == 0 {
+            insert_member(conn, account.id, group)?;
         }
-        let name = profile::load(conn, target.id)?
-            .name
-            .unwrap_or_else(|| target.display());
-        Ok(MergeOutcome {
-            artist_id: target.id,
-            accounts: source_accounts.len() as i64,
-            name,
-        })
+    }
+    if let Some(source_group) = source_group
+        && source_group != group
+    {
+        conn.execute("DELETE FROM artist_groups WHERE id = ?1", [source_group])?;
+    }
+    let name = profile::load(conn, target.id)?
+        .name
+        .unwrap_or_else(|| target.display());
+    Ok(MergeOutcome {
+        artist_id: target.id,
+        accounts: source_accounts.len() as i64,
+        name,
+    })
+}
+
+/// Merge several artists into one keeper in a single transaction. Any invalid,
+/// duplicate or oversized target rolls the whole selection back.
+pub(crate) fn merge_artists(
+    conn: &mut Connection,
+    artist_id: i64,
+    other_artist_ids: &[i64],
+) -> Result<MergeOutcome> {
+    if other_artist_ids.is_empty() {
+        return Err(Error::invalid("Choose at least one artist to merge"));
+    }
+    locked_mutation(conn, |conn| {
+        let mut accounts = 0;
+        let mut last = None;
+        for other in other_artist_ids {
+            let outcome = merge_artist_unlocked(conn, artist_id, *other)?;
+            accounts += outcome.accounts;
+            last = Some(outcome);
+        }
+        let mut outcome = last.ok_or_else(|| Error::invalid("Choose an artist to merge"))?;
+        outcome.accounts = accounts;
+        Ok(outcome)
     })
 }
 

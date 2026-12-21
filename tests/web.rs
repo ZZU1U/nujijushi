@@ -10224,3 +10224,288 @@ async fn artist_description_links_stay_inactive_until_activated() {
         "saving the profile does not activate its links"
     );
 }
+
+#[tokio::test]
+async fn artist_merge_review_suggests_globally_and_merges_only_selected_artists() {
+    use std::collections::HashMap;
+
+    use nujijushi::db::posts;
+
+    let h = harness();
+    let fixture: HashMap<&'static str, i64> = h
+        .state
+        .db
+        .with(|conn| -> nujijushi::error::Result<_> {
+            let mut make = |source: &str,
+                            post_id: &str,
+                            account: &str,
+                            name: &str,
+                            blob: &str|
+             -> nujijushi::error::Result<i64> {
+                let mut post = NormalizedPost::new(source, post_id);
+                post.author = Some(PostAuthor {
+                    source_id: account.into(),
+                    name: Some(name.into()),
+                    handle: None,
+                    url: None,
+                });
+                let media = NewMedia {
+                    blob_hash: blob.into(),
+                    ext: "png".into(),
+                    mime: None,
+                    width: Some(16),
+                    height: Some(16),
+                    bytes: 100,
+                    is_video: false,
+                    poster_hash: None,
+                    sensitive: false,
+                    meta_json: None,
+                };
+                let (post_id, _) = posts::upsert(conn, &post, &[media])?;
+                Ok(posts::get(conn, post_id)?.author.expect("artist").id)
+            };
+            Ok([
+                (
+                    "a",
+                    make(
+                        "pixiv",
+                        "review-a",
+                        "review-a",
+                        "Twin Artist",
+                        "review-shared",
+                    )?,
+                ),
+                (
+                    "b",
+                    make(
+                        "twitter",
+                        "review-b",
+                        "review-b",
+                        "Twin Artist",
+                        "review-b-only",
+                    )?,
+                ),
+                (
+                    "c",
+                    make(
+                        "fanbox",
+                        "review-c",
+                        "review-c",
+                        "Different Name",
+                        "review-shared",
+                    )?,
+                ),
+                (
+                    "e",
+                    make(
+                        "local",
+                        "review-e",
+                        "review-e",
+                        "Twin Artist",
+                        "review-e-only",
+                    )?,
+                ),
+                (
+                    "d",
+                    make(
+                        "local",
+                        "review-d",
+                        "review-d",
+                        "Unrelated",
+                        "review-d-only",
+                    )?,
+                ),
+            ]
+            .into_iter()
+            .collect())
+        })
+        .unwrap();
+    let (a, b, c, d, e) = (
+        fixture["a"],
+        fixture["b"],
+        fixture["c"],
+        fixture["d"],
+        fixture["e"],
+    );
+    let profile = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("name", "Curated Twin"),
+        ("description", ""),
+        ("main_source", ""),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{a}/profile"), &profile))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let tags = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("action", "replace_artist_tags"),
+        ("tags", "shared_tag"),
+    ]);
+    assert_eq!(
+        h.send(h.post(&format!("/artists/{a}/tags"), &tags))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let review = h.page("/artist-merges").await;
+    assert_eq!(review["dismissed"], serde_json::json!([]));
+    let groups = review["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "only the similar cluster is proposed");
+    let group = &groups[0];
+    assert_eq!(group["keeper"]["id"], a);
+    assert_eq!(group["keeper"]["name"], "Curated Twin");
+    assert_eq!(group["accounts"], 4);
+    assert_eq!(group["hidden_by_limit"], false);
+    let candidates = group["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates[0]["id"], c, "matching artwork ranks first");
+    assert_eq!(candidates[0]["matching_artwork"], 1);
+    assert_eq!(candidates[0]["same_name"], false);
+    let candidate_ids: Vec<i64> = candidates
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    assert!(candidate_ids.contains(&b) && candidate_ids.contains(&e));
+    assert!(!candidate_ids.contains(&d));
+    // Review is read-only.
+    assert_eq!(
+        artist_account_ids(&h.page(&format!("/artists/{b}")).await).len(),
+        1
+    );
+    assert_eq!(
+        artist_account_ids(&h.page(&format!("/artists/{c}")).await).len(),
+        1
+    );
+
+    // Marking a pair as not similar persists it in both the global review and
+    // the single-artist suggestion panel; restore brings it back.
+    let pair = |artist: i64, other: i64| {
+        url_form(&[
+            ("csrf", &h.ws.csrf),
+            ("artist_id", &artist.to_string()),
+            ("other_artist_id", &other.to_string()),
+        ])
+    };
+    let dismissed = h.send(h.post("/artist-merges/dismiss", &pair(a, c))).await;
+    assert_eq!(dismissed.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::message(&dismissed),
+        "Marked artists as not similar"
+    );
+    assert_eq!(Harness::json(&dismissed)["location"], "/artists");
+    let review = h.page("/artist-merges").await;
+    let candidates = review["groups"][0]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().all(|row| row["id"] != c));
+    assert_eq!(review["dismissed"].as_array().unwrap().len(), 1);
+    assert_eq!(review["dismissed"][0]["artist_id"], a);
+    assert_eq!(review["dismissed"][0]["other_id"], c);
+    let single = h.page(&format!("/artists/{a}/merge")).await;
+    let single_ids: Vec<i64> = single["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(single_ids.len(), 2);
+    assert!(!single_ids.contains(&c));
+    assert!(!single_ids.contains(&d));
+    let restored = h.send(h.post("/artist-merges/restore", &pair(a, c))).await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    assert_eq!(Harness::message(&restored), "Suggestion restored");
+    assert_eq!(
+        h.page("/artist-merges").await["groups"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Writes reject stale CSRF, bad selections and unauthenticated callers.
+    let stale = url_form(&[
+        ("csrf", "stale"),
+        ("artist_id", &a.to_string()),
+        ("artist_ids", &format!("{b},{c}")),
+    ]);
+    assert_eq!(
+        h.send(h.post("/artist-merges/merge", &stale))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let empty = url_form(&[("csrf", &h.ws.csrf), ("artist_id", &a.to_string())]);
+    assert_eq!(
+        h.send(h.post("/artist-merges/merge", &empty))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let anonymous = Request::get("/api/v1/artist-merges")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        h.send(h.post(
+            "/artist-merges/dismiss",
+            &url_form(&[
+                ("csrf", "stale"),
+                ("artist_id", &a.to_string()),
+                ("other_artist_id", &c.to_string())
+            ])
+        ))
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Selecting B and C keeps E separate; the keeper keeps its curated
+    // profile and tags, and B's old URL now resolves to the keeper.
+    let merge = url_form(&[
+        ("csrf", &h.ws.csrf),
+        ("artist_id", &a.to_string()),
+        ("artist_ids", &format!("{b},{c}")),
+    ]);
+    let merged = h.send(h.post("/artist-merges/merge", &merge)).await;
+    assert_eq!(merged.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::message(&merged),
+        "Merged 2 accounts into Curated Twin"
+    );
+    assert_eq!(Harness::json(&merged)["location"], "/artists");
+    let page = h.page(&format!("/artists/{a}")).await;
+    assert_eq!(page["artist"]["name"], "Curated Twin");
+    assert_eq!(page["artist_tags"], serde_json::json!(["shared_tag"]));
+    let mut accounts = artist_account_ids(&page);
+    accounts.sort_unstable();
+    assert_eq!(accounts, [a, b, c]);
+    let alias = h.page(&format!("/artists/{b}")).await;
+    assert_eq!(alias["artist"]["id"], a);
+    assert_eq!(alias["artist"]["name"], "Curated Twin");
+    assert_eq!(
+        artist_account_ids(&h.page(&format!("/artists/{e}")).await),
+        [e]
+    );
+    assert_eq!(
+        artist_account_ids(&h.page(&format!("/artists/{d}")).await),
+        [d]
+    );
+
+    let review = h.page("/artist-merges").await;
+    let groups = review["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["keeper"]["id"], a);
+    assert_eq!(groups[0]["candidates"][0]["id"], e);
+    assert_eq!(groups[0]["candidates"][0]["same_name"], true);
+
+    // A stale repeat of the same merge is refused without changing the group.
+    let repeated = h.send(h.post("/artist-merges/merge", &merge)).await;
+    assert_eq!(repeated.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        artist_account_ids(&h.page(&format!("/artists/{a}")).await).len(),
+        3
+    );
+}

@@ -410,6 +410,48 @@ pub(crate) fn artist_match_counts(
     .collect()
 }
 
+/// All pairs of distinct artist representatives with live matching artwork,
+/// ordered as `(smaller_artist_id, larger_artist_id, matching_post_pairs)`.
+/// Uses the same exact hashes, fingerprints and dismissals as duplicate review.
+pub(crate) fn artist_match_pairs(conn: &Connection) -> Result<Vec<(i64, i64, i64)>> {
+    let sql = format!(
+        "{exact}
+         SELECT pair_left, pair_right, COUNT(*) FROM (
+             SELECT CASE WHEN li.artist_id < ri.artist_id
+                         THEN li.artist_id ELSE ri.artist_id END AS pair_left,
+                    CASE WHEN li.artist_id < ri.artist_id
+                         THEN ri.artist_id ELSE li.artist_id END AS pair_right,
+                    m.left_post_id, m.right_post_id
+             FROM (
+                 SELECT left_post_id, right_post_id FROM duplicate_matches
+                 UNION ALL
+                 SELECT left_post_id, right_post_id FROM exact
+             ) m
+             JOIN posts lp ON lp.id = m.left_post_id
+             JOIN posts rp ON rp.id = m.right_post_id
+             JOIN artist_identities li ON li.author_id = lp.author_id
+             JOIN artist_identities ri ON ri.author_id = rp.author_id
+             WHERE lp.author_id IS NOT NULL AND rp.author_id IS NOT NULL
+               AND lp.author_id <> rp.author_id
+               AND li.artist_id <> ri.artist_id
+               AND NOT EXISTS (
+                   SELECT 1 FROM duplicate_dismissals d
+                   WHERE d.left_post_id = m.left_post_id AND d.right_post_id = m.right_post_id
+               )
+         ) pairs
+         GROUP BY pair_left, pair_right
+         ORDER BY pair_left, pair_right",
+        exact = exact_matches(conn),
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<Vec<_>>>()
+        .map(|mut rows| {
+            rows.sort_unstable();
+            rows
+        })
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct Evidence {
     pub left_hash: String,

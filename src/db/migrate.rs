@@ -55,6 +55,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0039_adaptive_pacing.sql"),
     include_str!("../../migrations/0040_description_tags.sql"),
     include_str!("../../migrations/0041_artist_source_suggestions.sql"),
+    include_str!("../../migrations/0042_artist_merge_dismissals.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -76,6 +77,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0009_adaptive_pacing.sql"),
     include_str!("../../migrations/postgres/0010_description_tags.sql"),
     include_str!("../../migrations/postgres/0011_artist_source_suggestions.sql"),
+    include_str!("../../migrations/postgres/0012_artist_merge_dismissals.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -89,6 +91,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0009_adaptive_pacing.sql"),
     include_str!("../../migrations/mysql/0010_description_tags.sql"),
     include_str!("../../migrations/mysql/0011_artist_source_suggestions.sql"),
+    include_str!("../../migrations/mysql/0012_artist_merge_dismissals.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -298,6 +301,7 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
                 has_column(conn, "authors", "description")?
                     && has_table(conn, "artist_source_suggestions")?
             }
+            42 => has_table(conn, "artist_merge_dismissals")?,
             _ => version <= current,
         };
         if installed && version <= current {

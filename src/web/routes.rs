@@ -74,6 +74,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
             "/artists/{id}/source-suggestions",
             post(artist_source_suggestion_action),
         )
+        .route("/artist-merges", get(artist_merge_review))
+        .route("/artist-merges/merge", post(artist_merge_batch))
+        .route("/artist-merges/dismiss", post(artist_merge_dismiss))
+        .route("/artist-merges/restore", post(artist_merge_restore))
         .route(
             "/artists/{id}/merge",
             get(artist_merge_candidates).post(artist_merge_action),
@@ -1577,10 +1581,169 @@ struct ArtistMergeCandidateView {
     same_name: bool,
 }
 
+impl ArtistMergeCandidateView {
+    fn from_db(candidate: artist_db::MergeCandidate) -> Self {
+        Self {
+            id: candidate.id,
+            name: candidate.name,
+            sources: candidate.sources,
+            accounts: candidate.accounts,
+            saved: candidate.saved,
+            matching_artwork: candidate.matching_artwork,
+            same_name: candidate.same_name,
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 struct ArtistMergeView {
     candidates: Vec<ArtistMergeCandidateView>,
     remaining_accounts: i64,
+}
+
+#[derive(serde::Serialize)]
+struct ArtistMergeReviewGroupView {
+    keeper: ArtistMergeCandidateView,
+    candidates: Vec<ArtistMergeCandidateView>,
+    accounts: i64,
+    hidden_by_limit: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ArtistMergeDismissalView {
+    artist_id: i64,
+    other_id: i64,
+    artist_name: String,
+    other_name: String,
+}
+
+#[derive(serde::Serialize)]
+struct ArtistMergeReviewView {
+    groups: Vec<ArtistMergeReviewGroupView>,
+    dismissed: Vec<ArtistMergeDismissalView>,
+}
+
+async fn artist_merge_review(
+    State(ws): State<Arc<WebState>>,
+) -> WebResult<Json<ArtistMergeReviewView>> {
+    let (groups, dismissed) = ws
+        .app
+        .db
+        .call(|conn| {
+            Ok((
+                artist_db::merge_review::merge_suggestions(conn)?,
+                artist_db::merge_review::dismissed(conn)?,
+            ))
+        })
+        .await?;
+    Ok(Json(ArtistMergeReviewView {
+        groups: groups
+            .into_iter()
+            .map(|group| ArtistMergeReviewGroupView {
+                keeper: ArtistMergeCandidateView::from_db(group.keeper),
+                candidates: group
+                    .candidates
+                    .into_iter()
+                    .map(ArtistMergeCandidateView::from_db)
+                    .collect(),
+                accounts: group.accounts,
+                hidden_by_limit: group.hidden_by_limit,
+            })
+            .collect(),
+        dismissed: dismissed
+            .into_iter()
+            .map(|pair| ArtistMergeDismissalView {
+                artist_id: pair.artist_id,
+                other_id: pair.other_id,
+                artist_name: pair.artist_name,
+                other_name: pair.other_name,
+            })
+            .collect(),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistMergeBatchForm {
+    #[serde(default)]
+    csrf: String,
+    artist_id: i64,
+    #[serde(default)]
+    artist_ids: String,
+}
+
+async fn artist_merge_batch(
+    State(ws): State<Arc<WebState>>,
+    Form(form): Form<ArtistMergeBatchForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let mut ids = Vec::new();
+    for raw in form
+        .artist_ids
+        .split(',')
+        .filter(|raw| !raw.trim().is_empty())
+    {
+        let id = raw
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| Error::invalid("Choose valid artists to merge"))?;
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return Err(Error::invalid("Choose at least one artist to merge").into());
+    }
+    let keeper_id = form.artist_id;
+    let outcome = ws
+        .app
+        .db
+        .call(move |conn| artist_db::merge_review::merge_selection(conn, keeper_id, &ids))
+        .await?;
+    let accounts = if outcome.accounts == 1 {
+        "1 account".to_string()
+    } else {
+        format!("{} accounts", outcome.accounts)
+    };
+    Ok(action_result(
+        "/artists",
+        &format!("Merged {accounts} into {}", outcome.name),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistMergePairForm {
+    #[serde(default)]
+    csrf: String,
+    artist_id: i64,
+    other_artist_id: i64,
+}
+
+async fn artist_merge_dismiss(
+    State(ws): State<Arc<WebState>>,
+    Form(form): Form<ArtistMergePairForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let (artist_id, other_id) = (form.artist_id, form.other_artist_id);
+    let message = ws
+        .app
+        .db
+        .call(move |conn| artist_db::merge_review::dismiss(conn, artist_id, other_id))
+        .await?;
+    Ok(action_result("/artists", &message))
+}
+
+async fn artist_merge_restore(
+    State(ws): State<Arc<WebState>>,
+    Form(form): Form<ArtistMergePairForm>,
+) -> WebResult<Response> {
+    check_csrf(&ws, &form.csrf)?;
+    let (artist_id, other_id) = (form.artist_id, form.other_artist_id);
+    let message = ws
+        .app
+        .db
+        .call(move |conn| artist_db::merge_review::restore(conn, artist_id, other_id))
+        .await?;
+    Ok(action_result("/artists", &message))
 }
 
 #[derive(serde::Deserialize)]
@@ -1608,15 +1771,7 @@ async fn artist_merge_candidates(
             Ok(ArtistMergeView {
                 candidates: candidates
                     .into_iter()
-                    .map(|candidate| ArtistMergeCandidateView {
-                        id: candidate.id,
-                        name: candidate.name,
-                        sources: candidate.sources,
-                        accounts: candidate.accounts,
-                        saved: candidate.saved,
-                        matching_artwork: candidate.matching_artwork,
-                        same_name: candidate.same_name,
-                    })
+                    .map(ArtistMergeCandidateView::from_db)
                     .collect(),
                 remaining_accounts: (artist_db::MAX_ACCOUNTS as i64 - account_count).max(0),
             })

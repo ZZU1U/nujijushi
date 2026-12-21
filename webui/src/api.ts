@@ -51,6 +51,16 @@ export interface ArtistMergeCandidate {
 export interface ArtistMergeCandidates {
   candidates: ArtistMergeCandidate[]; remaining_accounts: number
 }
+export interface ArtistMergeGroup {
+  keeper: ArtistMergeCandidate; candidates: ArtistMergeCandidate[]
+  accounts: number; hidden_by_limit: boolean
+}
+export interface ArtistMergeDismissal {
+  artist_id: number; other_id: number; artist_name: string; other_name: string
+}
+export interface ArtistMergeReview {
+  groups: ArtistMergeGroup[]; dismissed: ArtistMergeDismissal[]
+}
 export interface ArtistSourceSuggestion {
   id: number; account_id: number; source: string; url: string; origin: 'source' | 'profile'
 }

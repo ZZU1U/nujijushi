@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import type { ArtistsPage } from '../api'
 import { Actions, ActionForm, PageLink, TextField, useActions } from '../ui'
 import { ArtistIndexSummary } from '../components/ArtistIndexSummary'
+import { ArtistMergeReview } from '../components/ArtistMergeReview'
 import { ArtistUnassigned } from '../components/ArtistUnassigned'
 import { PageHeader } from '../components/PageHeader'
 import { Field } from '../components/Field'
@@ -74,6 +75,7 @@ export function Artists({ data, reload, path }: {
         aria-controls="create-artist" onClick={() => setCreating(!creating)}>
         {creating ? 'Cancel' : 'Create artist'}
       </button>} />
+    <ArtistMergeReview />
     <section className="panel">
       {creating && <section className="artist-create" id="create-artist">
         <p className="hint">

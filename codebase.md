@@ -64,7 +64,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v41 via `PRAGMA user_version`)
+## Data model (SQLite, schema v42 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -103,6 +103,7 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0039_adaptive_pacing.sql` | `channels` | optional queue-depth pacing: speed up a long queue and slow down a short one |
 | `0040_description_tags.sql` | — | data-only backfill of tags extracted from stored post and artist descriptions; the Rust runner applies the same extractor used by imports |
 | `0041_artist_source_suggestions.sql` | `authors.description`, `artist_source_suggestions` | store source bios, backfill supported profile links from existing descriptions, and hold them as inactive suggestions until activated |
+| `0042_artist_merge_dismissals.sql` | `artist_merge_dismissals` | persistent not-similar account pairs for the archive-wide similar-artist review |
 
 An `authors` row still represents one `(source, source_id)` account. Grouping
 lets you browse the accounts together, share one editable profile (display name,
@@ -125,7 +126,12 @@ in `authors.description`; `source::links` parses supported profile URLs from
 those bios and from the curated `artist_profiles.description`, and
 `artist_source_suggestions` stores them as suggested or dismissed. Activating a
 suggestion creates an enabled `watched_sources` row owned by the artist's
-representative account; until then no watch or job exists.
+representative account; until then no watch or job exists. The archive-wide
+merge review combines the same name/handle tokens and live exact or fingerprint
+artwork pairs used by one artist's merge panel. Its groups are proposals only:
+`POST /artist-merges/merge` links the selected candidates into the keeper in one
+locked transaction, while `artist_merge_dismissals` keeps "not similar" account
+pairs out of both review surfaces, including across later group changes.
 
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. The metadata database
