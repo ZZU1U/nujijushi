@@ -1,11 +1,13 @@
 //! nujijushi: a local artwork archive with a scheduled Telegram channel publisher.
 
+pub mod approval;
 pub mod blob;
 pub mod bot;
 pub mod cli;
 pub mod config;
 pub mod db;
 pub mod duplicates;
+pub mod embeddings;
 pub mod error;
 pub mod http;
 pub mod jobs;

@@ -700,6 +700,27 @@ pub fn for_post(conn: &Connection, post_id: i64) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Effective active tags for several posts in one query, keyed by post id.
+pub fn for_posts(conn: &Connection, post_ids: &[i64]) -> Result<HashMap<i64, Vec<String>>> {
+    let mut out = HashMap::new();
+    if post_ids.is_empty() {
+        return Ok(out);
+    }
+    let slots = vec!["?"; post_ids.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT pt.post_id, t.name FROM active_post_tags pt JOIN tags t ON t.id = pt.tag_id
+         WHERE pt.post_id IN ({slots}) ORDER BY pt.post_id, pt.position, pt.tag_id"
+    ))?;
+    let rows = stmt.query_map(params_from_iter(post_ids), |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (post_id, name) = row?;
+        out.entry(post_id).or_insert_with(Vec::new).push(name);
+    }
+    Ok(out)
+}
+
 pub fn card_tags(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, String)>> {
     if ids.is_empty() {
         return Ok(Vec::new());

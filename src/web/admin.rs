@@ -121,6 +121,7 @@ fn ui_page(path: &str) -> bool {
             | "/jobs"
             | "/import"
             | "/duplicates"
+            | "/access"
             | "/users"
             | "/settings"
     ) || match path.split('/').collect::<Vec<_>>().as_slice() {
@@ -303,6 +304,7 @@ mod tests {
             "/jobs",
             "/import",
             "/duplicates",
+            "/access",
             "/users",
             "/settings",
         ] {

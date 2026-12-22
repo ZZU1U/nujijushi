@@ -882,19 +882,24 @@ impl<'a> Bot<'a> {
         }
         let count = ids.len();
         let enabled = self.state.cfg.guest_reputation;
+        let actor = message
+            .from
+            .as_ref()
+            .map(|user| format!("telegram:{}", user.id));
         let result = self
             .state
             .db
             .call(move |conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 for id in ids {
-                    crate::db::reputation::review(
+                    crate::db::reputation::review_manual(
                         &tx,
                         id,
                         state,
                         enabled,
                         role.is_admin(),
                         points,
+                        actor.as_deref(),
                     )?;
                 }
                 tx.commit()?;

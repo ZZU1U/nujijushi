@@ -78,7 +78,10 @@ Most keys are documented in the example config. A few appear where they belong:
 
 - cookies and native backends: [Importing](../importing/cookies.md)
 - `[telegram] api_url` (a self-hosted Bot API server): [Local Bot API](../operating/local-bot-api.md)
+- `[web] token` (owner token) and scoped [named admins](../operating/access.md): [Admin access](../operating/access.md)
 - `[proxy]`: [Outbound proxy](../operating/proxy.md)
 - `[storage]`: [Storage mirrors](../operating/storage.md)
+- `[rating_suggestions]`: optional local [rating suggestions](../using/rating-suggestions.md) detector (off by default, loopback port 8791)
+- `[embeddings]`: optional local [semantic search](../using/semantic-search.md) embedder (off by default, loopback port 8792)
 - `[bot]`, `[access]`, and roles: [Telegram bot](../operating/bot.md)
 - `[import] max_concurrent`, `auto_fit_telegram`, and public Telegram fallback: [Admin UI](../using/admin-ui.md) and [Telegram limits](../using/telegram-limits.md)

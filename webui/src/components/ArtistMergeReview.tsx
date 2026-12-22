@@ -3,7 +3,7 @@ import {
   action, api, expired, friendly,
   type ArtistMergeDismissal, type ArtistMergeGroup, type ArtistMergeReview as Review,
 } from '../api'
-import { useActions } from '../context'
+import { useActions, useCan } from '../context'
 import { plural } from '../utils'
 import { ArtistPlatform } from './ArtistAccounts'
 import { Badge } from './Badge'
@@ -13,6 +13,7 @@ const MAX_ACCOUNTS = 16
 export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
   const heading = useId()
   const shell = useActions()
+  const canCurate = useCan('curate')
   const controller = useRef<AbortController | null>(null)
   const unselected = useRef(new Set<number>())
   const savingRef = useRef(false)
@@ -55,6 +56,8 @@ export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
       if (controller.current === current) setLoading(false)
     }
   }, [shell.expire])
+
+  if (!canCurate) return null
 
   function toggle() {
     if (open) {

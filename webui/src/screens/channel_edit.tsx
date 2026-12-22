@@ -40,6 +40,8 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
   const [preview, setPreview] = useState<TemplatePreview | null>(null)
   const [previewError, setPreviewError] = useState(sample_error ?? '')
   const [previewing, setPreviewing] = useState(false)
+  const [balanceQueue, setBalanceQueue] = useState(channel.balance_queue)
+  const [shuffleQueue, setShuffleQueue] = useState(channel.shuffle_queue && !channel.balance_queue)
   // The initial response may already have a queued preview or a render error.
   // Without either, fetch a preview with a synthetic post.
   const initial = useRef(sample != null || Boolean(sample_error))
@@ -109,8 +111,16 @@ export function ChannelEdit({ data }: { data: ChannelEditPage }) {
           </div>
           <SwitchField name="adaptive_pacing" label="Adaptive pacing" defaultChecked={channel.adaptive_pacing}
             hint="Publish faster while the queue is long and slower when it is short. The interval above sets the normal pace." />
-          <SwitchField name="shuffle_queue" label="Shuffle queue by artist" defaultChecked={channel.shuffle_queue}
-            hint="Prefer a different artist after each send. Pinned posts still go first." />
+          <SwitchField name="balance_queue" label="Balance queue" defaultChecked={channel.balance_queue}
+            onChange={setBalanceQueue}
+            hint="Avoid the last artist and favor priority, wait time and fresh tags. Pinned posts still go first." />
+          <SwitchField name="shuffle_queue" label="Shuffle queue by artist"
+            checked={balanceQueue ? false : shuffleQueue} onChange={setShuffleQueue} disabled={balanceQueue}
+            hint={balanceQueue
+              ? 'Balance queue replaces artist shuffle on this channel.'
+              : 'Prefer a different artist after each send. Pinned posts still go first.'} />
+          <SwitchField name="auto_cover" label="Auto cover" defaultChecked={channel.auto_cover}
+            hint="Put the best outgoing image first: stills before videos, landscape or square before portrait, then larger images. A saved manual gallery order wins." />
           <details className="panel inset">
             <summary>Advanced channel settings</summary>
             <div className="grid-form">

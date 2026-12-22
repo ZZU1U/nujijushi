@@ -2,6 +2,7 @@
 use crate::db::sql::TransactionBehavior;
 
 mod media_merge;
+pub mod rating_suggestions;
 pub mod tag_suggestions;
 mod video_compress;
 mod watch;
@@ -499,6 +500,7 @@ pub const KIND_STORAGE_PRUNE: &str = "storage_prune";
 pub const KIND_CLEAR_REJECTED_MEDIA: &str = "storage_clear_rejected";
 pub const KIND_WATCH_CHECK: &str = "watch_check";
 pub const KIND_TAG_SUGGESTIONS: &str = "suggest_tags";
+pub const KIND_RATING_SUGGESTIONS: &str = "suggest_rating";
 pub const KIND_MERGE_MEDIA: &str = "merge_media";
 pub const KIND_COMPRESS_MEDIA: &str = "compress_media";
 pub const KIND_COMPRESS_VIDEO: &str = "compress_video";
@@ -659,6 +661,18 @@ pub async fn create_tag_suggestions_job(state: &AppState, post_id: i64) -> Resul
     state
         .db
         .call(move |conn| crate::db::tag_suggestions::enqueue(conn, post_id, KIND_TAG_SUGGESTIONS))
+        .await
+}
+
+pub async fn create_rating_suggestions_job(state: &AppState, post_id: i64) -> Result<(i64, bool)> {
+    if !state.cfg.rating_suggestions.enabled {
+        return Err(Error::invalid("Rating suggestions are disabled"));
+    }
+    state
+        .db
+        .call(move |conn| {
+            crate::db::rating_suggestions::enqueue(conn, post_id, KIND_RATING_SUGGESTIONS)
+        })
         .await
 }
 
@@ -824,6 +838,7 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         KIND_IMPORT_QUEUE => "importing and queueing",
         KIND_WATCH_CHECK => "scanning source",
         KIND_TAG_SUGGESTIONS => "analyzing artwork",
+        KIND_RATING_SUGGESTIONS => "checking rating",
         KIND_MERGE_MEDIA => "merging images",
         KIND_COMPRESS_MEDIA => "compressing image",
         KIND_COMPRESS_VIDEO => "compressing video",
@@ -866,7 +881,12 @@ pub async fn run_job(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         run_kind(state, job).await
     };
     match &result {
-        Ok(_) if job.kind == KIND_TAG_SUGGESTIONS || is_gallery_edit(&job.kind) => {
+        Ok(_)
+            if matches!(
+                job.kind.as_str(),
+                KIND_TAG_SUGGESTIONS | KIND_RATING_SUGGESTIONS
+            ) || is_gallery_edit(&job.kind) =>
+        {
             // The media edit or suggestion batch and its success status commit together.
         }
         Ok(report) => {
@@ -944,6 +964,7 @@ async fn run_kind(state: &AppState, job: &job_db::Job) -> Result<JobReport> {
         }
         KIND_WATCH_CHECK => watch::check(state, payload_i64(job)?, job.id).await,
         KIND_TAG_SUGGESTIONS => tag_suggestions::run(state, payload_i64(job)?, job.id).await,
+        KIND_RATING_SUGGESTIONS => rating_suggestions::run(state, payload_i64(job)?, job.id).await,
         KIND_MERGE_MEDIA => media_merge::run(state, job).await,
         KIND_COMPRESS_MEDIA => media_merge::compress(state, job).await,
         KIND_COMPRESS_VIDEO => video_compress::run(state, job).await,

@@ -1,6 +1,56 @@
 # Admin API
 
-The WebUI token from `[web] token` or `NUJIJUSHI_UI_TOKEN` can also authenticate the admin API. Send it with the `Authorization: Bearer` header over HTTPS or a local connection. For writes, first read `csrf` from `GET /api/v1/session` with the same authorization, then include it in the form body.
+## Authentication, CSRF and permissions
+
+The owner token from `[web] token` or `NUJIJUSHI_UI_TOKEN` authenticates the admin API and browser UI. It is stateless: the `Authorization: Bearer` header works over HTTPS or a local connection, and signing in with the owner token sets the derived owner session cookie. The owner has every permission and is the only identity that can manage admin users (`GET`/`POST /api/v1/access`) or Telegram bot users (`GET`/`POST /api/v1/users`); the owner is not stored in the database and cannot be listed, disabled or revoked through the admin-user API. Telegram Mini App admins keep their existing full admin access, and guest app sign-in, media tickets and thumbnail tickets are unchanged.
+
+Named admin users are managed by the owner through `/api/v1/access` and sign in with their own token instead of the owner token. A named token is shown once when created, stored only as a blake3 hash, and never logged. Signing in with a named token creates a server-side session cookie: the cookie contains a random token whose hash is stored in `admin_sessions`, the session has its own CSRF value, and it expires after 30 days of inactivity. `POST /api/v1/logout` deletes the current named session. Revoking sessions or disabling the admin account invalidates existing cookie sessions immediately; a disabled account also stops accepting its named bearer token and cannot sign in until re-enabled. Enabling a disabled account does not restore sessions that were already revoked. Sessions can also be used directly with `Authorization: Bearer <named token>`; a bearer token has no server-side session, so its deterministic CSRF value can be read from `GET /api/v1/session` with the same bearer header, and disabling the admin is what invalidates it.
+
+Owner-only admin-user management uses these endpoints (the desktop **Access** screen calls the same ones):
+
+* `GET /api/v1/access` returns `{"principals": [...]}` where each row has `id`, `label`, `permissions` (an array of permission names), `created_at`, `last_used_at`, `disabled`, and `active_sessions`. The owner token is not listed, and tokens or token hashes are never returned.
+* `POST /api/v1/access` requires `csrf` and `action`:
+  * `action=create` with `label` and `permissions` (a comma-separated list such as `view,curate`; empty means no permissions, and `perm_<name>=on` checkbox keys are also accepted). It returns `message`, `job_ids`, `location` and the new `principal`, plus `token` containing the plaintext token **once**. The caller must save it; it cannot be retrieved again. Labels are trimmed, must be 1–100 characters and contain no control characters; unknown permission names return `400`.
+  * `action=disable` and `action=enable` with `id` disable or re-enable the named admin. Disabling also revokes every browser session and immediately stops its bearer token from authenticating.
+  * `action=revoke` with `id` revokes every browser session for the admin without disabling its token. Enabling a disabled admin does not restore sessions revoked earlier.
+
+  Missing or unknown ids return `400`/`404` like other admin actions, and a wrong `csrf` returns `400`. Named admins, even with every permission, receive `403` on `/api/v1/access`. See [Admin access](../operating/access.md) for the permission matrix, UI behavior and limits.
+
+`GET /api/v1/session` returns:
+
+```json
+{
+  "csrf": "…",
+  "principal": {
+    "label": "Owner",
+    "owner": true,
+    "permissions": ["view", "import", "curate", "queue", "publish", "channels", "storage", "settings"]
+  }
+}
+```
+
+The owner label is `Owner`; a named admin reports its label, `"owner": false`, and its granted permissions in canonical order (`view`, `import`, `curate`, `queue`, `publish`, `channels`, `storage`, `settings`). `GET /api/v1/session` and `POST /api/v1/logout` require authentication but no particular permission.
+
+Every authenticated admin POST/DELETE with a form body (including `/api/v1/logout`) must include `csrf` from the authenticated identity's session response; the unauthenticated login and app-session endpoints use their own challenge or Telegram init-data verification instead. CSRF values are bound to the identity and, for a named browser session, to that session: an owner CSRF value does not work with a named session, a named CSRF value does not work with the owner cookie or another named session, and a bearer token's CSRF value is derived from that token. A missing or wrong `csrf` returns `400`. Unauthenticated API requests return `401` with a JSON `{"error": …}` body and `Cache-Control: no-store`; an authenticated admin without the required permission gets `403` with a JSON `{"error": …}` body from API paths, or an HTML 403 page when opening a forbidden browser page.
+
+Permissions are checked centrally after authentication for every admin page and API route. All reads and browser pages require `view` (the owner-only pages are the exception); mutations are mapped by area:
+
+| permission | allows |
+|---|---|
+| `view` | admin pages and read endpoints, post cards/details, artists, queue pages, jobs, imports list, sources, duplicates, watches, recurring rules, settings reads, storage previews, media/thumbnail reads for signed-in sessions, semantic search and similar-post reads |
+| `import` | `POST /api/v1/import`, `POST /api/v1/jobs/retry` |
+| `curate` | post review/edit/delete/tag/media/tag-suggestion/rating-suggestion actions, duplicate review actions, recurring-media rules, watch and artist profile/group/merge/account changes |
+| `queue` | `POST /api/v1/posts/{id}/queue`, `POST /api/v1/setup/queue`, `POST /api/v1/queue/action` |
+| `publish` | `POST /api/v1/publish`, `POST /api/v1/channels/{id}/flush` |
+| `channels` | channel create/edit/delete, template preview, schedule pause/resume and preview confirmation |
+| `storage` | `POST /api/v1/storage/drain`, `POST /api/v1/storage/cleanup`, `POST /api/v1/storage/prune`, `POST /api/v1/storage/rejected-media` |
+| `settings` | `POST /api/v1/settings` |
+
+Owner-only routes are `GET`/`POST /api/v1/access`, `GET`/`POST /api/v1/users`, and the `/users` and `/access` pages. The semantic search read routes, `GET /api/v1/embeddings/search` and `GET /api/v1/posts/{id}/similar`, require `view`. Unknown admin API routes are denied for named admins. Login, health, metrics, static assets and the Telegram webhook remain public, and `/healthz` reports only build/liveness metadata.
+
+The desktop admin mirrors this permission map: it hides unavailable navigation entries, guards restricted screens with an **Access denied** explanation, and renders action controls read-only with disabled buttons when the signed-in named admin lacks the required permission. The server still enforces every rule. The Telegram bot and Mini App roles are separate and unchanged, and the phone-first app keeps its existing navigation and controls; see [Admin UI](admin-ui.md#admin-access-and-permissions) and [Admin access](../operating/access.md).
+
+For bearer clients, first read `csrf` from `GET /api/v1/session` with the same authorization, then include it in the form body of each write.
 
 To import a post, submit `POST /api/v1/import` with the URL in `targets` and optionally set `reuse_active=true` to receive the existing job ID if an operator import of that URL is already pending or running. To add a watched feed, submit `POST /api/v1/watches` with `url`, `name`, optionally `initial_batch` (the first-check limit: default 10, maximum 3000) and optionally `author_id` to attach it to an archived artist account. The attachment groups feeds on that artist's page; posts the feed discovers keep the author from their own source metadata and are not reattributed. `GET /api/v1/watches` lists them with a `source` key (`pixiv`, `fanbox`, `pawchive`, `twitter`, `bluesky`, `danbooru` or `gelbooru`), the owning `author_id` and the latest job. Include the configured base path before `/api/v1`.
 
@@ -11,6 +61,8 @@ On this endpoint, `waiting` counts pending `import` jobs regardless of the list 
 `GET /api/v1/channels/{id}/edit` returns `channel.shuffle_queue`. Include `shuffle_queue=true` or `shuffle_queue=false` in the channel edit form to set [artist-based queue ordering](scheduling.md). Omitting the field leaves the current setting unchanged.
 
 `GET /api/v1/channels/{id}/edit` also returns `channel.adaptive_pacing`. Include `adaptive_pacing=true` or `adaptive_pacing=false` in the same form to set [queue-depth pacing](scheduling.md); omitting it leaves the setting unchanged.
+
+`GET /api/v1/channels/{id}/edit` also returns `channel.balance_queue` and `channel.auto_cover`, both `false` by default. Include `balance_queue=true` or `balance_queue=false` in the channel edit form to set [balanced queue selection](scheduling.md); include `auto_cover=true` or `auto_cover=false` to set [automatic cover ordering](scheduling.md). Omitting either field leaves the current setting unchanged. When both `balance_queue` and `shuffle_queue` are true, **Balance queue** wins in every selection path. The same flags are exposed on the queue page's `channel`, preview page's `channel`, and dashboard `channels` entries. Auto cover only reorders the outgoing gallery for planning and sending when the post has no saved `media_gallery_order`; the channel edit response does not change gallery order or revisions.
 
 Jobs, Import, the dashboard, and live job status include `related` navigation data: `channel` and `watch` are `{id, title}` or null, and `post_id` is the related saved-post ID or null. For a publish-item job, these can identify the channel and saved post before the job has a result. `payload` and the top-level `post_id` keep their existing meaning.
 
@@ -37,6 +89,46 @@ To fit an existing video for publishing, submit `POST /api/v1/posts/{post_id}/me
 The saved post response lists ZIP attachments in `gallery_archives` (`id`, `name`, `count`, and `hidden_count` for retained source entries). Each media item has `archive_ids`; a merged tile can reference more than one ZIP. To change visibility for a whole ZIP, send `action=hide_archive` or `action=restore_archive` to `POST /api/v1/posts/{post_id}/media` with `csrf`, `gallery_version`, and the opaque `archive_id` from that gallery response. This changes visibility for those entries, not the source archive or the files on disk.
 
 `GET /api/v1/posts?ai=yes` lists AI-generated posts; `ai=no` excludes them. Cards and post details expose `ai_generated`. For an identified artist, a post's `artist_tags` lists the shared tags, and tag provenance includes an `artist` flag. `POST /api/v1/posts/{post_id}/tags` with `csrf`, `action=replace_artist_tags`, and a comma-separated `tags` field replaces the artist's list. Submit an empty `tags` field to clear it.
+
+Post cards (`GET /api/v1/posts` and `GET /api/v1/posts/cards`, including an artist's saved cards) and the post detail response (`GET /api/v1/posts/{id}`) include `approval`: `null` until at least 10 manual review decisions are recorded, then `{ "score": 0–100, "sample_size": number }`. The estimate is computed from the decision log's archive-wide, author, source and effective-tag approval rates and is informational only; it never changes post state. Manual approve/reject transitions from the web, bot and CLI are recorded with their actor and the `manual` origin; unchanged verdicts and automatic hard-block rejections add no entry. No separate approval route is needed.
+
+### Rating suggestions
+
+`GET /api/v1/posts/{id}` includes `can_suggest_rating` and, when `[rating_suggestions] enabled = true`, `rating_suggestion` and `rating_job`. `rating_suggestion` is `null` when no check has completed, otherwise `{ "label": "sfw"|"questionable"|"explicit", "score", "scores": { "sfw", "questionable", "explicit" }, "model", "images": [1-based image positions], "stale", "created_at" }`. `rating_job` is the latest `suggest_rating` job view for the post, or `null`. The scores come from the strongest image result; `label` prefers the highest severity across analyzed still images, breaking ties by confidence and then earlier position; `images` are the analyzed positions with that label. Changing the artwork or source metadata makes `stale` true.
+
+`POST /api/v1/posts/{post_id}/rating-suggestion` requires `curate` and a form body with `csrf` and `action`:
+
+- `run` queues a `suggest_rating` job (`202` with `job_ids`; a duplicate active check returns `200` without creating another job). The worker analyzes up to 12 still images, skips videos and animated images, caches the result keyed by post fingerprint and model, and fails with a message if the detector is unreachable or rejects every image.
+- `apply` sets the post rating to the fresh suggestion via the regular rating update and clears it (`200`). A stale suggestion returns `400` and changes nothing. It never changes `nsfw_override`, post state, queue, or publication policy.
+- `dismiss` clears the stored suggestion without changing the post (`200`); it returns `400` when nothing is stored.
+
+Responses use the standard action result `{ "message", "job_ids", "location": "/posts/{id}" }`. Checking a post or dismissing its suggestion leaves the rating unchanged; only `apply` or a manual rating edit updates it. See [Rating suggestions](rating-suggestions.md).
+
+### Semantic search
+
+`GET /api/v1/posts` (and the post detail response `GET /api/v1/posts/{id}`) includes `embeddings_enabled`, which is true only when `[embeddings] enabled = true`. Both semantic read routes below require the `view` permission and use only the local loopback embedder and the archive's vector store; there are no external calls.
+
+`GET /api/v1/embeddings/search?q=...&limit=...` embeds the query text with the sidecar text tower and returns the nearest distinct saved posts ordered by cosine similarity (best first):
+
+```json
+{
+  "cards": [ /* same PostCard shape as GET /api/v1/posts cards */ ],
+  "model": "clip-vit-base-patch32",
+  "dimensions": 512
+}
+```
+
+`q` is required and non-empty after trimming. `limit` is optional, defaults to 24 and is capped at 50; zero or non-numeric values return `400`. Results use only vectors matching the model and dimensions in the sidecar's response, and multiple matching images of one post collapse to its best card. An empty `cards` list is a normal result when nothing matches yet.
+
+`GET /api/v1/posts/{id}/similar?limit=...` reads the sidecar health for the current model and dimensions, takes the post's first still image embedding in gallery order for that space, and returns the closest other saved posts, excluding the post itself:
+
+```json
+{ "cards": [ /* PostCard entries */ ], "indexed": true }
+```
+
+`limit` defaults to 12 and is capped at 50. If the post exists but has no embedding for the current model and dimension yet, the response is `200` with `{ "cards": [], "indexed": false }`; the post detail UI shows **Not indexed yet**. An unknown post returns `404`. After the sidecar's model or dimension changes, images re-embed in the background and old-space embeddings are never mixed into results.
+
+Both routes return `400` with `{ "error": "..." }` when embeddings are disabled (or the query is empty on search). If the sidecar is unreachable, times out or returns an invalid response, they return `503` with a clear `{ "error": "..." }` message. See [Semantic search](semantic-search.md).
 
 Recurring-media rules hide one exact file for one artist automatically. `POST /api/v1/recurring` takes `csrf`, `post_id`, and `blob_hash` (a 64-hex content hash present in that post) and records the rule for the post's author, hides the file in that author's existing and future posts, and suppresses its duplicate pairs. `DELETE /api/v1/recurring` takes `csrf`, `blob_hash`, and `author_id` to stop the rule (existing hides stay). `GET /api/v1/recurring` returns `{ "rules": [ { "blob_hash", "author_id", "author_name", "created_at", "thumb" } ] }`, where `thumb` says whether a thumbnail is on disk. The authenticated `GET /api/v1/duplicates` payload carries the same `recurring` list.
 

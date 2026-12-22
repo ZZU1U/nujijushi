@@ -1,5 +1,24 @@
-export interface Session { csrf: string }
-export interface ActionResult { location?: string; message: string; job_ids: number[] }
+import type { Permission, Principal } from './permissions'
+export type { Permission, Principal } from './permissions'
+
+export interface AccessPrincipal {
+  id: number
+  label: string
+  permissions: Permission[]
+  created_at: string
+  last_used_at: string | null
+  disabled: boolean
+  active_sessions: number
+}
+export interface AccessPage { principals: AccessPrincipal[] }
+export interface Session { csrf: string; principal: Principal }
+export interface ActionResult {
+  location?: string
+  message: string
+  job_ids: number[]
+  token?: string
+  principal?: AccessPrincipal
+}
 export type ActionFields = Record<string, string | number | boolean | null | undefined>
 export { action, api, expired, friendly, RequestError, setBearer } from './api/client'
 
@@ -30,15 +49,19 @@ export interface Job {
 
 export interface ChannelChoice { id: number; title: string }
 export interface CardTag { name: string; url: string }
+/** Deterministic estimate from recorded manual review decisions (0–100). */
+export interface ApprovalLikelihood { score: number; sample_size: number }
 export interface Card {
   id: number; source: string; title: string | null; rating: string; state: string; artist: string | null; artist_id?: number | null
   submitter: string | null; submitter_guest: boolean; media_count: number
   thumb: string | null; nsfw: boolean; snippet: string | null; pushed: number
   delivered: number; ai_generated: boolean
   queue_badges: { class: string; label: string; channel: string; channel_id: number }[]
-  tags: CardTag[]; imported: string; imported_at: string
+  tags: CardTag[]; approval: ApprovalLikelihood | null; imported: string; imported_at: string
 }
 export interface CardsPage { cards: Card[]; next_cursor: string | null }
+export interface EmbeddingSearchResults { cards: Card[]; model: string; dimensions: number }
+export interface SimilarPosts { cards: Card[]; indexed: boolean }
 export type ArtistArchiveView = 'saved' | 'sources'
 export interface ArtistAccount {
   id: number; name: string; source: string; source_id: string; url: string | null
@@ -101,7 +124,7 @@ export interface PostsPage extends CardsPage {
   total: number; page_number: number; page_count: number; per_page: number; page_sizes: number[]
   default_channel: number | null; grid_url: string; previous_page: string | null; next_page: string | null
   filters: PostFilters; sources: string[]; top_tags: { tag: string; count: number; url: string; active: boolean }[]
-  clear_tag_url: string; channels: ChannelChoice[]; states: string[]; setup: boolean
+  clear_tag_url: string; channels: ChannelChoice[]; states: string[]; setup: boolean; embeddings_enabled: boolean
 }
 export interface Tag { id: number; name: string }
 export interface TagMatch { name: string; count: number }
@@ -130,6 +153,11 @@ export interface TagSuggestion {
   character_tag_id: number | null; images: number[]
 }
 export interface TagSuggestions { job: Job; stale: boolean; suggestions: TagSuggestion[] }
+export interface RatingScores { sfw: number; questionable: number; explicit: number }
+export interface RatingSuggestion {
+  label: 'sfw' | 'questionable' | 'explicit'; score: number; scores: RatingScores
+  model: string; images: number[]; stale: boolean; created_at: string | null
+}
 export interface PostCaption {
   channel: string; tg_id: string; allowed: boolean; spoiler: boolean; eta?: string; eta_at?: string | null; eta_in?: string; tz: string
   caption: string; length: number; truncated: boolean; messages: number; verdict: string
@@ -140,7 +168,7 @@ export interface PostDelivery {
   url: string | null
 }
 export interface PostDetailPage {
-  open_section: string | null; guest_review: boolean; post: Post
+  open_section: string | null; guest_review: boolean; approval: ApprovalLikelihood | null; post: Post
   source_post_ids?: number[]
   submitter: { tg_id: number; label: string; admin: boolean } | null
   media_total: string; media: Media[]; can_merge: boolean; has_media_tools: boolean
@@ -148,7 +176,10 @@ export interface PostDetailPage {
   merge_job: Job | null; gallery_version: string; outgoing_count: number
   deliveries: { channel_id: number; channel: string; url: string }[]
   queues: PostDelivery[]
-  tag_review: TagSuggestions | null; can_suggest_tags: boolean; captions: PostCaption[]
+  tag_review: TagSuggestions | null; can_suggest_tags: boolean
+  rating_suggestion: RatingSuggestion | null; rating_job: Job | null; can_suggest_rating: boolean
+  embeddings_enabled: boolean
+  captions: PostCaption[]
   default_channel: number | null; ratings: string[]; states: string[]; channels: ChannelChoice[]
 }
 export interface PostDeletePage { id: number; title: string | null; imported_at: string; sending: boolean }
@@ -199,7 +230,9 @@ export interface ChannelSummary extends ChannelChoice {
   tg_id: string; queued: number; interval: number; nsfw_policy: string; paused: boolean; enabled: boolean
   next: string; next_at: string | null; tz: string
 }
-export interface DashboardChannel extends ChannelSummary { publishing: boolean; failures: number; reason: string | null }
+export interface DashboardChannel extends ChannelSummary {
+  balance_queue: boolean; auto_cover: boolean; publishing: boolean; failures: number; reason: string | null
+}
 export interface Scheduler { last_tick: string | null; age_secs: number | null; age: string; stale: boolean }
 export interface SetupStep { title: string; detail: string; done: boolean; href: string | null; action: string }
 export interface DashboardPage {
@@ -213,11 +246,11 @@ export interface ChannelSummaryRow extends ChannelSummary {
   alias: string; discovered: boolean; tag_style: string; attribution: string; active: string
 }
 export interface ChannelsPage { channels: ChannelSummaryRow[]; timezones: string[]; templates: string[] }
-export interface ChannelTarget extends ChannelChoice { tg_id: string; tz: string }
+export interface ChannelTarget extends ChannelChoice { tg_id: string; tz: string; balance_queue: boolean; auto_cover: boolean }
 export interface ChannelConfig extends ChannelTarget {
   alias: string; discovered: boolean; enabled: boolean; interval_minutes: number; active_from: string
   active_to: string; tz: string; daily_cap: number; jitter_secs: number | null; artist_cooldown: number | null
-  shuffle_queue: boolean; adaptive_pacing: boolean
+  shuffle_queue: boolean; adaptive_pacing: boolean; balance_queue: boolean; auto_cover: boolean
   nsfw_policy: string; min_media: number; blocked_tags: string; required_tags: string; tag_style: string
   max_tags: number; attribution: string; parse_mode: string; template_name: string; template: string | null
   silent: boolean; protect: boolean; include_source_tag: boolean; paused: boolean; failures: number

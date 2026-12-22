@@ -1,4 +1,4 @@
-export { Actions, useActions, type PageActions } from './context'
+export { Actions, useActions, useCan, useIsOwner, usePrincipal, type PageActions } from './context'
 export { text, capitalize, listKey, externalUrl } from './utils'
 export { CaptionPreview } from './components/CaptionPreview'
 export { JobBar, JobProgress, JobState, useJob } from './components/JobProgress'

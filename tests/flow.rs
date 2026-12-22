@@ -1698,3 +1698,576 @@ async fn a_paused_channel_projects_nothing() {
         .unwrap();
     assert!(plan.is_empty());
 }
+
+#[tokio::test]
+async fn balanced_queue_puts_pinned_first_then_avoids_last_artist_and_falls_back() {
+    use nujijushi::db::{channels, queue};
+    use nujijushi::tg::publish::{preview_channel, project_queue};
+
+    let h = harness(MockTransport::new());
+    let mut channel = h.add_channel(NsfwPolicy::Allow).await;
+    channel.balance_queue = true;
+    channel.artist_cooldown = 0;
+    let stored_channel = channel.clone();
+    h.state
+        .db
+        .call(move |conn| channels::update(conn, &stored_channel))
+        .await
+        .unwrap();
+
+    let seed_post = h
+        .add_post("seed", 1, false, &["original"], Rating::Sfw)
+        .await;
+    h.queue(seed_post, &channel).await;
+    let first = publish_channel(&h.state, &channel, false, true)
+        .await
+        .unwrap();
+    assert!(matches!(first, PublishOutcome::Published { post_id, .. } if post_id == seed_post));
+
+    let pin = h
+        .add_post("pin", 1, false, &["original"], Rating::Sfw)
+        .await;
+    let a2 = h.add_post("a2", 1, false, &["sunset"], Rating::Sfw).await;
+    let b1 = h.add_post("b1", 1, false, &["forest"], Rating::Sfw).await;
+    // Pin and a2 belong to the artist who just sent; b1 is another artist.
+    let same_author = vec![pin, a2];
+    h.state
+        .db
+        .call(move |conn| {
+            for id in same_author {
+                conn.execute(
+                    "UPDATE posts SET author_id = (SELECT author_id FROM posts WHERE id = ?1)
+                     WHERE id = ?2",
+                    [seed_post, id],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for post in [pin, a2, b1] {
+        h.queue(post, &channel).await;
+    }
+    let pin_queue = queue_id_for(&h, &channel, pin).await;
+    let a2_queue = queue_id_for(&h, &channel, a2).await;
+    h.state
+        .db
+        .with(|conn| {
+            queue::set_pinned(conn, pin_queue, true)?;
+            queue::set_priority(conn, a2_queue, 100)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let projected: Vec<i64> = project_queue(&h.state, &channel, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.post_id)
+        .collect();
+    assert_eq!(
+        projected,
+        vec![pin, b1, a2],
+        "pinned first, then the other artist, then the fallback"
+    );
+    let previews = preview_channel(&h.state, &channel, 3).await.unwrap();
+    assert_eq!(
+        previews.iter().map(|item| item.post_id).collect::<Vec<_>>(),
+        projected
+    );
+
+    for expected in [pin, b1, a2] {
+        let outcome = publish_channel(&h.state, &channel, false, true)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, PublishOutcome::Published { post_id, .. } if post_id == expected),
+            "expected post {expected}, got {outcome:?}"
+        );
+    }
+    let sent = h
+        .queue_state(&channel)
+        .await
+        .iter()
+        .filter(|(state, _)| *state == QueueState::Sent)
+        .count();
+    assert_eq!(sent, 4);
+}
+
+#[tokio::test]
+async fn balanced_queue_preview_uses_rarity_weighted_tags_and_stays_seeded() {
+    use nujijushi::db::{channels, media_merges, queue as queue_db};
+    use nujijushi::queue::{Candidate, Selection};
+    use nujijushi::tg::publish::project_queue;
+
+    let h = harness(MockTransport::new());
+    let mut channel = h.add_channel(NsfwPolicy::Allow).await;
+    channel.balance_queue = true;
+    channel.shuffle_queue = true; // balance wins when both switches are on
+    channel.artist_cooldown = 0;
+    let stored_channel = channel.clone();
+    h.state
+        .db
+        .call(move |conn| channels::update(conn, &stored_channel))
+        .await
+        .unwrap();
+
+    let seed_post = h
+        .add_post("seed", 1, false, &["original", "sunset"], Rating::Sfw)
+        .await;
+    h.queue(seed_post, &channel).await;
+    let first = publish_channel(&h.state, &channel, false, true)
+        .await
+        .unwrap();
+    assert!(matches!(first, PublishOutcome::Published { post_id, .. } if post_id == seed_post));
+
+    let mut ids = Vec::new();
+    for label in ["ubiq", "distinct", "fresh", "old", "hot"] {
+        let tags: &[&str] = match label {
+            "ubiq" => &["original", "landscape"],
+            "distinct" => &["sunset"],
+            "fresh" => &["forest"],
+            "old" => &["ocean"],
+            "hot" => &["original"],
+            _ => &[],
+        };
+        let post = h.add_post(label, 1, false, tags, Rating::Sfw).await;
+        h.queue(post, &channel).await;
+        ids.push(post);
+        let queue_id = queue_id_for(&h, &channel, post).await;
+        let priority = match label {
+            "hot" => 50,
+            "ubiq" | "distinct" => 5,
+            _ => 0,
+        };
+        h.state
+            .db
+            .call(move |conn| {
+                queue_db::set_priority(conn, queue_id, priority)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    let fresh_queue = queue_id_for(&h, &channel, ids[2]).await;
+    let old_queue = queue_id_for(&h, &channel, ids[3]).await;
+    let fresh_at = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+    let old_at = (chrono::Utc::now() - chrono::Duration::days(5)).to_rfc3339();
+    h.state
+        .db
+        .with(|conn| {
+            conn.execute(
+                "UPDATE queue SET added_at = ?1 WHERE id = ?2",
+                nujijushi::params![fresh_at, fresh_queue],
+            )?;
+            conn.execute(
+                "UPDATE queue SET added_at = ?1 WHERE id = ?2",
+                nujijushi::params![old_at, old_queue],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let queue_items = h
+        .state
+        .db
+        .with(|conn| queue_db::list(conn, channel.id, &[QueueState::Queued], 200))
+        .unwrap();
+    let post_ids: Vec<i64> = queue_items.iter().map(|item| item.post_id).collect();
+    let posts = h
+        .state
+        .db
+        .with(|conn| media_merges::outgoing_posts(conn, &post_ids))
+        .unwrap();
+    let (recent_authors, recent_tags) = h
+        .state
+        .db
+        .with(|conn| {
+            Ok((
+                queue_db::recent_authors(conn, channel.id, 1)?,
+                queue_db::recent_tags(conn, channel.id, 3)?,
+            ))
+        })
+        .unwrap();
+    let snapshot: Vec<Candidate> = queue_items
+        .iter()
+        .map(|item| {
+            let post = &posts[&item.post_id];
+            Candidate {
+                queue_id: item.id,
+                post_id: item.post_id,
+                author_id: post.author.as_ref().map(|author| author.id),
+                tags: post.tags.clone(),
+                priority: item.priority,
+                pinned: item.pinned,
+                added_at: item.added_at,
+            }
+        })
+        .collect();
+    let seed = channel.id as u64 ^ 0x5eed;
+    let balanced = Selection::default()
+        .with_cooldown(0)
+        .with_balanced(true)
+        .with_history(recent_authors.clone(), recent_tags.clone())
+        .simulate(&snapshot, seed, snapshot.len());
+    let legacy = Selection::default()
+        .with_cooldown(0)
+        .with_balanced(false)
+        .with_history(recent_authors, recent_tags)
+        .simulate(&snapshot, seed, snapshot.len());
+    let actual: Vec<i64> = project_queue(&h.state, &channel, 20)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.queue_id)
+        .collect();
+    assert_ne!(
+        balanced, legacy,
+        "fixture must distinguish balanced from legacy selection"
+    );
+    assert_eq!(actual, balanced);
+}
+
+#[tokio::test]
+async fn balanced_flush_keeps_pinned_first_and_alternates_artists_with_fallback() {
+    use nujijushi::db::{channels, queue as queue_db};
+    use nujijushi::tg::publish::flush_channel;
+
+    let h = harness(MockTransport::new());
+    let mut channel = h.add_channel(NsfwPolicy::Allow).await;
+    channel.balance_queue = true;
+    channel.shuffle_queue = true; // balance wins
+    let stored_channel = channel.clone();
+    h.state
+        .db
+        .call(move |conn| channels::update(conn, &stored_channel))
+        .await
+        .unwrap();
+
+    let a_pin = h
+        .add_post("a-pin", 1, false, &["original"], Rating::Sfw)
+        .await;
+    let a1 = h.add_post("a1", 1, false, &["sunset"], Rating::Sfw).await;
+    let a2 = h.add_post("a2", 1, false, &["original"], Rating::Sfw).await;
+    let b1 = h.add_post("b1", 1, false, &["forest"], Rating::Sfw).await;
+    let b2 = h.add_post("b2", 1, false, &["ocean"], Rating::Sfw).await;
+    for (keeper, group) in [(a_pin, vec![a_pin, a1, a2]), (b1, vec![b1, b2])] {
+        h.state
+            .db
+            .call(move |conn| {
+                for id in group {
+                    conn.execute(
+                        "UPDATE posts SET author_id = (SELECT author_id FROM posts WHERE id = ?1)
+                         WHERE id = ?2",
+                        [keeper, id],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    for post in [a_pin, a1, a2, b1, b2] {
+        h.queue(post, &channel).await;
+    }
+    let pin_queue = queue_id_for(&h, &channel, a_pin).await;
+    h.state
+        .db
+        .with(|conn| queue_db::set_pinned(conn, pin_queue, true))
+        .unwrap();
+
+    let report = flush_channel(&h.state, channel.id, None).await.unwrap();
+    assert_eq!(report.describe(), "5 published · 0 skipped");
+    let delivered: Vec<i64> = h
+        .state
+        .db
+        .with(|conn| {
+            conn.prepare("SELECT post_id FROM sends WHERE ok = 1 ORDER BY id")?
+                .query_map([], |row| row.get(0))?
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(delivered[0], a_pin, "pinned post goes first");
+    assert_eq!(delivered.len(), 5);
+    let author_of = |post: i64| if post == b1 || post == b2 { 2 } else { 1 };
+    for pair in delivered[1..].windows(2) {
+        assert_ne!(
+            author_of(pair[0]),
+            author_of(pair[1]),
+            "balanced flush alternates artists where possible: {delivered:?}"
+        );
+    }
+}
+
+async fn add_media_post(harness: &Harness, label: &str, specs: &[(u32, u32, bool)]) -> i64 {
+    let mut post = NormalizedPost::new("pixiv", label);
+    post.url = Some(format!("https://www.pixiv.net/artworks/{label}"));
+    post.title = Some(format!("Artwork {label}"));
+    post.rating = Rating::Sfw;
+    post.tags = vec!["original".into()];
+    post.author = Some(PostAuthor {
+        source_id: format!("artist-{label}"),
+        name: Some("Test Artist".into()),
+        handle: Some("tester".into()),
+        url: None,
+    });
+    let media: Vec<NewMedia> = specs
+        .iter()
+        .enumerate()
+        .map(|(index, (width, height, is_video))| {
+            let ext = if *is_video { "mp4" } else { "png" };
+            let bytes = format!("{label}-{index}").into_bytes();
+            let ingested = harness.state.blobs.ingest_bytes(&bytes, ext).unwrap();
+            NewMedia {
+                blob_hash: ingested.hash,
+                ext: ext.into(),
+                mime: None,
+                width: Some(*width),
+                height: Some(*height),
+                bytes: ingested.bytes,
+                is_video: *is_video,
+                poster_hash: None,
+                sensitive: false,
+                meta_json: None,
+            }
+        })
+        .collect();
+    let (post_id, _) = harness
+        .state
+        .db
+        .call(move |conn| nujijushi::db::posts::upsert(conn, &post, &media))
+        .await
+        .unwrap();
+    post_id
+}
+
+#[tokio::test]
+async fn auto_cover_orders_plans_previews_and_sends_but_respects_manual_order() {
+    use nujijushi::db::{channels, media_merges, mirrors, posts};
+    use nujijushi::media::cover;
+    use nujijushi::tg::publish::{preview_channel, preview_template};
+
+    let h = harness(MockTransport::new());
+    let mut channel = h.add_channel(NsfwPolicy::Allow).await;
+    channel.auto_cover = true;
+    let stored_channel = channel.clone();
+    h.state
+        .db
+        .call(move |conn| channels::update(conn, &stored_channel))
+        .await
+        .unwrap();
+
+    // 0 portrait, 1 landscape, 2 video, 3 large landscape, 4 square
+    let specs = [
+        (600, 900, false),
+        (800, 600, false),
+        (4000, 3000, true),
+        (1600, 1200, false),
+        (1000, 1000, false),
+    ];
+    let post = add_media_post(&h, "cover", &specs).await;
+    h.queue(post, &channel).await;
+    let queue_id = queue_id_for(&h, &channel, post).await;
+    let original = h.state.db.with(|conn| posts::get(conn, post)).unwrap();
+    let expected_media = cover::sort_media(&original.media);
+    let expected_paths: Vec<_> = expected_media
+        .iter()
+        .map(|media| h.state.blobs.path_for(&media.blob_hash, &media.ext))
+        .collect();
+    let expected_hashes: Vec<_> = expected_media
+        .iter()
+        .map(|media| media.blob_hash.clone())
+        .collect();
+
+    let revision = h
+        .state
+        .db
+        .with(|conn| media_merges::current_revision(conn, post))
+        .unwrap();
+    h.state
+        .db
+        .with(|conn| mirrors::enqueue(conn, post, "local"))
+        .unwrap();
+    let mirror_rows = |post_id: i64| -> Vec<(String, String, String, i64)> {
+        h.state
+            .db
+            .with(|conn| {
+                conn.prepare(
+                    "SELECT sink, state, updated_at, attempts FROM mirrors
+                     WHERE post_id = ?1 ORDER BY sink",
+                )?
+                .query_map([post_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+    };
+    let archive_before: Vec<_> = original
+        .media
+        .iter()
+        .map(|media| (media.id, media.blob_hash.clone()))
+        .collect();
+    let mirrors_before = mirror_rows(post);
+
+    let outcome = nujijushi::tg::publish::publish_item(&h.state, queue_id, true)
+        .await
+        .unwrap();
+    let plan = match outcome {
+        PublishOutcome::DryRun(plan) => plan,
+        other => panic!("expected dry run, got {other:?}"),
+    };
+    let planned_paths: Vec<_> = plan
+        .messages
+        .iter()
+        .flat_map(|message| message.media.iter().map(|media| media.path.clone()))
+        .collect();
+    assert_eq!(planned_paths, expected_paths);
+    assert_eq!(
+        plan.post
+            .media
+            .iter()
+            .map(|media| media.blob_hash.clone())
+            .collect::<Vec<_>>(),
+        expected_hashes
+    );
+
+    let preview = preview_channel(&h.state, &channel, 1).await.unwrap();
+    assert_eq!(preview[0].thumbs, expected_hashes[..4].to_vec());
+    let template = preview_template(&h.state, &channel).await.unwrap();
+    assert!(template.queued);
+    assert_eq!(template.messages, plan.messages.len());
+
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| media_merges::current_revision(conn, post))
+            .unwrap(),
+        revision,
+        "auto cover leaves the gallery revision unchanged"
+    );
+    assert!(
+        !h.state
+            .db
+            .with(|conn| media_merges::has_gallery_order(conn, post))
+            .unwrap()
+    );
+    let after_media = h.state.db.with(|conn| posts::get(conn, post)).unwrap();
+    assert_eq!(
+        after_media
+            .media
+            .iter()
+            .map(|media| (media.id, media.blob_hash.clone()))
+            .collect::<Vec<_>>(),
+        archive_before
+    );
+    assert_eq!(mirror_rows(post), mirrors_before);
+
+    let published = publish_channel(&h.state, &channel, false, true)
+        .await
+        .unwrap();
+    assert!(matches!(published, PublishOutcome::Published { post_id, .. } if post_id == post));
+    let sent_paths: Vec<_> = h
+        .mock
+        .sends()
+        .iter()
+        .flat_map(|send| send.media.iter().map(|media| media.path.clone()))
+        .collect();
+    assert_eq!(sent_paths, expected_paths);
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| media_merges::current_revision(conn, post))
+            .unwrap(),
+        revision
+    );
+    assert_eq!(mirror_rows(post), mirrors_before);
+
+    // A saved manual gallery order always wins over automatic cover ordering.
+    let manual_post = add_media_post(&h, "manual", &specs).await;
+    h.queue(manual_post, &channel).await;
+    let manual_queue = queue_id_for(&h, &channel, manual_post).await;
+    let manual_original = h
+        .state
+        .db
+        .with(|conn| posts::get(conn, manual_post))
+        .unwrap();
+    let manual_order: Vec<i64> = manual_original
+        .media
+        .iter()
+        .rev()
+        .map(|media| media.id)
+        .collect();
+    let manual_version = h
+        .state
+        .db
+        .with(|conn| media_merges::current_revision(conn, manual_post))
+        .unwrap();
+    h.state
+        .db
+        .with(|conn| media_merges::reorder(conn, manual_post, &manual_order, &manual_version))
+        .unwrap();
+    assert!(
+        h.state
+            .db
+            .with(|conn| media_merges::has_gallery_order(conn, manual_post))
+            .unwrap()
+    );
+    let manual_sorted = h
+        .state
+        .db
+        .with(|conn| posts::get(conn, manual_post))
+        .unwrap()
+        .media;
+    let manual_paths: Vec<_> = manual_sorted
+        .iter()
+        .map(|media| h.state.blobs.path_for(&media.blob_hash, &media.ext))
+        .collect();
+    let manual_hashes: Vec<_> = manual_sorted
+        .iter()
+        .map(|media| media.blob_hash.clone())
+        .collect();
+    let manual_revision = h
+        .state
+        .db
+        .with(|conn| media_merges::current_revision(conn, manual_post))
+        .unwrap();
+    let manual_mirrors = mirror_rows(manual_post);
+
+    let manual_outcome = nujijushi::tg::publish::publish_item(&h.state, manual_queue, true)
+        .await
+        .unwrap();
+    let manual_plan = match manual_outcome {
+        PublishOutcome::DryRun(plan) => plan,
+        other => panic!("expected dry run, got {other:?}"),
+    };
+    let manual_planned: Vec<_> = manual_plan
+        .messages
+        .iter()
+        .flat_map(|message| message.media.iter().map(|media| media.path.clone()))
+        .collect();
+    assert_eq!(manual_planned, manual_paths, "manual order wins");
+    assert_ne!(manual_planned, expected_paths);
+    let manual_preview = preview_channel(&h.state, &channel, 1).await.unwrap();
+    assert_eq!(manual_preview[0].thumbs, manual_hashes[..4].to_vec());
+    let sent_before = h.mock.sends().len();
+    let manual_sent = nujijushi::tg::publish::publish_item(&h.state, manual_queue, false)
+        .await
+        .unwrap();
+    assert!(
+        matches!(manual_sent, PublishOutcome::Published { post_id, .. } if post_id == manual_post)
+    );
+    let manual_sent_paths: Vec<_> = h.mock.sends()[sent_before..]
+        .iter()
+        .flat_map(|send| send.media.iter().map(|media| media.path.clone()))
+        .collect();
+    assert_eq!(manual_sent_paths, manual_paths);
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| media_merges::current_revision(conn, manual_post))
+            .unwrap(),
+        manual_revision
+    );
+    assert_eq!(mirror_rows(manual_post), manual_mirrors);
+}

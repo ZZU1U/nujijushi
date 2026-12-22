@@ -2,7 +2,7 @@
 
 Open [http://127.0.0.1:8788/](http://127.0.0.1:8788/) on the computer running nujijushi, or use your [SSH tunnel](../operating/docker.md#start-and-check-the-ui). Sign in with the UI token from `init`. New here? [Import a folder](../getting-started/quickstart.md#import-a-folder) or [see the screenshots](https://zx.ugo.si/nuji/#screenshots).
 
-Both `nujijushi serve` and `nujijushi run` start the UI. Only `run` starts the posting scheduler. The browser exchanges the token (`[web] token`) for an HttpOnly cookie; forms carry a CSRF token. Binding to a non-loopback address logs a warning. The UI follows your browser's light or dark preference.
+Both `nujijushi serve` and `nujijushi run` start the UI. Only `run` starts the posting scheduler. The browser exchanges a token for an HttpOnly cookie; forms carry a CSRF token. The [`[web] token` is the owner token](../operating/access.md); the owner can also create [named admins with scoped permissions](../operating/access.md#named-admins). Binding to a non-loopback address logs a warning. The UI follows your browser's light or dark preference.
 
 Before upgrading an existing archive, stop older nujijushi workers and take a full backup. For SQLite, use `nujijushi export --with-media --out <backup-directory>`. For a [server database](../operating/database.md#what-changes-with-a-server-backend), save the archive directory and dump the database separately. The new binary applies pending migrations when it opens the archive.
 
@@ -17,7 +17,8 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). On s
 | [Channels](#channel-activity) | Add or remove channels, edit their schedules, preview captions and check send activity. Open the [queue](#queue-projection-and-previews) to pin, skip, requeue or remove posts and preview upcoming slots with thumbnails. |
 | [Import](#importing) | Save links or folders. Optionally add the new posts to a channel queue. |
 | [Artists](#artists) | Browse linked accounts, saved posts, source records and watched feeds, including sources without an artist. |
-| [Users](#users-and-quotas) | Find a user and check today's guest quotas. |
+| [Access](#admin-access-and-permissions) | Owner only: create named admins with selected permissions, show each token once, and disable, enable or revoke sessions. |
+| [Users](#users-and-quotas) | Owner only: find a Telegram user and check today's guest quotas or change the bot role. |
 | [Settings](#settings) | Change defaults and browser preferences, manage storage and check system status. |
 | [Jobs](#jobs) | Filter background work by type or state, look up job types and check for new jobs. |
 
@@ -37,15 +38,21 @@ When you add a channel or change its Telegram channel in the UI, it verifies tha
 
 Opening the channel editor does not contact Telegram. If there is no eligible queued post for its caption preview, it uses a sample post instead. A caption template error appears in the preview panel; you can still edit and save a corrected template.
 
+Channel settings include **Balance queue** and **Auto cover** switches, both off by default. Turning on **Balance queue** clears and disables **Shuffle queue by artist** and shows a hint that balance replaces shuffle; the queue page shows a **Balance queue** badge. Balanced sends avoid the last artist while another is waiting and favor priority, wait time, and fresh tags. **Auto cover** puts the best-looking outgoing image first (stills before videos, landscape or square before portrait, larger images before smaller) unless the post has a saved manual artwork order. See [Scheduling](scheduling.md) for both selectors and the preview behavior.
+
 ## Posts grid
 
 On **Posts**, filters apply as you change them and more cards load as you scroll. **Not queued** shows new and approved artwork that has no queue assignment or recorded delivery. Type in **Search tags** to find matching archive tags, with the most-used matches first; picking one adds a removable chip. Up to eight tags combine with AND, so every result matches all of them. Open **Tags** to browse popular tags and the active filter. Use **Settings → Default queue channel** to preselect a channel for web queue actions.
+
+When `[embeddings]` is enabled, a **Semantic search** control appears below the Posts toolbar. Describe the artwork or mood and choose **Search by meaning** to list the closest saved posts as normal cards, best match first. **Clear semantic search** restores the regular grid, tag filters and pagination; changing a normal filter also returns to the filtered grid. See [Semantic search](semantic-search.md).
 
 The card's **AI** capsule slot identifies posts with the `ai_generated` tag; the capsule also carries state, Sent and NSFW. Use the AI artwork filter to see only those posts or hide them. The filter doesn't change the archive or anyone else's view.
 
 Click a post card to select it, click its post number to open it, or click a channel badge to go straight to that channel's queue. **Select all loaded** selects the cards currently on screen and in the loaded feed. Changing a filter or opening another page clears the selection, so the next bulk action only uses what you picked in the current view.
 
 Sent and rejected posts are hidden by default. Use `?sent=all` and `?state=all` to include them. Cards show the post state and identify guest submitters.
+
+Where there is enough review history, post cards and the post page show an **approval likelihood** estimate, such as "Approval likelihood 74% · based on 32 decisions". It combines the archive-wide approval rate with the post's author, source and effective tags, and needs at least 10 recorded manual approve/reject decisions before it appears. Until then the post page says "Not enough history yet" and cards omit the line. The meter is informational only: it never approves, rejects or queues a post. Manual approve/reject decisions from the web (including bulk actions), Telegram bot and CLI are recorded with the acting principal; repeated verdicts and automatic hard-block rejections are not logged.
 
 Open **Artist archive** on a post with an identified artist. **Saved posts** includes sent and rejected entries, which the main grid hides by default, and has its own search, tag and **Filters** row. **Source archive** lists captured source records separately, including ones without a saved post.
 
@@ -137,9 +144,17 @@ Job rows on **Jobs**, **Import**, and the dashboard's recent jobs show **Elapsed
 
 Open a channel's editor and choose **Remove channel…**. The confirmation lists the queue entries and send records that will be removed; archived posts and media stay. Removal is refused while a send is in flight. Use **Disable** on the editor to keep the channel but stop scheduling instead.
 
+## Admin access and permissions
+
+**Access** is visible only to the owner token. Use **Create admin** to enter a label and tick independent permissions (**View**, **Import**, **Curate**, **Queue**, **Publish**, **Channels**, **Storage**, **Settings**). The new token appears once in a **Shown once** panel with a **Copy token** button and a warning; it is not stored in plaintext and cannot be shown again. Save it before dismissing the panel.
+
+The **Named admins** table shows permissions, status, active sessions, creation time and last use. **Disable** stops existing sign-ins and bearer use immediately; **Enable** lets the token sign in again without restoring old sessions; **Revoke sessions** signs the admin out of its browser sessions. The owner token itself is never listed or manageable there. See [Admin access](../operating/access.md) for the full permission matrix and limits.
+
+The desktop admin adapts to the signed-in principal. Named admins see only navigation entries and screens their permissions allow, owner-only **Access** and **Users** links are hidden, and opening a blocked screen shows a clear **Access denied** message. Action controls that need a missing permission render read-only with disabled buttons and a note explaining which permission is required. The server enforces the same rules, so scripts and direct API calls cannot bypass the UI. Telegram bot roles and the [mobile app](mobile-app.md) keep their existing behavior.
+
 ## Users and quotas
 
-**Users** shows the effective role and today's guest quota usage against `[access] import_quota_per_day` and `queue_quota_per_day`. Config admins and DB admins are exempt; a config-managed admin row shows **Managed in config** instead of role buttons. The **today (UTC)** counters reset at UTC midnight, matching the bot's quota check. Type in the search box to filter by display name, handle, numeric Telegram id or role.
+**Users** is owner-only and shows the effective Telegram role and today's guest quota usage against `[access] import_quota_per_day` and `queue_quota_per_day`. Config admins and DB admins are exempt; a config-managed admin row shows **Managed in config** instead of role buttons. The **today (UTC)** counters reset at UTC midnight, matching the bot's quota check. Type in the search box to filter by display name, handle, numeric Telegram id or role. Named admins are managed under **Access**, not here.
 
 ## Channel activity
 
@@ -149,7 +164,7 @@ The bottom of a channel's editor summarizes successful and failed sends over the
 
 **Publishing activity** in a channel queue separates the latest Telegram send attempt from the recent publish and flush jobs. Look at the send attempt to see whether delivery was **Sent**, **Failed**, or **Delivery unconfirmed**; a **Finished** job does not necessarily mean a post was sent. A running flush shows how many posts it has processed. Hover, focus or tap an error to see its full message.
 
-The queue's **Order** column is the scheduler's projected pick order; **Est.** is the time at that pick if nobody interferes. The actual draw is fresh at send time. Queue, preview, caption and channel-activity times use the channel's timezone; the queue's **Added** column is your local time. Times use a 24-hour clock. Long queues scroll with the page rather than inside a fixed-height box. The next-slots preview includes the first four outgoing artwork thumbnails per slot, with the NSFW reveal treatment.
+The queue's **Order** column is the scheduler's projected pick order; **Est.** is the time at that pick if nobody interferes. The actual draw is fresh at send time. When **Balance queue** is on, the projected order uses the balanced selector and the queue page marks it with a **Balance queue** badge; **Auto cover** changes the outgoing order and the first artwork thumbnails shown for a slot. Queue, preview, caption and channel-activity times use the channel's timezone; the queue's **Added** column is your local time. Times use a 24-hour clock. Long queues scroll with the page rather than inside a fixed-height box. The next-slots preview includes the first four outgoing artwork thumbnails per slot, with the NSFW reveal treatment.
 
 ## System status
 
@@ -165,6 +180,10 @@ Use **Add a tag** to pick a matching archive tag or enter a new one. Remove sour
 
 Use **Mark as AI-generated** on a single post, or add `ai_generated` under **Artist tags** if the artist consistently publishes AI-generated work. Artist tags can include any archive tag. They apply immediately to existing and future posts from every linked account in the artist's group, not to accounts with the same name elsewhere. To stop inheriting a tag, remove it from **Artist tags** and save; source and manual copies of the tag are unaffected. A post-level removal doesn't remove a tag it still inherits from the artist.
 
+When `[rating_suggestions]` is enabled, a **Rating suggestion** area appears under **Post details** next to **Rating** and **Sensitivity**. Choose **Run check** to queue a local detector job. The result shows the suggested label, confidence, band scores, model, and evidence image links. It is advisory only: **Apply as rating** updates the Rating field and clears the suggestion, while **Dismiss** clears it without changing the post. A notice marks suggestions stale after artwork or source changes. See [Rating suggestions](rating-suggestions.md).
+
+When `[embeddings]` is enabled, the post page also shows **More like this** below the gallery and details on desktop and in the mobile app. It lists up to six similar saved posts as normal cards based on the post's first still image embedding, excluding the post itself. Before that image has been embedded it shows **Not indexed yet**. See [Semantic search](semantic-search.md#more-like-this).
+
 **Caption previews** refresh after post details or tag changes are saved. Each preview uses the channel's template and tag settings.
 
 Compressing an image and fitting it to Telegram is covered under [Telegram limits](telegram-limits.md#compressing-after-import).
@@ -175,7 +194,7 @@ On a wide desktop window, a long gallery starts beside the editor and expands in
 
 Use the crossed-out eye below an artwork tile to exclude it from outgoing copies. Hidden artwork stays in the archive gallery, dimmed and marked **Hidden from outgoing copies**, even when it is stored remotely. Use the eye in the same spot to include it again.
 
-Drag artwork tiles to reorder them, or use the left and right arrows in a tile's corner menu to move it earlier or later. The saved order applies to future Telegram sends, mirrors, and share exports. **Posted on Telegram** links to the latest confirmed delivery in each channel.
+Drag artwork tiles to reorder them, or use the left and right arrows in a tile's corner menu to move it earlier or later. The saved order applies to future Telegram sends, mirrors, and share exports, and it wins over a channel's **Auto cover** setting. Auto cover only reorders that channel's outgoing gallery when no manual order is saved. **Posted on Telegram** links to the latest confirmed delivery in each channel.
 
 Use **Include in merge** in the corner menu to select still images of the same height, then choose **Merge side by side** above the gallery. **Undo merge** restores the source panels. Re-imports preserve the order and visibility of matching images and retain a merge when every source panel is still present.
 
@@ -203,7 +222,7 @@ The request queues a background job. Open **jobs** to see progress or retry a fa
 
 Open a channel's **queue**, choose **Flush queue**, and confirm the Telegram channel. The queue page shows the background job and its progress. From the CLI, run `nujijushi flush --channel <alias>` and wait for the result.
 
-The flush takes the items already queued when it starts and publishes them one after another. Pinned items go first, then higher priority, then oldest first. If the channel has [**Shuffle queue by artist**](scheduling.md) on, the flush also prefers switching artists between unpinned posts. The flush bypasses the interval, active hours, daily cap, and the channel's paused or disabled schedule. Channel content policy still applies. Held previews and unconfirmed deliveries require their usual review.
+The flush takes the items already queued when it starts and publishes them one after another. Pinned items go first, then higher priority, then oldest first. If the channel has [**Balance queue**](scheduling.md) on, the flush picks each next post with the balanced selector and updates its recent-artist and tag history as posts succeed; skipped items do not count as sent. Otherwise, if **Shuffle queue by artist** is on, the flush prefers switching artists between unpinned posts. **Auto cover** applies to each flushed post's outgoing gallery unless it has a saved manual order. The flush bypasses the interval, active hours, daily cap, and the channel's paused or disabled schedule. Channel content policy still applies. Held previews and unconfirmed deliveries require their usual review.
 
 The flush stops on a send failure after the usual Telegram retries. The queue retains the remaining posts. A partial delivery stays unconfirmed. Successful sends advance the next scheduled slot as usual, and posts queued after the flush starts wait for a regular slot or another manual action. If a publish is already in progress when the flush tries to start, let it finish and try again.
 

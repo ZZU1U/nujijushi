@@ -215,7 +215,7 @@ pub(crate) fn related(conn: &Connection, jobs: &[Job]) -> Result<HashMap<i64, Jo
             WHEN 'import_queue' THEN j.import_channel END
             AND julianday(c.created_at) <= julianday(j.created_at)
          LEFT JOIN posts p ON p.id = COALESCE(j.post_id, q.post_id,
-            CASE WHEN j.kind = 'suggest_tags' THEN j.number END)
+            CASE WHEN j.kind IN ('suggest_tags', 'suggest_rating') THEN j.number END)
             AND julianday(p.imported_at) <= julianday(COALESCE(j.finished_at, j.updated_at))
          LEFT JOIN watched_sources w ON j.kind = 'watch_check' AND w.id = j.number",
         crate::db::sql::placeholders(1, ids.len())

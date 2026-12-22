@@ -3,7 +3,7 @@ import {
   api, expired, friendly,
   type ArtistAccount, type ArtistAccountMatches, type ArtistArchiveView, type ArtistWatchSuggestion, type Watch,
 } from '../api'
-import { useActions } from '../context'
+import { useActions, useCan } from '../context'
 import { sourceClass, sourceLabel } from '../labels'
 import { artistPath } from '../routes'
 import { externalUrl } from '../utils'
@@ -21,6 +21,7 @@ export function ArtistAccounts({ accounts, path, view, loading, watches, suggest
   const endpoint = path + '/accounts'
   const back = path + (view === 'sources' ? '?view=sources' : '')
   const { expire } = useActions()
+  const canCurate = useCan('curate')
   const heading = useId()
   const searchId = useId()
   const toggle = useRef<HTMLButtonElement>(null)
@@ -75,8 +76,9 @@ export function ArtistAccounts({ accounts, path, view, loading, watches, suggest
   return <section id="artist-accounts" tabIndex={-1} className="artist-accounts" aria-labelledby={heading}>
     <div className="artist-accounts-heading">
       <h2 id={heading}>Artist accounts</h2>
-      <button type="button" className="small ghost" ref={toggle} aria-expanded={open} aria-controls={searchId}
+      {canCurate && <button type="button" className="small ghost" ref={toggle} aria-expanded={open} aria-controls={searchId}
         disabled={busy} onClick={() => open ? closeSearch() : setOpen(true)}>Link artist account</button>
+      }
     </div>
     <p className="hint">
       Linked accounts share a profile and artist tags. Posts keep their original source. Use
@@ -116,7 +118,7 @@ export function ArtistAccounts({ accounts, path, view, loading, watches, suggest
         </li>
       })}
     </ul>
-    <div className="artist-account-search" id={searchId} hidden={!open}>
+    {canCurate && <div className="artist-account-search" id={searchId} hidden={!open}>
       <form onSubmit={submitSearch} className="artist-account-search-form">
         <label>Search artist accounts
           <input ref={input} type="search" value={query} placeholder="Name, handle, platform, ID or profile URL"
@@ -140,7 +142,7 @@ export function ArtistAccounts({ accounts, path, view, loading, watches, suggest
           </li>)}
         </ul>
         : <p className="hint" role="status">No matching accounts available to link.</p>)}
-    </div>
+    </div>}
   </section>
 }
 

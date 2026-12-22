@@ -357,6 +357,10 @@ pub struct Channel {
     pub shuffle_queue: bool,
     /// Speed up when the queue is long and slow down when it is short.
     pub adaptive_pacing: bool,
+    /// Avoid repeating the last artist and favor fresh tags over raw priority.
+    pub balance_queue: bool,
+    /// Pick the best-looking visible media item as the first item of a post.
+    pub auto_cover: bool,
     pub nsfw_policy: NsfwPolicy,
     pub min_media: i64,
     pub blocked_tags: String,
@@ -463,6 +467,8 @@ impl Channel {
             artist_cooldown: 3,
             shuffle_queue: false,
             adaptive_pacing: false,
+            balance_queue: false,
+            auto_cover: false,
             nsfw_policy: NsfwPolicy::Spoil,
             min_media: 1,
             blocked_tags: String::new(),

@@ -1,0 +1,4 @@
+-- MySQL DDL commits implicitly and `ALTER TABLE ... ADD COLUMN` cannot be
+-- retried. The Rust upgrade step adds both channel automation flags guarded by
+-- information_schema while the schema migration lock is held; this script
+-- stays empty on purpose.

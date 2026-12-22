@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { api, expired, friendly, type ArtistArchiveView, type ArtistMergeCandidate, type ArtistMergeCandidates } from '../api'
-import { useActions } from '../context'
+import { useActions, useCan } from '../context'
 import { plural } from '../utils'
 import { ActionForm } from './ActionForm'
 import { ArtistPlatform } from './ArtistAccounts'
@@ -17,6 +17,7 @@ export function ArtistMerge({ path, artistName, view }: {
 }) {
   const heading = useId()
   const { expire } = useActions()
+  const canCurate = useCan('curate')
   const endpoint = path + '/merge'
   const request = useRef<AbortController | null>(null)
   const [open, setOpen] = useState(false)
@@ -69,6 +70,7 @@ export function ArtistMerge({ path, artistName, view }: {
   const loading = result?.status === 'loading'
   const found = result?.status === 'found' ? result : null
   const busy = saving || loading
+  if (!canCurate) return null
   return <section className="artist-merge" aria-labelledby={heading}>
     <div className="artist-accounts-heading">
       <div>

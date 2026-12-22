@@ -18,6 +18,7 @@ use crate::source::watch::Feed;
 use super::admin::action_result;
 use super::{
     WebState,
+    auth::AdminAuth,
     data::{
         DuplicateImage, DuplicateMatch, DuplicatePair, DuplicatePost, DuplicateQueue,
         DuplicatesPage, RecurringRuleView, WatchView, WatchesPage,
@@ -94,9 +95,10 @@ pub struct WatchForm {
 
 pub async fn create_watch(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<WatchForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let name = form.name.trim().to_string();
     let initial_batch = form.initial_batch.unwrap_or(10);
     if name.is_empty()
@@ -145,9 +147,10 @@ pub struct WatchTarget {
 
 pub async fn resolve_watch(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<WatchResolveForm>,
 ) -> WebResult<Json<WatchTarget>> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let (feed, name) = if let Some(id) = nujijushi_sources::pixiv::artwork_id(form.url.trim()) {
         let artist = crate::source::pixiv::watch_artist(&ws.app.cfg, id)
             .await
@@ -176,9 +179,10 @@ pub struct CsrfForm {
 pub async fn check_watch(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<CsrfForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let (job, queued) = jobs::create_watch_check_job(&ws.app, id).await?;
     let message = if queued {
         "Watch check queued"
@@ -211,9 +215,10 @@ enum WatchAction {
 pub async fn toggle_watch(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<WatchToggle>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let enabled = matches!(form.action, WatchAction::Resume);
     ws.app
         .db
@@ -232,9 +237,10 @@ pub async fn toggle_watch(
 pub async fn remove_watch(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<CsrfForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let removed = ws
         .app
         .db
@@ -324,9 +330,10 @@ pub struct RetryDuplicatesForm {
 
 pub async fn retry_duplicates(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<RetryDuplicatesForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let scheduled = ws
         .app
         .db
@@ -350,9 +357,10 @@ pub struct ReindexDuplicatesForm {
 
 pub async fn reindex_duplicates(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<ReindexDuplicatesForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let queued = ws.app.db.call(duplicates::reindex).await?;
     let message = if queued == 0 {
         "No still images are available for visual checks"
@@ -406,9 +414,10 @@ pub struct DismissForm {
 
 pub async fn dismiss(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<DismissForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let dismissed = ws
         .app
         .db

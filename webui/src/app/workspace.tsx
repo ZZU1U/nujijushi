@@ -216,7 +216,7 @@ function Screen({ route }: { route: Route }) {
   if (route.name === 'posts') return <Posts />
   if (route.name === 'post') {
     return <Resource<PostDetailPage> path={'/posts/' + route.id}
-      initialJobs={(data) => [data.merge_job, data.tag_review?.job ?? null]}>
+      initialJobs={(data) => [data.merge_job, data.tag_review?.job ?? null, data.rating_job]}>
       {(data, reload) => <PostDetail data={data} reload={reload} />}
     </Resource>
   }

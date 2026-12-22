@@ -27,6 +27,8 @@
 - [Tags](using/tags.md)
 - [Mobile app](using/mobile-app.md)
 - [Tag suggestions](using/tag-suggestions.md)
+- [Rating suggestions](using/rating-suggestions.md)
+- [Semantic search](using/semantic-search.md)
 - [Scheduling](using/scheduling.md)
 - [NSFW rules](using/nsfw.md)
 - [Captions](using/captions.md)
@@ -36,6 +38,7 @@
 
 # Operating
 
+- [Admin access](operating/access.md)
 - [Telegram bot](operating/bot.md)
 - [Webhooks](operating/webhook.md)
 - [Local Bot API](operating/local-bot-api.md)

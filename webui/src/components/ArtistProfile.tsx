@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ArtistArchivePage } from '../api'
+import { useCan } from '../context'
 import { sourceLabel } from '../labels'
 import { artistPath } from '../routes'
 import { ActionForm } from './ActionForm'
@@ -8,6 +9,7 @@ import { TextArea, TextField } from './FormFields'
 
 export function ArtistProfile({ data, path }: { data: ArtistArchivePage; path: string }) {
   const { artist, accounts, profile, watches } = data
+  const canCurate = useCan('curate')
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
   const defaultName = accounts.find((account) => account.id === artist.id)?.name
@@ -28,10 +30,11 @@ export function ArtistProfile({ data, path }: { data: ArtistArchivePage; path: s
   return <header className="artist-archive-heading">
     <div className="artist-profile-title">
       <h1>{artist.name}</h1>
-      <button type="button" className="small ghost" aria-expanded={editing} aria-controls="artist-profile-editor"
+      {canCurate && <button type="button" className="small ghost" aria-expanded={editing} aria-controls="artist-profile-editor"
         disabled={saving} onClick={() => setEditing(!editing)}>{editing ? 'Cancel' : 'Edit profile'}</button>
+      }
     </div>
-    {editing ? <ActionForm id="artist-profile-editor" className="artist-profile-editor" action={path + '/profile'}
+    {canCurate && editing ? <ActionForm id="artist-profile-editor" className="artist-profile-editor" action={path + '/profile'}
       fields={{ view: data.view }} dirtyGuard={path === canonical} onBusyChange={setSaving}
       onSaved={() => setEditing(false)}>
       <div>

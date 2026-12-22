@@ -1,5 +1,6 @@
 //! Embedded React admin/mobile apps and HTTP endpoints over the same services as the CLI.
 
+mod access;
 mod admin;
 mod app_auth;
 mod app_me;
@@ -8,9 +9,11 @@ mod browse;
 mod channel_delete;
 mod curation;
 mod data;
+mod embeddings;
 pub mod forms;
 mod media_merges;
 mod queue_status;
+mod rating_suggestions;
 mod recurring;
 pub mod routes;
 mod setup;

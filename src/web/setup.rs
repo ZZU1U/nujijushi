@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use super::WebState;
 use super::admin::action_result;
+use super::auth::AdminAuth;
 use super::data::{HeldPreview, SetupStep, SetupView};
 use super::forms::empty_as_none;
 use super::routes::{WebResult, check_csrf};
@@ -120,9 +121,10 @@ pub(super) struct FirstPostForm {
 
 pub(super) async fn queue_post(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<FirstPostForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     ws.app.cfg.require_bot_token()?;
     let (Some(post_id), Some(channel_id)) = (form.post_id, form.channel) else {
         return Ok(action_result(
@@ -163,6 +165,7 @@ pub(super) async fn held_preview(app: &AppState, channel: &Channel) -> Result<Op
     let Some((post, rules, item)) = preview else {
         return Ok(None);
     };
+    let post = crate::tg::publish::auto_cover_post(app, channel, post).await?;
     let decision = crate::nsfw::evaluate(&post, channel, &rules);
     let allowed = post.state != PostState::Rejected && decision.is_allowed();
     let reason = if post.state == PostState::Rejected {
@@ -196,9 +199,10 @@ pub(super) struct ScheduleForm {
 pub(super) async fn start_scheduling(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ScheduleForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     ws.app.cfg.require_bot_token()?;
     ws.app
         .db

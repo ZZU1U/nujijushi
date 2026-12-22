@@ -13,6 +13,7 @@ use crate::media::compress::Compression;
 
 use super::{
     WebState,
+    auth::AdminAuth,
     forms::{self, FormMap},
     routes::{WebResult, check_csrf},
 };
@@ -20,9 +21,10 @@ use super::{
 pub(super) async fn action(
     State(ws): State<Arc<WebState>>,
     Path(post_id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let version = forms::field(&form, "gallery_version")
         .ok_or_else(|| Error::invalid("Missing gallery version. Reload the post."))?
         .to_owned();

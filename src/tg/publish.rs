@@ -11,7 +11,7 @@ use super::policy::RetryPolicy;
 use super::transport::{MediaKind, OutgoingMedia, SendOptions, TgError, Transport};
 use crate::db::{queue as queue_db, tags as tag_db};
 use crate::error::{Error, Result};
-use crate::media::{MessageGroup, MessageShape, plan_messages};
+use crate::media::{MessageGroup, MessageShape, cover, plan_messages};
 use crate::model::{Channel, Post, QueueItem, QueueState};
 use crate::nsfw::{self, Decision};
 use crate::queue::scheduler;
@@ -370,19 +370,49 @@ fn channel_lock_name(channel_id: i64) -> String {
     format!("publish-channel-{channel_id}.lock")
 }
 
+/// Apply the channel's automatic cover ordering to an outgoing gallery unless
+/// the post has a manual saved order. Pure: never writes gallery metadata.
+pub fn apply_auto_cover(channel: &Channel, post: &mut Post, manual_order: bool) {
+    if channel.auto_cover && !manual_order {
+        post.media = cover::sort_media(&post.media);
+    }
+}
+
+/// Prepare an outgoing post for a channel's caption and message planning,
+/// applying automatic cover ordering when enabled and no manual order exists.
+pub async fn auto_cover_post(state: &AppState, channel: &Channel, mut post: Post) -> Result<Post> {
+    if !channel.auto_cover {
+        return Ok(post);
+    }
+    let post_id = post.id;
+    let manual_order = state
+        .db
+        .call(move |conn| crate::db::media_merges::has_gallery_order(conn, post_id))
+        .await?;
+    apply_auto_cover(channel, &mut post, manual_order);
+    Ok(post)
+}
+
 /// Snapshot the outgoing gallery, or `None` while a gallery edit is pending.
 ///
 /// `publish_snapshot` refuses an active merge/compression. The publisher treats
 /// that as a normal "not now" instead of a flush-stopping error; re-reading the
 /// typed job state after any failure also covers an edit that started while the
 /// snapshot was being taken.
-async fn outgoing_snapshot(state: &AppState, post_id: i64) -> Result<Option<(Post, String)>> {
+async fn outgoing_snapshot(
+    state: &AppState,
+    channel: &Channel,
+    post_id: i64,
+) -> Result<Option<(Post, String)>> {
     let snapshot = state
         .db
         .call(move |conn| crate::db::media_merges::publish_snapshot(conn, post_id))
         .await;
     match snapshot {
-        Ok(snapshot) => Ok(Some(snapshot)),
+        Ok((post, revision)) => Ok(Some((
+            auto_cover_post(state, channel, post).await?,
+            revision,
+        ))),
         Err(error) => {
             let editing = state
                 .db
@@ -444,13 +474,16 @@ pub async fn publish_channel(
     };
 
     let rules = state.db.call(|conn| tag_db::TagRules::load(conn)).await?;
-    let mut mixed = if channel.shuffle_queue {
+    let shuffle = channel.shuffle_queue && !channel.balance_queue;
+    let mut mixed = if shuffle {
         Some(mixed_queue(state, channel.id).await?)
     } else {
         None
     };
     let want = if mixed.is_some() {
         1
+    } else if channel.balance_queue {
+        200usize.max(channel.posts_per_slot.max(1) as usize)
     } else {
         channel.posts_per_slot.max(1) as usize
     };
@@ -487,7 +520,7 @@ pub async fn publish_channel(
                 continue;
             }
             let post_id = item.post_id;
-            let (post, revision) = match outgoing_snapshot(state, post_id).await {
+            let (post, revision) = match outgoing_snapshot(state, channel, post_id).await {
                 Ok(Some(snapshot)) => snapshot,
                 Ok(None) => {
                     skipped.push(format!(
@@ -579,6 +612,7 @@ pub async fn publish_channel(
     };
     let selection = Selection {
         artist_cooldown: cooldown,
+        balanced: channel.balance_queue,
         ..Selection::default()
     }
     .with_history(recent_authors, recent_tags);
@@ -660,7 +694,7 @@ async fn publish_queued_item(
 ) -> Result<PublishOutcome> {
     state.resolve_artist_gallery_base().await;
     let queue_id = item.id;
-    let Some((post, revision)) = outgoing_snapshot(state, item.post_id).await? else {
+    let Some((post, revision)) = outgoing_snapshot(state, channel, item.post_id).await? else {
         return Ok(PublishOutcome::AllSkipped(vec![format!(
             "queue #{queue_id}: a gallery edit is still in progress for post #{}",
             item.post_id
@@ -714,6 +748,13 @@ pub async fn flush_channel(
             "A publish is already in progress for this channel",
         ));
     };
+    let channel = state
+        .db
+        .call(move |conn| crate::db::channels::get(conn, channel_id))
+        .await?;
+    if channel.balance_queue {
+        return flush_balanced(state, &channel, job_id).await;
+    }
     let (target, items, mut last) = state
         .db
         .call(move |conn| {
@@ -751,6 +792,107 @@ pub async fn flush_channel(
             Ok(true) => {
                 report.published += 1;
                 last = artist;
+            }
+            Ok(false) => report.skipped += 1,
+            Err(error) => {
+                return Err(Error::other(format!(
+                    "Flush stopped at queue #{id} ({}): {error}",
+                    report.describe()
+                )));
+            }
+        }
+        if let Some(job_id) = job_id {
+            let done = report.published + report.skipped;
+            let total = report.total;
+            state
+                .db
+                .call(move |conn| crate::db::jobs::progress(conn, job_id, done, total))
+                .await?;
+        }
+    }
+    Ok(report)
+}
+
+/// Flush through the balanced selector, updating its sent history as posts
+/// succeed. Skipped items never count as sent.
+async fn flush_balanced(
+    state: &AppState,
+    channel: &Channel,
+    job_id: Option<i64>,
+) -> Result<FlushReport> {
+    let channel_id = channel.id;
+    let target = channel.tg_id.clone();
+    let cooldown = channel.artist_cooldown.max(0) as usize;
+    let (items, posts, recent_authors, recent_tags) = state
+        .db
+        .call(move |conn| {
+            let items = queue_db::candidates(conn, channel_id)?;
+            let post_ids: Vec<i64> = items.iter().map(|item| item.post_id).collect();
+            let posts = crate::db::media_merges::outgoing_posts(conn, &post_ids)?;
+            let authors = queue_db::recent_authors(conn, channel_id, cooldown.max(1) as i64)?;
+            let tags = queue_db::recent_tags(conn, channel_id, 3)?;
+            Ok((items, posts, authors, tags))
+        })
+        .await?;
+    let total = items.len() as i64;
+    let mut remaining: Vec<(QueueItem, Option<i64>, Vec<String>)> = items
+        .into_iter()
+        .map(|item| {
+            let post = posts.get(&item.post_id);
+            (
+                item,
+                post.and_then(|post| post.author.as_ref().map(|author| author.id)),
+                post.map(|post| post.tags.clone()).unwrap_or_default(),
+            )
+        })
+        .collect();
+    if let Some(id) = job_id {
+        state
+            .db
+            .call(move |conn| crate::db::jobs::progress(conn, id, 0, total))
+            .await?;
+    }
+    let mut report = FlushReport {
+        total,
+        published: 0,
+        skipped: 0,
+    };
+    let mut selection = Selection::default()
+        .with_balanced(true)
+        .with_history(recent_authors, recent_tags);
+    while !remaining.is_empty() {
+        let snapshot: Vec<Candidate> = remaining
+            .iter()
+            .map(|(item, author_id, tags)| Candidate {
+                queue_id: item.id,
+                post_id: item.post_id,
+                author_id: *author_id,
+                tags: tags.clone(),
+                priority: item.priority,
+                pinned: item.pinned,
+                added_at: item.added_at,
+            })
+            .collect();
+        let index = {
+            let mut rng = rand::rng();
+            selection.choose(&snapshot, &mut rng)
+        };
+        let Some(index) = index else {
+            break;
+        };
+        let (queued, author_id, tags) = remaining.remove(index);
+        let id = queued.id;
+        let result = flush_item(state, &target, queued).await;
+        match result {
+            Ok(true) => {
+                report.published += 1;
+                if let Some(author) = author_id {
+                    selection.recent_authors.insert(0, author);
+                    selection.recent_authors.truncate(cooldown.max(1));
+                }
+                selection.recent_tags.extend(tags);
+                let keep = selection.recent_tags.len().saturating_sub(12);
+                selection.recent_tags.drain(0..keep);
             }
             Ok(false) => report.skipped += 1,
             Err(error) => {
@@ -1070,7 +1212,7 @@ async fn preview_order(
 ) -> Result<Vec<(QueueItem, Post, Decision)>> {
     let rules = state.db.call(|conn| tag_db::TagRules::load(conn)).await?;
     let mut candidates = Vec::new();
-    if channel.shuffle_queue {
+    if channel.shuffle_queue && !channel.balance_queue {
         let (mut mix, mut last) = mixed_queue(state, channel.id).await?;
         while candidates.len() < count {
             let Some((item, artist)) = mix.next(last) else {
@@ -1080,18 +1222,22 @@ async fn preview_order(
             let post = state
                 .db
                 .call(move |conn| {
-                    use crate::db::media_merges::{active_gallery_edit, outgoing_post};
+                    use crate::db::media_merges::{
+                        active_gallery_edit, has_gallery_order, outgoing_post,
+                    };
                     if active_gallery_edit(conn, post_id)? {
                         return Ok(None);
                     }
-                    outgoing_post(conn, post_id).map(Some)
+                    let post = outgoing_post(conn, post_id)?;
+                    Ok(Some((post, has_gallery_order(conn, post_id)?)))
                 })
                 .await;
-            let post = match post {
-                Ok(Some(post)) => post,
+            let (mut post, manual_order) = match post {
+                Ok(Some(found)) => found,
                 Ok(None) | Err(Error::NotFound(_)) => continue,
                 Err(error) => return Err(error),
             };
+            apply_auto_cover(channel, &mut post, manual_order);
             if post.state == crate::model::PostState::Rejected {
                 continue;
             }
@@ -1114,16 +1260,26 @@ async fn preview_order(
     let post_ids: Vec<i64> = items.iter().map(|item| item.post_id).collect();
     let posts = state
         .db
-        .call(move |conn| crate::db::media_merges::outgoing_posts(conn, &post_ids))
+        .call(move |conn| {
+            let loaded = crate::db::media_merges::outgoing_posts(conn, &post_ids)?;
+            let mut out = std::collections::HashMap::with_capacity(loaded.len());
+            for (id, post) in loaded {
+                let manual = crate::db::media_merges::has_gallery_order(conn, id)?;
+                out.insert(id, (post, manual));
+            }
+            Ok(out)
+        })
         .await?;
 
     for item in items {
-        let Some(post) = posts.get(&item.post_id) else {
+        let Some((post, manual_order)) = posts.get(&item.post_id) else {
             continue;
         };
-        let decision = nsfw::evaluate(post, channel, &rules);
-        if decision.is_allowed() && media_blocker(state, post).is_none() {
-            candidates.push((item, post.clone(), decision));
+        let mut post = post.clone();
+        apply_auto_cover(channel, &mut post, *manual_order);
+        let decision = nsfw::evaluate(&post, channel, &rules);
+        if decision.is_allowed() && media_blocker(state, &post).is_none() {
+            candidates.push((item, post, decision));
         }
     }
 
@@ -1141,6 +1297,7 @@ async fn preview_order(
     };
     let selection = Selection {
         artist_cooldown: cooldown,
+        balanced: channel.balance_queue,
         ..Selection::default()
     }
     .with_history(recent_authors, recent_tags);

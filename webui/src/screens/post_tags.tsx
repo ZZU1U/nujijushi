@@ -1,5 +1,5 @@
 import { useState, type ClipboardEvent } from 'react'
-import { ActionForm, JobProgress, TextField, PageLink, externalUrl } from '../ui'
+import { ActionForm, JobProgress, TextField, PageLink, externalUrl, useCan } from '../ui'
 import { AiGeneratedControls } from '../components/AiGenerated'
 import { ArtistTags } from '../components/ArtistTags'
 import { TagAutocomplete } from '../components/TagAutocomplete'
@@ -8,6 +8,7 @@ import type { PostAutosave } from './post_autosave'
 
 export function PostTags({ data, editor }: { data: PostDetailPage; editor: PostAutosave }) {
   const { post, tag_review: review, can_suggest_tags: enabled } = data
+  const canCurate = useCan('curate')
   const [draft, setDraft] = useState('')
   const endpoint = '/posts/' + post.id + '/tag-suggestions'
   const pending = editor.tagEdits
@@ -36,7 +37,7 @@ export function PostTags({ data, editor }: { data: PostDetailPage; editor: PostA
   return <section className="panel" id="post-tags">
     <div className="post-panel-heading">
       <h2>Tags</h2>
-      <div className="post-buttons">
+      {canCurate && <div className="post-buttons">
         <AiGeneratedControls postId={post.id} marked={aiMarked}
           save={() => editor.changeTags({ action: 'add', tags: 'ai_generated' })} />
         {(editable || additions.length > 0) && <button type="button" className="small ghost" disabled={clearing}
@@ -48,7 +49,7 @@ export function PostTags({ data, editor }: { data: PostDetailPage; editor: PostA
             {review ? 'Suggest again' : 'Suggest tags'}
           </button>
         </ActionForm>}
-      </div>
+      </div>}
     </div>
     {(post.tags.length > 0 || additions.length > 0) && <ul className="post-chips" aria-label="Post tags">
       {post.tags.map((tag) => <li key={tag.id} className="post-chip" data-pending={changing(tag.id) || undefined}
@@ -56,14 +57,14 @@ export function PostTags({ data, editor }: { data: PostDetailPage; editor: PostA
         title={[tag.source && 'Source', tag.manual && 'Manual', tag.artist && 'Artist tags'].filter(Boolean).join(' and ')}>
         <PageLink href={'/posts?tag=' + encodeURIComponent(tag.name)}>#{tag.name}</PageLink>
         {tag.artist && <span className="tag-origin" title="Inherited from artist tags">artist</span>}
-        {(tag.source || tag.manual) && <button type="button" className="chip-action" disabled={changing(tag.id)}
+        {(tag.source || tag.manual) && canCurate && <button type="button" className="chip-action" disabled={changing(tag.id)}
           aria-label={'Remove tag ' + tag.name}
           onClick={() => editor.changeTags({ action: 'remove_tag', tag_id: tag.id })}>×</button>}
       </li>)}
       {additions.filter((name) => !post.tags.some((tag) => tag.name === name)).map((name) =>
         <li className="post-chip" data-pending="" key={name}>#{name}</li>)}
     </ul>}
-    <form className="add-tag" onSubmit={(event) => { event.preventDefault(); add(draft); setDraft('') }}>
+    {canCurate && <form className="add-tag" onSubmit={(event) => { event.preventDefault(); add(draft); setDraft('') }}>
       <TagAutocomplete aria-label="Add a tag" placeholder="Add a tag…" value={draft} postId={post.id} exclude={added}
         onPick={(tag) => { add(tag); setDraft('') }} onPaste={paste} enterKeyHint="done" onChange={(value) => {
         const lastComma = value.lastIndexOf(',')
@@ -71,20 +72,20 @@ export function PostTags({ data, editor }: { data: PostDetailPage; editor: PostA
         setDraft(value.slice(lastComma + 1))
       }} />
       <button className="small ghost" type="submit" disabled={!draft.trim()}>Add</button>
-    </form>
-    <ArtistTags post={post} beforeSubmit={editor.flush} />
+    </form>}
+    {canCurate && <ArtistTags post={post} beforeSubmit={editor.flush} />}
     {post.tag_removals.length > 0 && <details className="removed-tags">
       <summary>Removed source tags <span className="hint">({post.tag_removals.length})</span></summary>
       <ul className="post-chips">
         {post.tag_removals.map((tag) => <li className="post-chip" key={tag.id}>
           <span>#{tag.name}</span>
-          <button className="chip-action" type="button" disabled={changing(tag.id)} title="Undo source removal"
+          {canCurate && <button className="chip-action" type="button" disabled={changing(tag.id)} title="Undo source removal"
             aria-label={'Restore source tag ' + tag.name}
-            onClick={() => editor.changeTags({ action: 'undo', tag_id: tag.id })}>↶</button>
+            onClick={() => editor.changeTags({ action: 'undo', tag_id: tag.id })}>↶</button>}
         </li>)}
       </ul>
     </details>}
-    {review && <TagReview review={review} endpoint={endpoint} editor={editor} />}
+    {canCurate && review && <TagReview review={review} endpoint={endpoint} editor={editor} />}
   </section>
 }
 

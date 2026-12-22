@@ -14,6 +14,7 @@ use crate::error::Error;
 use super::{
     WebState,
     admin::action_result,
+    auth::AdminAuth,
     data::ChannelDeletePage,
     forms::{self, FormMap},
     routes::{WebResult, check_csrf},
@@ -51,9 +52,10 @@ pub(super) async fn page(
 pub(super) async fn delete(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let title = ws
         .app
         .db

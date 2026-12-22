@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type FormHTMLAttributes, t
 import { action, expired, friendly, type ActionFields, type ActionResult } from '../api'
 import { useActions } from '../context'
 import { apiUrl } from '../paths'
+import { can, endpointRequirement, isOwner, requirementLabel } from '../permissions'
 
 type FormProps = Omit<FormHTMLAttributes<HTMLFormElement>, 'method' | 'action' | 'onSubmit'> & {
   action: string
@@ -39,6 +40,9 @@ export function ActionForm({
   dirtyGuard = false, dirtyMessage = 'Discard unsaved changes?', children, ...props
 }: FormProps) {
   const page = useActions()
+  const requirement = endpointRequirement(endpoint, method)
+  const permitted = requirement == null || requirement === 'authenticated'
+    || (requirement === 'owner' ? isOwner(page.principal) : can(page.principal, requirement))
   const pending = useRef(false)
   const path = useRef(page.path)
   path.current = page.path
@@ -129,6 +133,19 @@ export function ActionForm({
       setBusy(false)
       onBusyChange?.(false)
     }
+  }
+
+  if (!permitted) {
+    const label = requirementLabel(requirement!)
+    const className = typeof props.className === 'string' ? props.className : undefined
+    const inline = className?.split(/\s+/).includes('inline') ?? false
+    return <form {...props} method="post" action={apiUrl(endpoint)} aria-disabled="true"
+      data-requires-permission={requirement ?? undefined}
+      className={[className, 'permission-denied'].filter(Boolean).join(' ')}
+      onSubmit={(event) => event.preventDefault()}>
+      {!inline && <p className="permission-note hint" role="note">Read only — this action requires <code>{label}</code>.</p>}
+      <fieldset disabled className="permission-fieldset" title={'Requires ' + label}>{children}</fieldset>
+    </form>
   }
 
   return <form {...props} method="post" action={apiUrl(endpoint)} aria-busy={busy || undefined}

@@ -30,6 +30,7 @@ const MEDIA_KINDS: &[&str] = &[
     crate::jobs::KIND_COMPRESS_VIDEO,
 ];
 const TAG_SUGGESTIONS_LOCK: &str = "suggest-tags.lock";
+const RATING_SUGGESTIONS_LOCK: &str = "suggest-rating.lock";
 const QUICK_JOBS: i64 = 4;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -91,15 +92,18 @@ impl JobWorker {
         let media = self.claim(MEDIA_KINDS, 1).await?;
         let flushes = self.claim(FLUSH_KINDS, 1).await?;
         let cleanup = self.claim(CLEANUP_KINDS, 1).await?;
-        let (quick, imports, media, flushes, cleanup, suggestions) = tokio::join!(
+        let (quick, imports, media, flushes, cleanup, suggestions, ratings, embeddings) = tokio::join!(
             self.run_claimed(quick),
             self.run_claimed(imports),
             self.run_claimed(media),
             self.run_claimed(flushes),
             self.run_claimed(cleanup),
             self.drain_suggestions(),
+            self.drain_rating_suggestions(),
+            self.drain_embeddings(),
         );
-        let count = quick + imports + media + flushes + cleanup + suggestions?;
+        let count = quick + imports + media + flushes + cleanup + suggestions? + ratings?;
+        embeddings?;
         self.drain_mirrors(if count == 0 { 5 } else { 10 }).await;
         crate::duplicates::index_batch(&self.state).await?;
         Ok(count)
@@ -132,6 +136,57 @@ impl JobWorker {
         loop {
             if let Err(err) = self.drain_suggestions().await {
                 tracing::warn!("tag suggestion worker: {err}");
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    async fn drain_rating_suggestions(&self) -> Result<usize> {
+        if !self.state.cfg.rating_suggestions.enabled {
+            return Ok(0);
+        }
+        let Some(_lock) = self.state.try_staging_lock(RATING_SUGGESTIONS_LOCK).await? else {
+            return Ok(0);
+        };
+        let jobs = self
+            .state
+            .db
+            .call(|conn| {
+                let kind = crate::jobs::KIND_RATING_SUGGESTIONS;
+                // Owning the archive lock means no live worker owns a running job.
+                job_db::interrupt_kind(conn, kind)?;
+                job_db::claim_pending_of(conn, &[kind], 1)
+            })
+            .await?;
+        Ok(self.run_claimed(jobs).await)
+    }
+
+    async fn poll_rating_suggestions(&self) {
+        if !self.state.cfg.rating_suggestions.enabled {
+            std::future::pending::<()>().await;
+        }
+        loop {
+            if let Err(err) = self.drain_rating_suggestions().await {
+                tracing::warn!("rating suggestion worker: {err}");
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    async fn drain_embeddings(&self) -> Result<usize> {
+        if !self.state.cfg.embeddings.enabled {
+            return Ok(0);
+        }
+        crate::embeddings::index_batch(&self.state).await
+    }
+
+    async fn poll_embeddings(&self) {
+        if !self.state.cfg.embeddings.enabled {
+            std::future::pending::<()>().await;
+        }
+        loop {
+            if let Err(err) = crate::embeddings::index_batch(&self.state).await {
+                tracing::warn!("embedding indexing failed: {err}");
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
@@ -251,6 +306,8 @@ impl JobWorker {
             _ = self.poll_jobs(CLEANUP_KINDS, 1, false) => {},
             _ = self.poll_media() => {},
             _ = self.poll_suggestions() => {},
+            _ = self.poll_rating_suggestions() => {},
+            _ = self.poll_embeddings() => {},
             _ = self.poll_duplicates() => {},
             _ = self.poll_watches() => {},
             _ = self.poll_prune() => {},
@@ -284,6 +341,7 @@ pub async fn reconcile(state: &AppState) -> Result<usize> {
                 &[
                     crate::jobs::KIND_WATCH_CHECK,
                     crate::jobs::KIND_TAG_SUGGESTIONS,
+                    crate::jobs::KIND_RATING_SUGGESTIONS,
                     crate::jobs::KIND_FLUSH_CHANNEL,
                 ],
             )
@@ -293,6 +351,12 @@ pub async fn reconcile(state: &AppState) -> Result<usize> {
         fixed += state
             .db
             .call(|conn| job_db::interrupt_kind(conn, crate::jobs::KIND_TAG_SUGGESTIONS))
+            .await?;
+    }
+    if let Some(_lock) = state.try_staging_lock(RATING_SUGGESTIONS_LOCK).await? {
+        fixed += state
+            .db
+            .call(|conn| job_db::interrupt_kind(conn, crate::jobs::KIND_RATING_SUGGESTIONS))
             .await?;
     }
     let running = state
@@ -411,5 +475,99 @@ mod tests {
             .unwrap();
         assert_eq!(stale, QueueState::Unknown);
         assert_eq!(live, QueueState::Sending, "a live lease is not interrupted");
+    }
+
+    #[tokio::test]
+    async fn drain_indexes_saved_stills_when_embeddings_enabled_and_skips_when_disabled() {
+        use std::io::Cursor;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            routing::{get, post},
+        };
+        use serde_json::json;
+
+        use crate::db::embeddings as embedding_db;
+        use crate::db::posts::NewMedia;
+        use crate::source::NormalizedPost;
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let router = Router::new()
+            .route(
+                "/api/health",
+                get(|| async { Json(json!({"status":"ok","model":"mock-model","dimensions":2})) }),
+            )
+            .route(
+                "/api/embed/image",
+                post(move |_body: Bytes| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                        Json(json!({
+                            "model": "mock-model",
+                            "dimensions": 2,
+                            "vector": [3.0, 4.0],
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::load_from_home(directory.path().join("home")).unwrap();
+        cfg.embeddings.enabled = true;
+        cfg.embeddings.port = std::num::NonZeroU16::new(port).unwrap();
+        let state = AppState::open(cfg, None).unwrap();
+
+        let mut out = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        let ingested = state.blobs.ingest_bytes(&out.into_inner(), "png").unwrap();
+        let hash = ingested.hash.clone();
+        let media = vec![NewMedia {
+            blob_hash: ingested.hash,
+            ext: "png".into(),
+            mime: None,
+            width: Some(8),
+            height: Some(8),
+            bytes: ingested.bytes,
+            is_video: false,
+            poster_hash: None,
+            sensitive: false,
+            meta_json: None,
+        }];
+        let post = NormalizedPost::new("local", "embed-lane");
+        state
+            .db
+            .call(move |conn| crate::db::posts::upsert(conn, &post, &media))
+            .await
+            .unwrap();
+
+        let worker = JobWorker::new(state.clone());
+        worker.drain().await.unwrap();
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        let vector = state
+            .db
+            .with(|conn| embedding_db::load(conn, &hash, "mock-model", 2))
+            .unwrap()
+            .expect("the worker lane stored an embedding");
+        assert!((vector[0] - 0.6).abs() < 1e-6);
+        assert!((vector[1] - 0.8).abs() < 1e-6);
+
+        let disabled_dir = tempfile::tempdir().unwrap();
+        let disabled_cfg =
+            crate::config::Config::load_from_home(disabled_dir.path().join("home")).unwrap();
+        let disabled = AppState::open(disabled_cfg, None).unwrap();
+        let disabled_worker = JobWorker::new(disabled);
+        assert_eq!(disabled_worker.drain_embeddings().await.unwrap(), 0);
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        server.abort();
     }
 }

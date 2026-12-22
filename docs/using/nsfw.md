@@ -13,3 +13,8 @@ The policy checks these conditions in order.
    reason).
 
 The same policy runs at enqueue and send time. Posts vetoed at send time become `skipped` with the reason in `last_error`.
+
+The optional local [rating suggestions](rating-suggestions.md) can advise a rating for
+review, but they never change this decision path automatically. Only an explicit
+**Apply as rating** (or a manual rating edit) updates a post's rating; the channel
+policy above still decides the outcome, and the sensitivity override is not changed.

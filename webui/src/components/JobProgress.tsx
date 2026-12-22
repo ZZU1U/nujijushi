@@ -29,6 +29,7 @@ function jobTarget(job: Job) {
     case 'flush_channel': return `Channel #${payload}`
     case 'publish_item': return `Queue item #${payload}`
     case 'suggest_tags': return `Post #${payload}`
+    case 'suggest_rating': return `Post #${payload}`
     case 'storage_drain': return `Up to ${payload} mirrors`
     default: return payload
   }
@@ -43,7 +44,7 @@ export function JobTargets({ job, linkTo, relatedOnly = false }: {
 }) {
   const { channel, post_id: post, watch } = job.related ?? {}
   let target = relatedOnly ? null : jobTarget(job)
-  if (watch || (post && ['suggest_tags', 'merge_media', 'compress_media', 'compress_video'].includes(job.kind))
+  if (watch || (post && ['suggest_tags', 'suggest_rating', 'merge_media', 'compress_media', 'compress_video'].includes(job.kind))
     || (channel && ['publish_channel', 'flush_channel'].includes(job.kind))) target = null
   if (channel && job.kind === 'import_queue') {
     const suffix = ` → channel #${channel.id}`

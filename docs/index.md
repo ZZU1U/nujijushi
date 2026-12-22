@@ -24,8 +24,9 @@ Keep a searchable archive of artwork on your computer or server, and schedule se
 | --- | --- |
 | Save links from Pixiv, X, FANBOX, Patreon and more | [Sources and cookies](importing/cookies.md) · [Browser extension](https://github.com/ZZU1U/nujijushi/tree/main/extension) |
 | Collect new work from an artist automatically | [Artist sources](importing/watches.md) |
-| Find and organize saved posts | [Web interface](using/admin-ui.md) · [Tag suggestions](using/tag-suggestions.md) · [Mobile app](using/mobile-app.md) |
-| Publish to Telegram | [First preview](getting-started/quickstart.md#publish-to-telegram) · [Captions](using/captions.md) · [Schedules](using/scheduling.md) · [Bot commands](operating/bot.md) |
+| Find and organize saved posts | [Web interface](using/admin-ui.md) · [Tag suggestions](using/tag-suggestions.md) · [Rating suggestions](using/rating-suggestions.md) · [Semantic search](using/semantic-search.md) · [Mobile app](using/mobile-app.md) |
+| Publish to Telegram | [First preview](getting-started/quickstart.md#publish-to-telegram) · [Captions](using/captions.md) · [Schedules, balanced queue and auto cover](using/scheduling.md) · [Bot commands](operating/bot.md) |
+| Share the admin with other people | [Named admins and scoped permissions](operating/access.md) |
 | Keep another copy of the media | [Storage mirrors](operating/storage.md) |
 | Diagnose a problem | [Troubleshooting](operating/troubleshooting.md) · [Health checks](operating/monitoring.md) |
 | Automate an existing installation | [Commands](using/commands.md) · [Admin API](using/admin-api.md) · [Plain-text guide index](https://zx.ugo.si/nuji/llms.txt) |

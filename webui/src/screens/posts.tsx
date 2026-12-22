@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, expired, friendly, type Card, type CardsPage, type PostsPage } from '../api'
-import { Actions, ActionForm, useActions, PageLink } from '../ui'
+import { Actions, ActionForm, useActions, PageLink, useCan } from '../ui'
 import { PostCard } from '../components/PostCard'
+import { SemanticSearch } from '../components/SemanticSearch'
 import { PageHeader } from '../components/PageHeader'
 import { InfoTip } from '../components/InfoTip'
 import { ChannelSelect } from '../components/ChannelSelect'
@@ -37,6 +38,7 @@ function filtersAt(path: string) {
 
 export function Posts({ path, snapshots }: { path: string; snapshots: Map<string, GridSnapshot> }) {
   const page = useActions()
+  const canCurate = useCan('curate')
   const desktopMotion = useDesktopMotion()
   const [filter, setFilter] = useState(() => filtersAt(path))
   const [grid, setGrid] = useState(() => snapshots.get(path))
@@ -50,6 +52,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   const [newCount, setNewCount] = useState(0)
   const [tagDraft, setTagDraft] = useState('')
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const [semanticActive, setSemanticActive] = useState(false)
   const [revision, change] = useState(0)
   const searchTimer = useRef(0)
   const append = useRef<AbortController | null>(null)
@@ -67,6 +70,10 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   useEffect(() => {
     setSelection((current) => current.path === path ? current : { path, ids: new Set() })
   }, [path])
+
+  useEffect(() => {
+    if (semanticActive) setSelection({ path, ids: new Set() })
+  }, [semanticActive, path])
 
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
@@ -305,7 +312,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       <p>Select one post and its Telegram channel. The post stays on hold until you confirm its preview.</p>
       <PageLink href="/">Back to setup</PageLink>
     </section>}
-    {newCount > 0 && <div className="new-posts" role="status">
+    {newCount > 0 && !semanticActive && <div className="new-posts" role="status">
       <span><b>{newCount}</b> new post{newCount === 1 ? '' : 's'} {newCount === 1 ? 'matches' : 'match'} this view.</span>
       <span className="new-posts-actions">
         <button type="button" className="small" onClick={showNewPosts}>Show new posts</button>
@@ -333,11 +340,16 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         aria-controls="post-filters" onClick={() => setFiltersOpen((open) => !open)}>
         Filters{activeFilters > 0 ? ' · ' + activeFilters : ''}
       </button>
-      {data && <span className="hint">{plural(data.total, 'post')}</span>}
-      {cards.length > 0 && !setup && selected.size === 0 && <button type="button" className="small ghost"
+      {data && !semanticActive && <span className="hint">{plural(data.total, 'post')}</span>}
+      {canCurate && cards.length > 0 && !setup && !semanticActive && selected.size === 0 && <button type="button" className="small ghost"
         onClick={() => setSelected(new Set(cards.map((card) => card.id)))}>Select all loaded</button>}
       <PageLink className="hint post-duplicates-link" href="/duplicates">Review duplicates</PageLink>
     </form>
+    {!setup && <SemanticSearch key={path} enabled={Boolean(data?.embeddings_enabled)}
+      onActiveChange={setSemanticActive}
+      renderCards={(resultCards) => <div className="grid semantic-grid">
+        {resultCards.map((card) => <PostCard key={card.id} card={card} selectable={false} />)}
+      </div>} />}
     {filtersOpen && <div className="post-filter-panel" id="post-filters">
       <div className="post-filter-grid">
         <label>State
@@ -399,7 +411,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         {data.filters.tag && <PageLink href={data.clear_tag_url}>Clear tag</PageLink>}
       </div>
     </details>}
-    {grid && data && <ActionForm action={setup ? '/setup/queue' : '/posts'} fields={fields} id="bulk"
+    {!semanticActive && grid && data && <ActionForm action={setup ? '/setup/queue' : '/posts'} fields={fields} id="bulk"
       data-grid-page={data.page_number} onSaved={clearSelection}>
       {(setup || selected.size > 0) && <div className="bulkbar panel">
         {!setup && <div className="bulk-selection">
@@ -428,7 +440,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         }} />)}
       </div> : <p className="hint">Nothing here. <PageLink href="/import">Import some artwork</PageLink>.</p>}
     </ActionForm>}
-    {grid?.cursor && <div ref={sentinel} data-posts-more="" className="pager">
+    {!semanticActive && grid?.cursor && <div ref={sentinel} data-posts-more="" className="pager">
       <button type="button" disabled={batch === 'loading'} onClick={() => void more()}>Load more</button>
       <span role="status">{batch === 'loading' ? 'Loading more posts…' : batch === 'failed' ? 'Could not load more posts.' : ''}</span>
     </div>}

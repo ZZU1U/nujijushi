@@ -34,8 +34,9 @@ pub struct AppState {
 ```
 
 `Config` (`src/config.rs`) provides defaults for `[telegram]`, `[web]`, `[bot]`,
-`[access]`, `[import]`, `[tag_suggestions]`, `[limits]`, `[proxy]`, `[storage]`, and
-`[database]`. See [.env.example](.env.example) for environment overrides. `AppState::open`
+`[access]`, `[import]`, `[tag_suggestions]`, `[rating_suggestions]`, `[embeddings]`,
+`[limits]`, `[proxy]`, `[storage]`, and `[database]`. See [.env.example](.env.example)
+for environment overrides. `AppState::open`
 creates the home layout, opens and migrates the DB, and builds the blob store and renderer.
 
 ### Database backends
@@ -64,7 +65,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v43 via `PRAGMA user_version`)
+## Data model (SQLite, schema v48 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -105,6 +106,11 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0041_artist_source_suggestions.sql` | `authors.description`, `artist_source_suggestions` | store source bios, backfill supported profile links from existing descriptions, and hold them as inactive suggestions until activated |
 | `0042_artist_merge_dismissals.sql` | `artist_merge_dismissals` | persistent not-similar account pairs for the archive-wide similar-artist review |
 | `0043_phash_duplicate_reindex.sql` | — | data-only reset of the dHash-based visual index; the worker rebuilds still-image fingerprints with pHash while exact matches and dismissals stay |
+| `0044_channel_automation.sql` | `channels` | optional per-channel balanced-queue selection and automatic cover ordering (both default off) |
+| `0045_review_decisions.sql` | `post_review_decisions` | audit trail of approve/reject verdicts with actor and origin, backfilled once from existing approved/rejected posts |
+| `0046_rating_suggestions.sql` | `post_rating_suggestions` | cached advisory rating prediction per post with fingerprint, label, scores, model and supporting images |
+| `0047_embeddings.sql` | `media_embeddings`, `embedding_failures` | model-tagged float vectors per image blob for local semantic search, and retry backoff for failed embedding requests |
+| `0048_admin_access.sql` | `admin_principals`, `admin_sessions` | named admin accounts with hashed tokens and permission CSV, plus hashed browser sessions with per-session CSRF |
 
 An `authors` row still represents one `(source, source_id)` account. Grouping
 lets you browse the accounts together, share one editable profile (display name,
@@ -134,6 +140,72 @@ artwork pairs used by one artist's merge panel. Its groups are proposals only:
 locked transaction, while `artist_merge_dismissals` keeps "not similar" account
 pairs out of both review surfaces, including across later group changes.
 
+Channel automation has two independent per-channel switches. `balance_queue`
+replaces the shuffle selector: pinned posts still go first, then the queue avoids
+the last successfully sent artist while another eligible artist is waiting and
+weights the remaining candidates by priority, queue age and rarity-weighted tag
+novelty against recent sent tags, with a fallback so no eligible post starves.
+The selector is deterministic for a fixed RNG seed in previews and projections,
+while live sends draw freshly; balanced flushes update artist and tag history
+only after a successful send. `auto_cover` orders the outgoing gallery after
+hidden items and gallery edits are applied and before captions or messages are
+planned (`media::cover::sort_media`): still images before videos, landscape or
+square before portrait, larger pixel dimensions first, original order as the
+tie-break. A saved manual `media_gallery_order` wins over auto cover, and auto
+cover only reorders the in-memory outgoing snapshot; it never writes gallery
+order, bumps the gallery revision, touches mirrors or changes archive/export
+order.
+
+`post_review_decisions` records actual manual approve/reject transitions with a
+nullable actor and an origin (`manual`; the initial upgrade backfill uses
+`backfill`, and the server backfill is guarded by a settings marker so a MySQL
+DDL replay cannot duplicate it). Web curation records the signed-in principal
+label, the bot records `telegram:<user id>`, and the CLI records `cli`. No-ops,
+archive transitions, implicit queue approvals and automatic import hard-block
+rejections do not write a decision. `db::review_decisions::load_stats` feeds the
+pure `approval::score` model, which combines smoothed archive-wide, author,
+source and effective-tag approval rates plus optional rating/AI signals and
+returns an estimate only once at least 10 manual decisions exist. The
+informational `approval` field on post cards and detail responses never changes
+state; backfilled rows remain distinguishable by their origin.
+
+`post_rating_suggestions` caches at most one advisory result per post, keyed by
+the post's content/source fingerprint and model. The optional
+`[rating_suggestions]` sidecar on loopback port 8791 classifies up to 12 still
+images (skipping videos and animations) and aggregates the strongest label; the
+worker runs `suggest_rating` jobs under a staging lock. A changed fingerprint
+makes the cached result stale. Applying is an explicit CSRF-protected action
+that calls the normal `posts::set_rating` path and clears the suggestion; it
+never writes `nsfw_override`, state, queue or publication, and `nsfw::evaluate`
+remains the only NSFW policy decision. Dismissing only removes the cached row.
+
+`media_embeddings` stores little-endian `f32` vectors as blobs keyed by
+`(blob_hash, model)` with their dimensions, while `embedding_failures` records
+attempts and exponential backoff. The optional `[embeddings]` sidecar on
+loopback port 8792 serves both image and text vectors in one normalized space.
+The worker's embeddings lane calls `embeddings::index_batch` under a staging
+lock: it embeds missing saved-post still blobs (preferring archived thumbnails,
+skipping videos and animated images), records permanent skips and backoff
+failures, and re-embeds when the model or dimensions change. Nearest-neighbour
+search is a portable cosine scan filtered by model and dimensions, collapsing
+matches to distinct posts with stable tie ordering.
+
+Admin access keeps the configured `[web] token` as a stateless **owner** with
+every permission and adds optional **named admins** in `admin_principals`.
+Named tokens are random 32-byte values shown once, stored only as a blake3
+hash, and carry a CSV permission set (`view`, `import`, `curate`, `queue`,
+`publish`, `channels`, `storage`, `settings`); disabling a principal blocks
+both sessions and bearer use immediately. Browser sessions live in
+`admin_sessions` as hashed cookie tokens with their own CSRF value and a
+30-day sliding expiry, so `check_csrf` verifies the authenticated principal's
+token rather than one global value. A named bearer token has no stored session
+and uses a deterministic CSRF derived from its token hash. `web/access.rs`
+holds an explicit route-permission map enforced after authentication for every
+admin API, action and page; owner-only management routes are
+`GET`/`POST /api/v1/access` and `/api/v1/users`. Telegram bot roles and Mini
+App sessions keep their existing access rules and are unaffected by named
+desktop admins.
+
 Blob bytes live at `blobs/<aa>/<blake3>.<ext>` and thumbnails at
 `thumbs/<aa>/<blake3>.webp`. Identical files across posts are stored once. The metadata database
 tracks the blobs and their media references. The upsert path ensures each referenced
@@ -150,10 +222,13 @@ blob has a catalogue row.
   The web server owns the job worker. With `--no-web`, `run` starts the worker directly.
   `scheduler_pass` runs every 15 s by default. `serve` runs the web server and worker.
 * **Background work.** The worker polls publish and storage jobs, imports and watched
-  checks, gallery edits, tag suggestions, and duplicate indexing independently. The
-  polling interval is 2 s. New gallery jobs also wake the gallery worker immediately.
-  Imports and watched checks share `[import] max_concurrent`. Watches and tag suggestions
-  use file locks in `staging/` to coordinate across processes.
+  checks, gallery edits, tag suggestions, rating suggestions, embedding indexing, and
+  duplicate indexing independently. The polling interval is 2 s. New gallery jobs also
+  wake the gallery worker immediately. Imports and watched checks share
+  `[import] max_concurrent`. Watches, tag suggestions, rating suggestions and
+  embeddings use file locks in `staging/` to coordinate across processes; the rating
+  and embedding lanes park without work when their respective config section is
+  disabled.
 * **Single-flight publishing.** The queue lease admits only one sender per item.
   `queue::lease::acquire_for_gallery` checks the outgoing gallery revision in the same
   transaction that acquires the lease.
@@ -258,11 +333,14 @@ to compose an outgoing post from multiple sources.
 scheduler (15 s tick)
   └─ channels: enabled && !paused && is_due && within active hours && under daily cap
        └─ publish_channel(state, channel, dry_run=false, force=false)
-             1. read queued rows by priority (or interleave eligible artists if shuffle is on)
-            2. load the outgoing gallery and its revision for each candidate
+            1. read queued rows by priority (balanced selection when balance_queue is on;
+                  otherwise interleave eligible artists if shuffle is on)
+            2. load the outgoing gallery and its revision for each candidate;
+                  auto_cover reorders the in-memory gallery unless a manual order exists
                  rejected post or policy veto → queue_db::skip_with_reason
-             3. pinned first; with shuffle use the first eligible item from the mixed order
-                  otherwise consider recent authors and tags with weighted selection
+             3. pinned first; with balance_queue use the balanced selector, otherwise with
+                  shuffle the first eligible item from the mixed order, otherwise consider
+                  recent authors and tags with weighted selection
             4. build_plan: render caption (minijinja + 1024 clipping) and plan messages
                  (media::plan_messages: ≤10 per album, videos separate, caption on the first item)
             5. execute_plan:
@@ -283,8 +361,11 @@ pause the channel. On `run` startup, stale `sending` leases older than 600 s bec
 
 `flush_channel` uses the same per-item publishing path for a snapshot of current
 queued rows. It skips policy vetoes and stops on a delivery error. A staging file
-lock excludes other sends for that channel during the flush. Each item still takes
-its own gallery lease, and each successful send updates the next scheduled slot.
+lock excludes other sends for that channel during the flush. When `balance_queue`
+is on, the flush repeatedly runs the balanced selector over the remaining snapshot
+and feeds successful sends back into its recent-artist/tag history; skipped items
+never count as sent. Each item still takes its own gallery lease, and each
+successful send updates the next scheduled slot.
 
 ### The projection (estimated times)
 
@@ -354,9 +435,15 @@ mount before dispatch, and the shell passes the prefix to React for browser
 URLs. Admin JSON and form paths stay relative to the app root.
 
 The React app loads its CSRF token from `GET /api/v1/session` using the HttpOnly
-session cookie. Sign-in uses a short-lived cookie-bound challenge. Protected API
-requests with an expired session return 401. Admin writes are URL-encoded,
-validate CSRF and return an action message, optional location and any new job IDs.
+session cookie. Sign-in uses a short-lived cookie-bound challenge and accepts the
+owner token or a named admin token; a named sign-in creates a server-side session
+cookie. The session response returns the CSRF token and
+`principal { label, owner, permissions }`. Protected API requests with an expired
+or revoked session return 401. Every admin write validates the authenticated
+principal's CSRF with `check_csrf`, and the central route-permission map in
+`web/access.rs` authorizes reads, mutations and owner-only management after
+authentication. Admin writes are URL-encoded, validate CSRF and return an action
+message, optional location and any new job IDs.
 Media and thumbnails are served from the authenticated blob routes. The post grid
 uses `/thumb/{hash}`. Browsers can reuse thumbnails for a day in their private
 cache, keyed by URL and session cookie. On revalidation, the ETag identifies the
@@ -376,7 +463,11 @@ POST /api/v1/import                      → import one job per target
 POST /api/v1/jobs/retry                  → retry a failed import in a new job
 POST /api/v1/watches/{id}/check          → check a watched source
 POST /api/v1/posts/{id}/tag-suggestions  → suggest tags
+POST /api/v1/posts/{id}/rating-suggestion → run, apply or dismiss a local rating suggestion
 POST /api/v1/posts/{id}/media            → reorder artwork, merge or compress images
+GET /api/v1/embeddings/search?q=…        → local semantic search over saved posts
+GET /api/v1/posts/{id}/similar           → locally similar saved posts
+GET/POST /api/v1/access                  → owner-only named admin management
 ```
 
 Job submissions return 202 with job IDs. Publish, storage drain, and import retry
@@ -401,6 +492,13 @@ posts by default. Use `?sent=all` to include sent posts, `?sent=yes` for sent po
 only, and `?state=all` to include rejected posts. The CLI lists all states unless
 filtered. React appends batches from `/api/v1/posts/cards` with an import-time and
 ID cursor. The card badge identifies Telegram submissions from guests.
+
+Post cards and the post detail response include an optional `approval` likelihood.
+The backend loads `db::review_decisions::load_stats` once per request and calls
+the pure `approval::score` with the post's author, source, effective tags and
+rating/AI signals. Below 10 manual decisions the field is `null`; the React
+`ApprovalMeter` hides on cards and shows "Not enough history yet" on detail. The
+meter is informational only and never approves, rejects or queues a post.
 
 ### Curation and gallery edits
 
@@ -428,6 +526,30 @@ ID cursor. The card badge identifies Telegram submissions from guests.
 * `jobs/tag_suggestions/` sends still images to FoidFinder on loopback. The optional
   Danbooru fallback resolves character names and franchise metadata. Reviews,
   supporting image positions, and catalog mappings are stored in SQLite.
+* `jobs/rating_suggestions/` runs the optional `suggest_rating` job through the
+  local rating-detector sidecar. Up to 12 still images are classified, the
+  strongest label is aggregated and cached in `post_rating_suggestions` with a
+  content/source fingerprint and model, and stale results are refused on apply.
+  `POST /api/v1/posts/{id}/rating-suggestion` handles run/apply/dismiss with CSRF
+  and the `curate` permission; applying calls only `posts::set_rating`, so
+  `nsfw_override`, state and `nsfw::evaluate` policy stay unchanged. The desktop
+  and mobile post pages show the advisory result and evidence links. `doctor`
+  reports the **Rating detector** line.
+* `src/embeddings/` is the loopback client and bounded indexer for the optional
+  embedder; `db::embeddings` stores vectors and failure backoff. When enabled,
+  the worker's embeddings lane backfills saved-post still images automatically,
+  skipping videos/animated files and re-embedding on model or dimension changes.
+  `GET /api/v1/embeddings/search` embeds the query text locally and returns
+  nearest distinct-post cards; `GET /api/v1/posts/{id}/similar` returns similar
+  posts excluding the post itself. Both require `view` and are exposed in the
+  desktop and mobile UI only when embeddings are enabled. `doctor` reports the
+  **Embedder** line.
+* `web/access.rs` implements owner-only named-admin management: list principals
+  with active session counts, create with a one-time plaintext token, validate
+  labels and permission names, and disable, enable or revoke sessions with CSRF.
+  `webui/src/screens/access.tsx` is the owner-only Access screen;
+  `webui/src/permissions.ts` plus `context.tsx` hide or disable unavailable
+  navigation and actions for named admins while the server remains authoritative.
 * `jobs/media_merge.rs` creates a merged image or compressed image derivative;
   `jobs/video_compress.rs` prepares a verified, size-bounded H.264/AAC MP4 with
   `ffmpeg` and `ffprobe`. Video fitting is an explicit background gallery edit,
@@ -537,8 +659,12 @@ backs up the database and full blob store, including source images used for undo
 
 `nujijushi init` writes `config.toml` (0600) + opens the DB. `doctor` is the health report:
 directory, schema, channels, discovered channels, bot users, external tools, cookies, tokens,
-access switches, storage sinks, proxy, then online checks (getMe, per-channel admin rights,
-webhook vs polling) and the `--strict` exit code.
+access switches, storage sinks, optional **Rating detector** (`[rating_suggestions]`) and
+**Embedder** (`[embeddings]`) loopback sidecars, proxy, then online checks (getMe,
+per-channel admin rights, webhook vs polling) and the `--strict` exit code. Both
+optional sidecars are loopback-only services on ports 8791 and 8792 by default; their
+shipped `contrib/` implementations bind `127.0.0.1` and make no outbound requests at
+runtime.
 
 ## Roadmap — composing saved posts from sources
 
@@ -588,12 +714,13 @@ decides from the Bot API message, `is_retryable` drives the retry policy.
 | file | covers |
 |---|---|
 | unit tests in each module | parsing, layout, scheduling math, truncation, access matrix, sinks |
-| `tests/flow.rs` | import → queue → publish, incl. idempotency, partial delivery, `publish_item` |
+| `tests/flow.rs` | import → queue → publish, incl. idempotency, partial delivery, `publish_item`, balanced selection and auto cover ordering |
 | `src/db/live_tests.rs` + `tests/live_flows.rs` | live PostgreSQL/MySQL schema upgrades, migration replay and locking, and import → queue → publish when the test database URLs are set (CI matrix) |
 | `tests/bot.rs` | roles, commands, discovery, t.me ingest, quotas, forwarding |
-| `tests/web.rs` | session/CSRF, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, artist profiles/shared tags/watch suggestions, watches, duplicate review, Mini App admin/guest sign-in, guest-scoped dashboard, media tickets and job pagination |
+| `tests/web.rs` | session/CSRF, named admin tokens/sessions/permission map, channel automation switches, approval payloads, rating suggestions, semantic search/similar posts, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, artist profiles/shared tags/watch suggestions, watches, duplicate review, Mini App admin/guest sign-in, guest-scoped dashboard, media tickets and job pagination |
 | `tests/webhook.rs` | Telegram webhook authentication and update delivery |
 | `tests/storage.rs` | sinks vs. a real WebDAV server, proxy routing, backfill, failures |
 | `tests/captions.rs` + `tests/snapshots/` | the exact caption text per channel configuration |
-| `webui/tests/admin.spec.ts` | React workflows, queue updates, gallery edits, full-resolution images and cached grid thumbnails, and responsive layout |
+| `webui/tests/admin.spec.ts` | React workflows, channel switches, approval meter, rating suggestions, semantic search and similar posts, owner access management and limited-admin UI, queue updates, gallery edits, full-resolution images and cached grid thumbnails, and responsive layout |
 | `webui/tests/app.spec.ts` | mobile app admin/guest sign-in, long-press bulk review, queues, import, jobs pagination, guest rating/rank privacy and mobile layout |
+| `contrib/embedder/test_embedder.py`, `contrib/rating-detector/test_rating_detector.py` | sidecar HTTP contracts, input limits, error handling and label/vector validation (model-less unit tests) |

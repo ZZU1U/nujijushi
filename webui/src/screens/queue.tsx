@@ -29,7 +29,10 @@ export function Queue({ data }: { data: QueuePage }) {
     <section className="panel" data-queue-revision={activity.revision}>
     <p className="hint">
       <PageLink href="/channels">All channels</PageLink> · <PageLink href={channelRoot + '/edit'}>Settings</PageLink> · <PageLink href={channelRoot + '/preview'}>Preview next slots</PageLink>
-      {channel.shuffle_queue && <> · <Badge>Shuffling by artist</Badge></>}
+      {channel.balance_queue
+        ? <> · <Badge>Balance queue</Badge></>
+        : channel.shuffle_queue && <> · <Badge>Shuffling by artist</Badge></>}
+      {channel.auto_cover && <> · <Badge>Auto cover</Badge></>}
       {channel.adaptive_pacing && <> · <Badge>Adaptive pacing</Badge></>}
     </p>
     {channel.enabled

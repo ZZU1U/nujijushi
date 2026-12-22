@@ -7,7 +7,7 @@ import { nsfwOverrideLabel, ratingLabel } from '../labels'
 import { Switch } from '../components/Switch'
 import { useThumbnailsOnly } from '../preferences'
 import { appUrl } from '../paths'
-import { ActionForm, JobProgress, externalUrl } from '../ui'
+import { ActionForm, JobProgress, externalUrl, useCan } from '../ui'
 import { CompressionOptions } from '../admin-ui/CompressionOptions'
 import { useDesktopMotion } from '../admin-ui/useDesktopMotion'
 import { formatDateTime } from '../time'
@@ -42,6 +42,7 @@ interface Compression {
 
 export function PostGallery({ data, editor, wide = false }: { data: PostDetailPage; editor: PostAutosave; wide?: boolean }) {
   const { post, media, media_total, outgoing_count, merge_job, submitter, gallery_version, deliveries } = data
+  const canCurate = useCan('curate')
   const archives = data.gallery_archives
   const labels = archiveLabels(archives)
   const [selected, setSelected] = useState(new Set<number>())
@@ -58,7 +59,7 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
     ? editor.order.map((id) => canonical.get(id)!) : media
   const endpoint = '/posts/' + post.id + '/media'
   const selectedItems = ordered.filter((item) => item.can_select && selected.has(item.id))
-  const editing = busy || Boolean(merge_job?.active)
+  const editing = busy || Boolean(merge_job?.active) || !canCurate
   const commandsDisabled = editing || Boolean(editor.order)
   const compressionDone = compression && merge_job?.id === compression.jobId && merge_job.state === 'done'
   // Rebuilding the gallery can replace every media ID. Match the changed slot by its hashes.
@@ -100,6 +101,7 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
   }
 
   function toggleSelection(id: number) {
+    if (!canCurate) return
     setSelected((previous) => {
       const next = new Set(previous)
       if (!next.delete(id)) next.add(id)

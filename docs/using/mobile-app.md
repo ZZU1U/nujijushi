@@ -27,6 +27,8 @@ The mobile app uses a short-lived bearer session and media ticket instead of coo
 
 Admins from `[access] admins` or the database get the admin app. Listed guests and public-access users land on **Browse** and can switch to their own submissions, rating and anonymous rank; other users see their Telegram ID so you can add it.
 
+The Mini App and **Telegram bot** roles are unchanged by [named admin accounts](../operating/access.md#named-admins). Telegram admins still get the full admin app and guests keep Browse; disabling a named desktop admin does not affect a Telegram admin's stateless 12-hour app session. The phone-first app keeps its current full navigation and controls rather than filtering them by named-admin permissions. If you sign in to `/app` with a named admin browser session, the server still enforces that admin's permissions on every API call, but the mobile UI does not hide forbidden controls; use the [desktop admin](admin-ui.md#admin-access-and-permissions) for scoped administration.
+
 ## Browse channels
 
 **Browse** is the first tab a guest sees. It is a catalogue of what the bot already delivered to the channels it manages, so no configuration and no `[access]` change is needed: every channel from the **Channels** page appears in the picker, and guests who are not members of a private channel simply cannot open its posts in Telegram. Full-size links for a private channel are only minted for guests Telegram reports as current members: the check runs when the catalogue is built, the same way a read session is authorized, and it fails closed when Telegram cannot be reached. Admins get full-size links without that check; a link already issued stays valid until it expires, even if the guest later leaves the channel. A channel with **Protect content** enabled offers no full-size files through Browse for any role; admins open them from the archive instead, and turning protection on rejects already-issued Browse links on their next request.
@@ -71,6 +73,6 @@ A started job also shows a labeled **Elapsed**: the time since the worker claime
 
 ## Notes
 
-Reopening the app generates fresh `initData`; rotating the UI token invalidates outstanding app sessions and tickets. Sessions and tickets are stateless and last up to 12 hours, so removing an admin takes effect for new sign-ins immediately but an already-issued session can remain valid until it expires. Full-size catalogue links expire after their own 12 hours; reload the catalogue to get fresh ones.
+Reopening the app generates fresh `initData`; changing the owner UI token invalidates outstanding app sessions and tickets. Sessions and tickets are stateless and last up to 12 hours, so removing a Telegram admin takes effect for new sign-ins immediately but an already-issued session can remain valid until it expires. Full-size catalogue links expire after their own 12 hours; reload the catalogue to get fresh ones. Named desktop admin sessions use a separate 30-day cookie and are revoked immediately by disabling that admin or revoking its sessions; see [Admin access](../operating/access.md).
 
 The app document allows `https://telegram.org` for the SDK and Telegram iframes in `frame-ancestors`; the admin document keeps `frame-ancestors 'none'` and `X-Frame-Options: DENY`. If a reverse proxy adds its own CSP, preserve the Telegram allowances for `/app`.

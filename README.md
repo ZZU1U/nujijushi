@@ -37,8 +37,9 @@ That's a working private archive. No bot, extra tools or database setup needed. 
 ## What you can do
 
 - **Collect.** Import from Pixiv, FANBOX, Patreon, X, RedNote, Pawchive, Telegram and [other sources](docs/importing/cookies.md). [Clip links in your browser](extension/README.md) or [watch an artist](docs/importing/watches.md) for new work.
-- **Organize.** [Link artist accounts](docs/using/admin-ui.md#link-artist-accounts), search by tags, review duplicates and optionally [get tag suggestions](docs/using/tag-suggestions.md). Identical files share one copy.
-- **Publish.** Choose posts, preview [captions](docs/using/captions.md) with credit and source links, and set each channel's [schedule](docs/using/scheduling.md) and [content rules](docs/using/nsfw.md).
+- **Organize.** [Link artist accounts](docs/using/admin-ui.md#link-artist-accounts), search by tags or [local semantic search](docs/using/semantic-search.md), review duplicates, and optionally use [tag suggestions](docs/using/tag-suggestions.md), [rating suggestions](docs/using/rating-suggestions.md) or the [approval-likelihood meter](docs/using/admin-ui.md#editing-a-post). Identical files share one copy.
+- **Publish.** Choose posts, preview [captions](docs/using/captions.md) with credit and source links, and set each channel's [schedule](docs/using/scheduling.md), [balanced queue and auto cover](docs/using/scheduling.md), and [content rules](docs/using/nsfw.md).
+- **Delegate.** Keep the owner token private or create [named admins with scoped permissions](docs/operating/access.md) for the desktop UI and JSON API.
 - **Keep a second copy.** [Mirror files](docs/operating/storage.md) to a directory, WebDAV, S3-compatible storage or a private Telegram channel. Back up your settings and database separately.
 
 ## Documentation
@@ -46,6 +47,7 @@ That's a working private archive. No bot, extra tools or database setup needed. 
 The [web interface](docs/using/admin-ui.md), [mobile app](docs/using/mobile-app.md), [Telegram bot](docs/operating/bot.md), [command line](docs/using/commands.md) and [JSON API](docs/using/admin-api.md) all work with the same archive. The default [database](docs/operating/database.md) is SQLite; PostgreSQL and MySQL are also supported.
 
 - [Guide index](docs/SUMMARY.md) · [Example settings](config.example.toml) · [Environment variables](.env.example)
+- [Rating suggestions](docs/using/rating-suggestions.md) · [Semantic search](docs/using/semantic-search.md) · [Admin access](docs/operating/access.md)
 - [Troubleshooting](docs/operating/troubleshooting.md) — run `nujijushi doctor --offline` to check a configured installation without contacting Telegram.
 - [Server setup for agents](docs/getting-started/agent-setup.md) — confirm the plan first, leave credentials and sign-in to the owner, and verify private access without publishing.
 

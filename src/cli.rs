@@ -1197,6 +1197,34 @@ async fn cmd_doctor(cfg: Config, strict: bool, offline: bool) -> Result<()> {
         label: "FoidFinder".into(),
         detail,
     });
+    let rating = &cfg.rating_suggestions;
+    let (level, detail) = if rating.enabled {
+        match crate::jobs::rating_suggestions::health(rating.port).await {
+            Ok(()) => (Level::Ok, format!("ready on 127.0.0.1:{}", rating.port)),
+            Err(err) => (Level::Warn, err.to_string()),
+        }
+    } else {
+        (Level::Ok, "disabled".into())
+    };
+    checks.push(Check {
+        level,
+        label: "Rating detector".into(),
+        detail,
+    });
+    let embeddings = &cfg.embeddings;
+    let (level, detail) = if embeddings.enabled {
+        match crate::embeddings::health(embeddings.port).await {
+            Ok(()) => (Level::Ok, format!("ready on 127.0.0.1:{}", embeddings.port)),
+            Err(err) => (Level::Warn, err.to_string()),
+        }
+    } else {
+        (Level::Ok, "disabled".into())
+    };
+    checks.push(Check {
+        level,
+        label: "Embedder".into(),
+        detail,
+    });
 
     let cookies = cfg.cookies_dir();
     let mut found_cookies = 0;
@@ -2117,6 +2145,7 @@ async fn cmd_show(state: &AppState, id: i64, channel: Option<String>, raw: bool)
             .db
             .call(move |conn| crate::db::media_merges::outgoing_post(conn, id))
             .await?;
+        let post = crate::tg::publish::auto_cover_post(state, &channel, post).await?;
         let decision = crate::nsfw::evaluate(&post, &channel, &rules);
         state.resolve_artist_gallery_base().await;
         let plan = crate::tg::publish::build_plan(state, &channel, &post, 0, decision.clone())?;
@@ -2252,7 +2281,15 @@ async fn cmd_set_state(
         .call(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for id in ids {
-                crate::db::reputation::review(&tx, id, target, enabled, true, points)?;
+                crate::db::reputation::review_manual(
+                    &tx,
+                    id,
+                    target,
+                    enabled,
+                    true,
+                    points,
+                    Some("cli"),
+                )?;
             }
             tx.commit()?;
             Ok(())
@@ -4010,5 +4047,64 @@ mod init_tests {
             displayed_ui_token(false, None, Some("generated")).contains("not set"),
             "an existing config without a token must say so instead of printing a unusable value"
         );
+    }
+}
+
+#[cfg(test)]
+mod approval_wiring_tests {
+    use super::cmd_set_state;
+    use crate::config::Config;
+    use crate::db::posts;
+    use crate::db::review_decisions::{self, ORIGIN_MANUAL, ReviewDecision};
+    use crate::model::PostState;
+    use crate::source::NormalizedPost;
+    use crate::state::AppState;
+
+    #[tokio::test]
+    async fn cli_approve_and_reject_record_manual_decisions() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = Config::load_from_home(home.path().to_path_buf()).unwrap();
+        let state = AppState::open(cfg, None).unwrap();
+        let id = state
+            .db
+            .with(|conn| {
+                Ok(posts::upsert(conn, &NormalizedPost::new("pixiv", "cli-decision"), &[])?.0)
+            })
+            .unwrap();
+
+        cmd_set_state(&state, vec![id], PostState::Approved, None)
+            .await
+            .unwrap();
+        // A repeated verdict is a no-op and must not create a second event.
+        cmd_set_state(&state, vec![id], PostState::Approved, None)
+            .await
+            .unwrap();
+        cmd_set_state(&state, vec![id], PostState::Rejected, None)
+            .await
+            .unwrap();
+        cmd_set_state(&state, vec![id], PostState::Rejected, None)
+            .await
+            .unwrap();
+
+        state
+            .db
+            .with(|conn| {
+                let events = review_decisions::for_post(conn, id)?;
+                assert_eq!(
+                    events
+                        .iter()
+                        .map(|event| event.decision)
+                        .collect::<Vec<_>>(),
+                    [ReviewDecision::Approved, ReviewDecision::Rejected]
+                );
+                assert!(
+                    events
+                        .iter()
+                        .all(|event| event.actor.as_deref() == Some("cli")
+                            && event.origin == ORIGIN_MANUAL)
+                );
+                Ok(())
+            })
+            .unwrap();
     }
 }

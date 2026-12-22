@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  action, api, expired, friendly, type ArtistsPage, type DashboardPage, type DuplicatesPage, type ImportPage, type Job,
+  action, api, expired, friendly, type AccessPage, type ArtistsPage, type DashboardPage, type DuplicatesPage, type ImportPage, type Job,
   type JobsPage, type ChannelDeletePage, type ChannelEditPage, type ChannelsPage, type PostDeletePage, type PostDetailPage,
   type PreviewPage, type QueuePage, type QueueStatus, type Session, type SettingsPage, type UsersPage
 } from './api'
@@ -11,7 +11,9 @@ import { Notice } from './components/Notice'
 import { Resource } from './resource'
 import { useGridDensity } from './preferences'
 import { apiUrl, appPath, appUrl } from './paths'
+import { screenAccess } from './permissions'
 import { ACTION } from './labels'
+import { Access } from './screens/access'
 import { ArtistArchive } from './screens/artist_archive'
 import { Artists } from './screens/artists'
 import { Channels } from './screens/channels'
@@ -34,9 +36,9 @@ import './ui-foundation.css'
 
 const nav = [
   ['/', 'dashboard'], ['/posts', 'posts'], ['/channels', 'channels'], ['/import', 'import'],
-  ['/artists', 'artists'], ['/users', 'users'], ['/settings', 'settings'], ['/jobs', 'jobs'],
+  ['/artists', 'artists'], ['/access', 'access'], ['/users', 'users'], ['/settings', 'settings'], ['/jobs', 'jobs'],
 ]
-const localRoute = /^(?:\/|\/(?:login|posts(?:\/\d+(?:\/delete)?)?|artists(?:\/\d+)?|channels(?:\/\d+\/(?:edit|queue|preview|delete))?|jobs|import|users|duplicates|settings))$/
+const localRoute = /^(?:\/|\/(?:login|posts(?:\/\d+(?:\/delete)?)?|artists(?:\/\d+)?|channels(?:\/\d+\/(?:edit|queue|preview|delete))?|jobs|import|access|users|duplicates|settings))$/
 const current = () => (appPath(location.pathname) ?? '/') + location.search + location.hash
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const loginUrl = (path: string) => '/login?next=' + encodeURIComponent(path)
@@ -131,7 +133,7 @@ function Screen({ path, grids }: { path: string; grids: Map<string, GridSnapshot
   if (route === '/') return <Resource<DashboardPage> path={endpoint} initialJobs={(data) => data.jobs}>{(data) => <Dashboard data={data} />}</Resource>
   if (route === '/posts') return <Posts path={route + url.search} snapshots={grids} />
   if (/^\/posts\/\d+\/delete$/.test(route)) return <Resource<PostDeletePage> path={endpoint}>{(data) => <PostDelete data={data} />}</Resource>
-  if (/^\/posts\/\d+$/.test(route)) return <Resource<PostDetailPage> path={endpoint} initialJobs={(data) => [data.merge_job, data.tag_review?.job ?? null]}>{(data, reload) => <PostDetail data={data} reload={reload} />}</Resource>
+  if (/^\/posts\/\d+$/.test(route)) return <Resource<PostDetailPage> path={endpoint} initialJobs={(data) => [data.merge_job, data.tag_review?.job ?? null, data.rating_job]}>{(data, reload) => <PostDetail data={data} reload={reload} />}</Resource>
   if (/^\/artists\/\d+$/.test(route)) return <ArtistArchive path={route} search={url.search} />
   if (route === '/channels') return <Resource<ChannelsPage> path={endpoint}>{(data) => <Channels data={data} />}</Resource>
   if (/^\/channels\/\d+\/delete$/.test(route)) return <Resource<ChannelDeletePage> path={endpoint}>{(data) => <ChannelDelete data={data} />}</Resource>
@@ -146,12 +148,22 @@ function Screen({ path, grids }: { path: string; grids: Map<string, GridSnapshot
   if (route === '/import') return <Resource<ImportPage> path="/import?limit=10" initialJobs={(data) => data.jobs}>{(data) => <Import data={data} />}</Resource>
   if (route === '/artists') return <Resource<ArtistsPage> path={endpoint} initialJobs={(data) => data.unassigned.flatMap((watch) => watch.job ? [watch.job] : [])}>{(data, reload) => <Artists data={data} reload={reload} path={route + url.search} />}</Resource>
   if (route === '/duplicates') return <Resource<DuplicatesPage> path={endpoint}>{(data) => <Duplicates data={data} />}</Resource>
+  if (route === '/access') return <Resource<AccessPage> path={endpoint}>{(data) => <Access data={data} />}</Resource>
   if (route === '/users') return <Resource<UsersPage> path={endpoint}>{(data) => <Users data={data} />}</Resource>
   if (route === '/settings') return <Resource<SettingsPage> path={endpoint}>{(data) => <Settings data={data} />}</Resource>
   return <section className="panel not-found">
     <h1>Page not found</h1>
     <p className="hint">There is no admin screen at <code>{route}</code>.</p>
     <p><PageLink href="/">Back to the dashboard</PageLink></p>
+  </section>
+}
+
+function AccessDenied({ message, canGoHome }: { message: string; canGoHome: boolean }) {
+  return <section className="panel access-denied" role="alert" data-access-denied="">
+    <h1>Access denied</h1>
+    <p>{message}</p>
+    <p className="hint">The server enforces the same permission rules for API requests.</p>
+    {canGoHome && <PageLink className="button small" href="/">Back to the dashboard</PageLink>}
   </section>
 }
 
@@ -288,6 +300,9 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
   const artist = pathname.startsWith('/artists/')
   const tab = pathname === '/duplicates' ? '/posts' : artistIndex || artist ? '/artists' : '/' + (pathname.split('/')[1] ?? '')
   const section = artist ? 'artist archive' : tab === '/' ? 'dashboard' : tab.slice(1)
+  const visibleNav = nav.filter(([href]) => screenAccess(session.principal, href).allowed)
+  const access = screenAccess(session.principal, pathname)
+  const canGoHome = pathname !== '/' && screenAccess(session.principal, '/').allowed
   const navUnderline = useNavUnderline<HTMLElement>(tab)
   const mainRef = useRef<HTMLElement>(null)
   const firstRoute = useRef(true)
@@ -304,7 +319,7 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
     setAnnouncement(document.title)
   }, [section])
   return <Actions.Provider value={{
-    csrf: session.csrf, path, navigate, refresh: () => { }, guardNavigation, expire, notice: setNotice, follow, jobs, onReady,
+    csrf: session.csrf, principal: session.principal, path, navigate, refresh: () => { }, guardNavigation, expire, notice: setNotice, follow, jobs, onReady,
   }}>
     <div className="admin-shell" onClick={click}>
       <a className="skip-link" href="#main">Skip to content</a>
@@ -312,13 +327,13 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
         <PageLink className="brand" href="/"><span className="dot" />nujijushi</PageLink>
         <nav className="desktop-nav" ref={navUnderline.container}>
           <NavUnderline marker={navUnderline.marker} />
-          {nav.map(([href, label]) => <PageLink key={href} href={href} className={tab === href ? 'active' : ''}
+          {visibleNav.map(([href, label]) => <PageLink key={href} href={href} className={tab === href ? 'active' : ''}
             data-nav-active={tab === href ? 'true' : undefined}
             aria-current={tab === href ? 'page' : undefined}>{label}</PageLink>)}
         </nav>
         <details className="mobile-nav">
           <summary>Menu</summary>
-          <nav aria-label="Mobile navigation">{nav.map(([href, label]) => <PageLink key={href} href={href} className={tab === href ? 'active' : ''}
+          <nav aria-label="Mobile navigation">{visibleNav.map(([href, label]) => <PageLink key={href} href={href} className={tab === href ? 'active' : ''}
             aria-current={tab === href ? 'page' : undefined}>{label}</PageLink>)}</nav>
         </details>
         <ActionForm action="/logout" className="inline" beforeSubmit={async () => await navigationGuard.current?.() ?? true}>
@@ -330,7 +345,11 @@ function Workspace({ session, signOut }: { session: Session; signOut: (path: str
         <a href={appUrl('/app')}>Open the mobile app →</a>
       </aside>
       {notice && <Notice className="admin-notice" onDismiss={() => setNotice('')}>{notice}</Notice>}
-      <main id="main" key={pathname} ref={mainRef} tabIndex={-1}><Screen path={path} grids={grids.current} /></main>
+      <main id="main" key={pathname} ref={mainRef} tabIndex={-1}>
+        {access.allowed
+          ? <Screen path={path} grids={grids.current} />
+          : <AccessDenied message={access.message ?? 'You do not have permission to open this screen.'} canGoHome={canGoHome} />}
+      </main>
       <div className="visually-hidden" role="status">{announcement}</div>
       <footer className="foot">nujijushi · local archive · publishes to Telegram via the Bot API</footer>
     </div>

@@ -14,6 +14,7 @@ use tower::ServiceExt;
 use nujijushi::config::Config;
 use nujijushi::db::jobs as job_db;
 use nujijushi::db::posts::NewMedia;
+use nujijushi::db::principals::{self, Permission, Permissions};
 use nujijushi::jobs::JobReport;
 use nujijushi::model::{Channel, NsfwPolicy, PostState, QueueState, Rating};
 use nujijushi::source::{NormalizedPost, PostAuthor};
@@ -186,6 +187,88 @@ impl Harness {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(form.unwrap_or_default().to_owned()))
             .unwrap()
+    }
+
+    fn get_as(&self, path: &str, cookie: &str) -> Request<Body> {
+        Request::get(api_path(path))
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn post_as(&self, path: &str, cookie: &str, body: &str) -> Request<Body> {
+        Request::post(api_path(path))
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn create_admin(&self, label: &str, permissions: &str) -> (i64, String) {
+        let permissions = Permissions::parse(permissions).unwrap();
+        let label = label.to_string();
+        let created = self
+            .state
+            .db
+            .call(move |conn| principals::create(conn, &label, permissions))
+            .await
+            .unwrap();
+        (created.principal.id, created.token)
+    }
+
+    async fn login_attempt(&self, token: &str) -> (StatusCode, Option<String>) {
+        let challenge = self
+            .send(
+                Request::get(api_path("/login"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(challenge.status(), StatusCode::OK);
+        let csrf = Self::json(&challenge)["csrf"].as_str().unwrap().to_string();
+        let challenge_cookie = challenge.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf", &csrf)
+            .append_pair("token", token)
+            .append_pair("next", "/")
+            .finish();
+        let login = self
+            .send(
+                Request::post(api_path("/login"))
+                    .header(header::COOKIE, challenge_cookie)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(form))
+                    .unwrap(),
+            )
+            .await;
+        let cookie = login.headers().get(header::SET_COOKIE).map(|value| {
+            value
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string()
+        });
+        (login.status(), cookie)
+    }
+
+    async fn login(&self, token: &str) -> String {
+        let (status, cookie) = self.login_attempt(token).await;
+        assert_eq!(status, StatusCode::OK, "login failed for {status}");
+        cookie.expect("login session cookie")
+    }
+
+    async fn session_json(&self, cookie: &str) -> serde_json::Value {
+        let response = self.send(self.get_as("/session", cookie)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        Self::json(&response).clone()
     }
 
     async fn send(&self, request: Request<Body>) -> axum::response::Response {
@@ -1495,6 +1578,176 @@ async fn web_review_validates_rewards_and_queues_new_suggestions_atomically() {
         h.mock.texts().is_empty(),
         "the web request must not send Telegram DMs"
     );
+}
+
+#[tokio::test]
+async fn review_decisions_record_manual_transitions_and_skip_noops() {
+    use nujijushi::db::review_decisions::{self, ORIGIN_MANUAL, ReviewDecision};
+
+    let h = harness();
+    let post = h.post_only("decisions").await;
+    let path = format!("/posts/{post}");
+
+    // Automatic import hard-block rejections are not manual review decisions.
+    let cfg = (*h.state.cfg).clone();
+    let blocked = h
+        .state
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO tag_rules (tag, action) VALUES ('blocked', 'block')",
+                [],
+            )?;
+            let mut blocked = NormalizedPost::new("pixiv", "blocked-auto");
+            blocked.tags.push("blocked".into());
+            let id = nujijushi::db::posts::store_import(conn, &blocked, &[], None, false, &cfg)?
+                .post_id
+                .unwrap();
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    h.state
+        .db
+        .with(|conn| {
+            assert_eq!(
+                nujijushi::db::posts::get(conn, blocked)?.state,
+                PostState::Rejected
+            );
+            assert!(review_decisions::for_post(conn, blocked)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+
+    // Owner approval records the principal label, and repeating it logs nothing.
+    let approve = format!("csrf={}&state=approved", h.ws.csrf);
+    assert_eq!(
+        h.send(h.post(&path, &approve)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.send(h.post(&path, &approve)).await.status(),
+        StatusCode::OK
+    );
+    h.state
+        .db
+        .with(|conn| {
+            let events = review_decisions::for_post(conn, post)?;
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].decision, ReviewDecision::Approved);
+            assert_eq!(events[0].actor.as_deref(), Some("Owner"));
+            assert_eq!(events[0].origin, ORIGIN_MANUAL);
+            Ok(())
+        })
+        .unwrap();
+
+    // A named admin's reversal records their label; archive is not a verdict.
+    let (_, token) = h.create_admin("Curator", "view,curate").await;
+    let cookie = h.login(&token).await;
+    let csrf = h.session_json(&cookie).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let reject = format!("csrf={csrf}&state=rejected");
+    assert_eq!(
+        h.send(h.post_as(&path, &cookie, &reject)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.send(h.post_as(&path, &cookie, &reject)).await.status(),
+        StatusCode::OK
+    );
+    let archive = format!("csrf={csrf}&state=archived");
+    assert_eq!(
+        h.send(h.post_as(&path, &cookie, &archive)).await.status(),
+        StatusCode::OK
+    );
+    h.state
+        .db
+        .with(|conn| {
+            let events = review_decisions::for_post(conn, post)?;
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[1].decision, ReviewDecision::Rejected);
+            assert_eq!(events[1].actor.as_deref(), Some("Curator"));
+            assert_eq!(events[1].origin, ORIGIN_MANUAL);
+            Ok(())
+        })
+        .unwrap();
+
+    // Bulk curation records once per actual transition with the same actor rule.
+    let other = h.post_only("decisions-bulk").await;
+    let bulk = format!("csrf={}&action=approve&sel_{other}=on", h.ws.csrf);
+    for _ in 0..2 {
+        assert_eq!(
+            h.send(h.post("/posts", &bulk)).await.status(),
+            StatusCode::OK
+        );
+    }
+    h.state
+        .db
+        .with(|conn| {
+            let events = review_decisions::for_post(conn, other)?;
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].decision, ReviewDecision::Approved);
+            assert_eq!(events[0].actor.as_deref(), Some("Owner"));
+            assert_eq!(events[0].origin, ORIGIN_MANUAL);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn approval_likelihood_is_exposed_on_post_cards_and_detail() {
+    use nujijushi::db::review_decisions::{self, ORIGIN_MANUAL, ReviewDecision};
+
+    let h = harness();
+    let post = h.post_only("likelihood").await;
+
+    // Fewer than 10 decisions yields no estimate on either surface.
+    let detail = h.page(&format!("/posts/{post}")).await;
+    assert!(detail["approval"].is_null());
+    let page = h.page("/posts?state=all").await;
+    let card = page["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == post)
+        .expect("post card");
+    assert!(card["approval"].is_null());
+
+    // Ten alternating decisions on the post give a neutral 50% estimate.
+    h.state
+        .db
+        .with(|conn| {
+            for index in 0..10 {
+                let decision = if index % 2 == 0 {
+                    ReviewDecision::Approved
+                } else {
+                    ReviewDecision::Rejected
+                };
+                assert!(review_decisions::record_decision(
+                    conn,
+                    post,
+                    decision,
+                    Some("seed"),
+                    ORIGIN_MANUAL,
+                )?);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let expected = serde_json::json!({ "score": 50, "sample_size": 10 });
+    let detail = h.page(&format!("/posts/{post}")).await;
+    assert_eq!(detail["approval"], expected);
+    let page = h.page("/posts?state=all").await;
+    let card = page["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == post)
+        .expect("post card");
+    assert_eq!(card["approval"], expected);
 }
 
 #[tokio::test]
@@ -4180,6 +4433,23 @@ fn tagger_harness(port: u16) -> Harness {
     h
 }
 
+fn rating_harness(port: u16) -> Harness {
+    let mut h = harness();
+    let cfg = Arc::make_mut(&mut h.state.cfg);
+    cfg.rating_suggestions.enabled = true;
+    cfg.rating_suggestions.port = std::num::NonZeroU16::new(port).unwrap();
+    h.ws = WebState::new(h.state.clone()).unwrap();
+    h
+}
+
+async fn rating_post(h: &Harness, id: i64) -> nujijushi::model::Post {
+    h.state
+        .db
+        .call(move |conn| nujijushi::db::posts::get(conn, id))
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn post_detail_renders_with_tag_suggestions_enabled_before_the_first_job() {
     let mut h = harness();
@@ -4677,6 +4947,290 @@ async fn a_slow_tagger_keeps_its_archive_lock_and_does_not_delay_publishing() {
         1
     );
     assert_eq!(h.job_state(slow).await, "done");
+    server.abort();
+}
+
+#[tokio::test]
+async fn rating_suggestion_is_hidden_and_disabled_by_default() {
+    let h = harness();
+    let post_id = h.post_only("rating-disabled").await;
+    let detail = h.page(&format!("/posts/{post_id}")).await;
+    assert_eq!(detail["can_suggest_rating"], false);
+    assert!(detail["rating_suggestion"].is_null());
+    assert!(detail["rating_job"].is_null());
+    let path = format!("/posts/{post_id}/rating-suggestion");
+    let response = h
+        .send(h.post(&path, &format!("csrf={}&action=run", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        Harness::message(&response).contains("disabled"),
+        "{}",
+        Harness::message(&response)
+    );
+    assert!(h.jobs().await.is_empty());
+}
+
+#[tokio::test]
+async fn rating_suggestion_flow_is_explicit_scoped_and_never_changes_policy_or_rating_until_apply()
+{
+    use axum::{Router, routing::post};
+    use nujijushi::db::{posts, queue, tags as tag_db};
+    use nujijushi::jobs::worker::JobWorker;
+    use nujijushi::nsfw::{Verdict, evaluate};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let handler = {
+        let requests = requests.clone();
+        move || {
+            let requests = requests.clone();
+            async move {
+                requests.fetch_add(1, Ordering::Relaxed);
+                axum::Json(serde_json::json!({
+                    "label": "explicit",
+                    "scores": {"sfw": 0.05, "questionable": 0.15, "explicit": 0.8},
+                    "model": "mock-rating@1"
+                }))
+            }
+        }
+    };
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route("/api/classify", post(handler)),
+        )
+        .await
+        .unwrap();
+    });
+    let h = rating_harness(port);
+    let post_id = h.post_only("rating-web").await;
+    let path = format!("/posts/{post_id}/rating-suggestion");
+    let detail = h.page(&format!("/posts/{post_id}")).await;
+    assert_eq!(detail["can_suggest_rating"], true);
+    assert!(detail["rating_suggestion"].is_null());
+    assert!(detail["rating_job"].is_null());
+
+    let mut channel = h.add_channel().await;
+    channel.nsfw_policy = NsfwPolicy::Spoil;
+    let rules = h
+        .state
+        .db
+        .with(|conn| tag_db::TagRules::load(conn))
+        .unwrap();
+    let before = evaluate(&rating_post(&h, post_id).await, &channel, &rules);
+    assert_eq!(before.verdict, Verdict::Send);
+
+    let mut anonymous = h.post(&path, &format!("csrf={}&action=run", h.ws.csrf));
+    anonymous.headers_mut().remove(header::COOKIE);
+    assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
+    for body in [
+        "csrf=wrong&action=run".to_string(),
+        format!("csrf={}&action=unknown", h.ws.csrf),
+        format!("csrf={}&action=apply", h.ws.csrf),
+    ] {
+        let response = h.send(h.post(&path, &body)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "body: {body}");
+    }
+    assert!(h.jobs().await.is_empty());
+
+    let (_, view_token) = h.create_admin("Rating viewer", "view").await;
+    let view_cookie = h.login(&view_token).await;
+    let view_csrf = h.session_json(&view_cookie).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let denied = h
+        .send(h.post_as(&path, &view_cookie, &format!("csrf={view_csrf}&action=run")))
+        .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(h.jobs().await.is_empty());
+
+    let (_, token) = h.create_admin("Rating curator", "view,curate").await;
+    let curator = h.login(&token).await;
+    let curator_csrf = h.session_json(&curator).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let queued = h
+        .send(h.post_as(&path, &curator, &format!("csrf={curator_csrf}&action=run")))
+        .await;
+    assert_eq!(queued.status(), StatusCode::ACCEPTED);
+    let job_id = Harness::json(&queued)["job_ids"][0].as_i64().unwrap();
+    let duplicate = h
+        .send(h.post(&path, &format!("csrf={}&action=run", h.ws.csrf)))
+        .await;
+    assert_eq!(duplicate.status(), StatusCode::OK);
+    assert!(
+        Harness::message(&duplicate).contains("already queued"),
+        "{}",
+        Harness::message(&duplicate)
+    );
+    let jobs = h.jobs().await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].kind, nujijushi::jobs::KIND_RATING_SUGGESTIONS);
+    let pending = h.page(&format!("/posts/{post_id}")).await;
+    assert_eq!(pending["rating_job"]["id"], job_id);
+    assert_eq!(pending["rating_job"]["state"], "pending");
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+
+    assert_eq!(JobWorker::new(h.state.clone()).drain().await.unwrap(), 1);
+    assert_eq!(h.job_state(job_id).await, "done");
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    let detail = h.page(&format!("/posts/{post_id}")).await;
+    let suggestion = &detail["rating_suggestion"];
+    assert_eq!(suggestion["label"], "explicit");
+    assert!((suggestion["score"].as_f64().unwrap() - 0.8).abs() < 1e-9);
+    assert_eq!(suggestion["scores"]["sfw"], 0.05);
+    assert_eq!(suggestion["scores"]["questionable"], 0.15);
+    assert_eq!(suggestion["scores"]["explicit"], 0.8);
+    assert_eq!(suggestion["model"], "mock-rating@1");
+    assert_eq!(suggestion["images"], serde_json::json!([1]));
+    assert_eq!(suggestion["stale"], false);
+    let untouched = rating_post(&h, post_id).await;
+    assert_eq!(
+        untouched.rating,
+        Rating::Sfw,
+        "suggestion must not change rating"
+    );
+    assert_eq!(untouched.state, PostState::New);
+    assert_eq!(untouched.nsfw_override, None);
+    let after = evaluate(&untouched, &channel, &rules);
+    assert_eq!(
+        after, before,
+        "checking a rating must not affect NSFW policy"
+    );
+    h.state
+        .db
+        .with(|conn| {
+            assert!(queue::for_post(conn, post_id)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+
+    // A wrong CSRF cannot apply the suggestion.
+    let rejected = h
+        .send(h.post_as(&path, &curator, "csrf=wrong&action=apply"))
+        .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(rating_post(&h, post_id).await.rating, Rating::Sfw);
+
+    let applied = h
+        .send(h.post_as(
+            &path,
+            &curator,
+            &format!("csrf={curator_csrf}&action=apply"),
+        ))
+        .await;
+    assert_eq!(applied.status(), StatusCode::OK);
+    assert!(
+        Harness::message(&applied).contains("Rating applied"),
+        "{}",
+        Harness::message(&applied)
+    );
+    let updated = rating_post(&h, post_id).await;
+    assert_eq!(updated.rating, Rating::Explicit);
+    assert_eq!(
+        updated.state,
+        PostState::New,
+        "apply must not review the post"
+    );
+    assert_eq!(
+        updated.nsfw_override, None,
+        "apply must not set an override"
+    );
+    h.state
+        .db
+        .with(|conn| {
+            assert!(queue::for_post(conn, post_id)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    // Existing NSFW policy still decides the outcome from the updated rating.
+    assert_eq!(
+        evaluate(&updated, &channel, &rules).verdict,
+        Verdict::SendSpoilered
+    );
+    let detail = h.page(&format!("/posts/{post_id}")).await;
+    assert!(detail["rating_suggestion"].is_null());
+    let again = h
+        .send(h.post_as(
+            &path,
+            &curator,
+            &format!("csrf={curator_csrf}&action=apply"),
+        ))
+        .await;
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+
+    // Dismiss clears a fresh suggestion without changing the rating.
+    let queued = h
+        .send(h.post_as(&path, &curator, &format!("csrf={curator_csrf}&action=run")))
+        .await;
+    assert_eq!(queued.status(), StatusCode::ACCEPTED);
+    assert_eq!(JobWorker::new(h.state.clone()).drain().await.unwrap(), 1);
+    assert!(h.page(&format!("/posts/{post_id}")).await["rating_suggestion"].is_object());
+    let denied = h
+        .send(h.post_as(&path, &curator, "csrf=wrong&action=dismiss"))
+        .await;
+    assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+    let dismissed = h
+        .send(h.post_as(
+            &path,
+            &curator,
+            &format!("csrf={curator_csrf}&action=dismiss"),
+        ))
+        .await;
+    assert_eq!(dismissed.status(), StatusCode::OK);
+    let detail = h.page(&format!("/posts/{post_id}")).await;
+    assert!(detail["rating_suggestion"].is_null());
+    assert_eq!(rating_post(&h, post_id).await.rating, Rating::Explicit);
+
+    // Changing source metadata marks the cached suggestion stale; it is shown
+    // with the notice, cannot be applied, and can still be dismissed.
+    let queued = h
+        .send(h.post_as(&path, &curator, &format!("csrf={curator_csrf}&action=run")))
+        .await;
+    assert_eq!(queued.status(), StatusCode::ACCEPTED);
+    assert_eq!(JobWorker::new(h.state.clone()).drain().await.unwrap(), 1);
+    h.state
+        .db
+        .with(|conn| {
+            let mut changed = NormalizedPost::new("pixiv", "rating-web");
+            changed.raw_json = Some(r#"{"title":"changed after check"}"#.into());
+            posts::upsert(conn, &changed, &[])?;
+            Ok(())
+        })
+        .unwrap();
+    let detail = h.page(&format!("/posts/{post_id}")).await;
+    assert_eq!(detail["rating_suggestion"]["stale"], true);
+    assert_eq!(detail["rating_suggestion"]["label"], "explicit");
+    let stale_rating = rating_post(&h, post_id).await.rating;
+    let stale = h
+        .send(h.post_as(
+            &path,
+            &curator,
+            &format!("csrf={curator_csrf}&action=apply"),
+        ))
+        .await;
+    assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        Harness::message(&stale).contains("stale"),
+        "{}",
+        Harness::message(&stale)
+    );
+    // The rejected stale apply left the current rating unchanged.
+    assert_eq!(rating_post(&h, post_id).await.rating, stale_rating);
+    let dismissed = h
+        .send(h.post_as(
+            &path,
+            &curator,
+            &format!("csrf={curator_csrf}&action=dismiss"),
+        ))
+        .await;
+    assert_eq!(dismissed.status(), StatusCode::OK);
+    assert!(h.page(&format!("/posts/{post_id}")).await["rating_suggestion"].is_null());
     server.abort();
 }
 
@@ -6233,6 +6787,69 @@ async fn channel_adaptive_pacing_setting_can_be_enabled_preserved_and_disabled()
 }
 
 #[tokio::test]
+async fn channel_balance_queue_and_auto_cover_round_trip_through_views() {
+    use nujijushi::db::channels;
+
+    let h = harness();
+    let channel = h.add_channel().await;
+    let path = format!("/channels/{}/edit", channel.id);
+    let api = format!("/api/v1{path}");
+    let queue_path = format!("/channels/{}/queue", channel.id);
+    let preview_path = format!("/channels/{}/preview", channel.id);
+    let form = format!(
+        "csrf={}&title=Art&tg_id={}&enabled=true",
+        h.ws.csrf, channel.tg_id
+    );
+
+    let edit = h.page(&path).await;
+    assert_eq!(edit["channel"]["balance_queue"], false);
+    assert_eq!(edit["channel"]["auto_cover"], false);
+    assert_eq!(h.page(&queue_path).await["channel"]["balance_queue"], false);
+    assert_eq!(h.page(&queue_path).await["channel"]["auto_cover"], false);
+    assert_eq!(
+        h.page(&preview_path).await["channel"]["balance_queue"],
+        false
+    );
+    assert_eq!(h.page(&preview_path).await["channel"]["auto_cover"], false);
+    let dashboard = h.page("/").await;
+    assert_eq!(dashboard["channels"][0]["balance_queue"], false);
+    assert_eq!(dashboard["channels"][0]["auto_cover"], false);
+
+    for (field, balance, cover) in [
+        ("&balance_queue=true", true, false),
+        ("", true, false),
+        ("&auto_cover=true", true, true),
+        ("&balance_queue=false", false, true),
+        ("&auto_cover=false", false, false),
+    ] {
+        let response = h.send(h.post(&api, &format!("{form}{field}"))).await;
+        assert!(response.status().is_success(), "POST {field}");
+        let edit = h.page(&path).await;
+        assert_eq!(edit["channel"]["balance_queue"], balance, "edit {field}");
+        assert_eq!(edit["channel"]["auto_cover"], cover, "edit {field}");
+        let queue = h.page(&queue_path).await;
+        assert_eq!(queue["channel"]["balance_queue"], balance, "queue {field}");
+        assert_eq!(queue["channel"]["auto_cover"], cover, "queue {field}");
+        let preview = h.page(&preview_path).await;
+        assert_eq!(
+            preview["channel"]["balance_queue"], balance,
+            "preview {field}"
+        );
+        assert_eq!(preview["channel"]["auto_cover"], cover, "preview {field}");
+        let dashboard = h.page("/").await;
+        assert_eq!(dashboard["channels"][0]["balance_queue"], balance);
+        assert_eq!(dashboard["channels"][0]["auto_cover"], cover);
+        let stored = h
+            .state
+            .db
+            .with(|conn| channels::get(conn, channel.id))
+            .unwrap();
+        assert_eq!(stored.balance_queue, balance, "stored {field}");
+        assert_eq!(stored.auto_cover, cover, "stored {field}");
+    }
+}
+
+#[tokio::test]
 async fn post_detail_lists_each_channel_delivery_state() {
     let h = harness();
     let channel = h.add_channel().await;
@@ -6991,6 +7608,741 @@ async fn assert_admin_login(prefix: &str) {
 }
 
 #[tokio::test]
+async fn owner_session_reports_full_permissions_and_keeps_admin_user_access() {
+    let h = harness();
+    let response = h.send(h.get("/session")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = Harness::json(&response).clone();
+    assert_eq!(session["csrf"], h.ws.csrf);
+    assert_eq!(session["principal"]["label"], "Owner");
+    assert_eq!(session["principal"]["owner"], true);
+    let expected: Vec<&str> = Permission::ALL.iter().map(|p| p.as_str()).collect();
+    assert_eq!(
+        session["principal"]["permissions"],
+        serde_json::json!(expected)
+    );
+    let users = h.send(h.get("/users")).await;
+    assert_eq!(users.status(), StatusCode::OK);
+    assert!(Harness::json(&users)["users"].is_array());
+}
+
+#[tokio::test]
+async fn named_admin_login_scopes_reads_and_writes_by_permission() {
+    let h = harness();
+    let (principal_id, token) = h.create_admin("Curator", "view,curate").await;
+    assert_eq!(token.len(), 64);
+    assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+    let cookie = h.login(&token).await;
+    assert_ne!(cookie, format!("{}={}", auth::COOKIE, h.ws.session));
+    let session = h.session_json(&cookie).await;
+    assert_eq!(session["principal"]["label"], "Curator");
+    assert_eq!(session["principal"]["owner"], false);
+    assert_eq!(
+        session["principal"]["permissions"],
+        serde_json::json!(["view", "curate"])
+    );
+    let csrf = session["csrf"].as_str().unwrap().to_string();
+    assert_ne!(csrf, h.ws.csrf);
+
+    let post_id = h.post_only("scoped-curator").await;
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie)).await.status(),
+        StatusCode::OK
+    );
+    let edit = h
+        .send(h.post_as(
+            &format!("/posts/{post_id}"),
+            &cookie,
+            &format!("csrf={csrf}&notes=reviewed"),
+        ))
+        .await;
+    assert_eq!(edit.status(), StatusCode::OK);
+    let stored = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    assert_eq!(stored.notes.as_deref(), Some("reviewed"));
+
+    for (path, body) in [
+        ("/import", format!("csrf={csrf}&targets=%2Ftmp%2Fscoped")),
+        ("/settings", format!("csrf={csrf}")),
+        ("/storage/drain", format!("csrf={csrf}")),
+        ("/publish", format!("csrf={csrf}")),
+        (
+            "/channels",
+            format!("csrf={csrf}&title=Blocked&tg_id=%40blocked"),
+        ),
+        ("/queue/action", format!("csrf={csrf}&id=1&action=pin")),
+    ] {
+        let denied = h.send(h.post_as(path, &cookie, &body)).await;
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(denied.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(
+            Harness::json(&denied)["error"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty()),
+            "{path}"
+        );
+    }
+    assert!(h.jobs().await.is_empty());
+
+    let users = h.send(h.get_as("/users", &cookie)).await;
+    assert_eq!(users.status(), StatusCode::FORBIDDEN);
+    assert!(Harness::json(&users)["error"].as_str().is_some());
+    let access = h.send(h.get_as("/access", &cookie)).await;
+    assert_eq!(access.status(), StatusCode::FORBIDDEN);
+
+    let bad = h
+        .send(h.post_as(
+            &format!("/posts/{post_id}"),
+            &cookie,
+            "csrf=wrong&notes=bad",
+        ))
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let stored = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    assert_eq!(stored.notes.as_deref(), Some("reviewed"));
+
+    let (_, empty_token) = h.create_admin("No access", "").await;
+    let empty_cookie = h.login(&empty_token).await;
+    let empty_session = h.session_json(&empty_cookie).await;
+    assert_eq!(
+        empty_session["principal"]["permissions"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &empty_cookie)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.send(h.get_as("/session", &empty_cookie)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.state
+            .db
+            .with(|conn| principals::get(conn, principal_id))
+            .unwrap()
+            .unwrap()
+            .label,
+        "Curator"
+    );
+}
+
+#[tokio::test]
+async fn named_admin_permissions_gate_each_mutation_area() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    let (_, queue_id) = h.queue_a_post("queue-permission", &channel).await;
+    let post_id = h.post_only("curate-permission").await;
+
+    for permission in Permission::ALL {
+        let name = permission.as_str();
+        let (_, token) = h.create_admin(&format!("Only {name}"), name).await;
+        let cookie = h.login(&token).await;
+        let session = h.session_json(&cookie).await;
+        assert_eq!(
+            session["principal"]["permissions"],
+            serde_json::json!([name])
+        );
+        assert_eq!(session["principal"]["owner"], false);
+        let csrf = session["csrf"].as_str().unwrap().to_string();
+        let (allowed, expected) = match name {
+            "view" => (
+                h.send(h.get_as("/dashboard", &cookie)).await,
+                StatusCode::OK,
+            ),
+            "import" => (
+                h.send(h.post_as(
+                    "/import",
+                    &cookie,
+                    &format!("csrf={csrf}&targets=%2Ftmp%2Fpermission-import"),
+                ))
+                .await,
+                StatusCode::ACCEPTED,
+            ),
+            "curate" => (
+                h.send(h.post_as(
+                    &format!("/posts/{post_id}"),
+                    &cookie,
+                    &format!("csrf={csrf}&notes=curated-by-{name}"),
+                ))
+                .await,
+                StatusCode::OK,
+            ),
+            "queue" => (
+                h.send(h.post_as(
+                    "/queue/action",
+                    &cookie,
+                    &format!("csrf={csrf}&id={queue_id}&action=pin"),
+                ))
+                .await,
+                StatusCode::OK,
+            ),
+            "publish" => (
+                h.send(h.post_as("/publish", &cookie, &format!("csrf={csrf}")))
+                    .await,
+                StatusCode::OK,
+            ),
+            "channels" => (
+                h.send(h.post_as(
+                    &format!("/channels/{}/schedule", channel.id),
+                    &cookie,
+                    &format!("csrf={csrf}&action=pause"),
+                ))
+                .await,
+                StatusCode::OK,
+            ),
+            "storage" => (
+                h.send(h.post_as("/storage/drain", &cookie, &format!("csrf={csrf}")))
+                    .await,
+                StatusCode::ACCEPTED,
+            ),
+            "settings" => (
+                h.send(h.post_as("/settings", &cookie, &format!("csrf={csrf}")))
+                    .await,
+                StatusCode::OK,
+            ),
+            other => panic!("unhandled permission {other}"),
+        };
+        assert_eq!(
+            allowed.status(),
+            expected,
+            "{name} should allow its own area"
+        );
+        if name != "view" {
+            let read = h.send(h.get_as("/dashboard", &cookie)).await;
+            assert_eq!(read.status(), StatusCode::FORBIDDEN, "{name} without view");
+        }
+        let denied_path = if name == "settings" {
+            "/import"
+        } else {
+            "/settings"
+        };
+        let denied = h
+            .send(h.post_as(denied_path, &cookie, &format!("csrf={csrf}")))
+            .await;
+        assert_eq!(
+            denied.status(),
+            StatusCode::FORBIDDEN,
+            "{name} should be denied {denied_path}"
+        );
+        assert!(Harness::json(&denied)["error"].as_str().is_some());
+    }
+}
+
+#[tokio::test]
+async fn csrf_is_bound_to_the_named_identity_and_session() {
+    let h = harness();
+    let (_, token_a) = h.create_admin("Admin A", "view,curate").await;
+    let (_, token_b) = h.create_admin("Admin B", "view,curate").await;
+    let cookie_a = h.login(&token_a).await;
+    let cookie_b = h.login(&token_b).await;
+    let csrf_a = h.session_json(&cookie_a).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let csrf_b = h.session_json(&cookie_b).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(csrf_a, csrf_b);
+    assert_ne!(csrf_a, h.ws.csrf);
+    let second_session = h.login(&token_a).await;
+    let second_csrf = h.session_json(&second_session).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(
+        csrf_a, second_csrf,
+        "each named cookie session has its own CSRF value"
+    );
+    let post_id = h.post_only("csrf-bound").await;
+    let action = format!("/posts/{post_id}");
+    for (cookie, csrf) in [
+        (&cookie_b, csrf_a.as_str()),
+        (&second_session, csrf_a.as_str()),
+        (&cookie_b, h.ws.csrf.as_str()),
+        (&cookie_a, csrf_b.as_str()),
+    ] {
+        let denied = h
+            .send(h.post_as(&action, cookie, &format!("csrf={csrf}&notes=wrong")))
+            .await;
+        assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+    }
+    let stored = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    assert_eq!(stored.notes, None);
+    let allowed = h
+        .send(h.post_as(&action, &cookie_b, &format!("csrf={csrf_b}&notes=right")))
+        .await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let stored = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    assert_eq!(stored.notes.as_deref(), Some("right"));
+}
+
+#[tokio::test]
+async fn revoking_a_session_or_disabling_a_named_admin_invalidates_access_immediately() {
+    let h = harness();
+    let (principal_id, token) = h.create_admin("Sessioned", "view").await;
+    let cookie_one = h.login(&token).await;
+    let cookie_two = h.login(&token).await;
+    let csrf_one = h.session_json(&cookie_one).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_one)).await.status(),
+        StatusCode::OK
+    );
+    let logout = h
+        .send(h.post_as("/logout", &cookie_one, &format!("csrf={csrf_one}")))
+        .await;
+    assert_eq!(logout.status(), StatusCode::OK);
+    let replayed = h.send(h.get_as("/dashboard", &cookie_one)).await;
+    assert_eq!(replayed.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(replayed.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_two)).await.status(),
+        StatusCode::OK
+    );
+    h.state
+        .db
+        .with(|conn| principals::revoke_sessions(conn, principal_id))
+        .unwrap();
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_two)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let cookie_three = h.login(&token).await;
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_three)).await.status(),
+        StatusCode::OK
+    );
+    h.state
+        .db
+        .with(|conn| principals::disable(conn, principal_id))
+        .unwrap();
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_three)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.send(h.bearer("/api/v1/session", &token, None))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(h.login_attempt(&token).await.0, StatusCode::UNAUTHORIZED);
+
+    h.state
+        .db
+        .with(|conn| principals::enable(conn, principal_id))
+        .unwrap();
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_three)).await.status(),
+        StatusCode::UNAUTHORIZED,
+        "a disabled account's old sessions do not return after enabling it"
+    );
+    assert_eq!(
+        h.send(h.bearer("/api/v1/session", &token, None))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let cookie_four = h.login(&token).await;
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_four)).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn named_bearer_tokens_define_their_own_csrf_and_scopes() {
+    let h = harness();
+    let (_, token) = h.create_admin("Bearer admin", "view,curate").await;
+    let post_id = h.post_only("bearer-curate").await;
+    let session = h.send(h.bearer("/api/v1/session", &token, None)).await;
+    assert_eq!(session.status(), StatusCode::OK);
+    assert!(session.headers().get(header::SET_COOKIE).is_none());
+    let body = Harness::json(&session).clone();
+    assert_eq!(body["principal"]["label"], "Bearer admin");
+    assert_eq!(body["principal"]["owner"], false);
+    assert_eq!(
+        body["principal"]["permissions"],
+        serde_json::json!(["view", "curate"])
+    );
+    let csrf = body["csrf"].as_str().unwrap().to_string();
+    assert_ne!(csrf, h.ws.csrf);
+    let repeated = h.send(h.bearer("/api/v1/session", &token, None)).await;
+    assert_eq!(Harness::json(&repeated)["csrf"], csrf);
+
+    let allowed = h
+        .send(h.bearer(
+            &format!("/api/v1/posts/{post_id}"),
+            &token,
+            Some(&format!("csrf={csrf}&notes=bearer")),
+        ))
+        .await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let stored = h
+        .state
+        .db
+        .with(|conn| nujijushi::db::posts::get(conn, post_id))
+        .unwrap();
+    assert_eq!(stored.notes.as_deref(), Some("bearer"));
+    let wrong = h
+        .send(h.bearer(
+            &format!("/api/v1/posts/{post_id}"),
+            &token,
+            Some("csrf=wrong&notes=bad"),
+        ))
+        .await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        h.send(h.bearer("/api/v1/session", "not-a-token", None))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let (_, import_token) = h.create_admin("Only import bearer", "import").await;
+    let import_session = h
+        .send(h.bearer("/api/v1/session", &import_token, None))
+        .await;
+    assert_eq!(import_session.status(), StatusCode::OK);
+    let import_csrf = Harness::json(&import_session)["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let denied = h
+        .send(h.bearer("/api/v1/dashboard", &import_token, None))
+        .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(Harness::json(&denied)["error"].as_str().is_some());
+    let imported = h
+        .send(h.bearer(
+            "/api/v1/import",
+            &import_token,
+            Some(&format!(
+                "csrf={import_csrf}&targets=%2Ftmp%2Fbearer-import"
+            )),
+        ))
+        .await;
+    assert_eq!(imported.status(), StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn unauthenticated_api_requests_return_401_json() {
+    let h = harness();
+    for request in [
+        Request::get(api_path("/session"))
+            .body(Body::empty())
+            .unwrap(),
+        Request::get(api_path("/dashboard"))
+            .body(Body::empty())
+            .unwrap(),
+        Request::post(api_path("/posts"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("csrf=anything"))
+            .unwrap(),
+    ] {
+        let response = h.send(request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(Harness::json(&response)["error"].as_str().is_some());
+    }
+    let wrong = h
+        .send(h.bearer("/api/v1/session", "wrong-token", None))
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert!(Harness::json(&wrong)["error"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn limited_admin_pages_return_html_403_and_owner_management_is_owner_only() {
+    let h = harness();
+    let (_, view_token) = h.create_admin("Viewer", "view").await;
+    let view_cookie = h.login(&view_token).await;
+    let csrf = h.session_json(&view_cookie).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let denied_page = h
+        .send(
+            Request::get("/users")
+                .header(header::COOKIE, &view_cookie)
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(denied_page.status(), StatusCode::FORBIDDEN);
+    assert!(
+        denied_page.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert_eq!(denied_page.headers()[header::CACHE_CONTROL], "no-store");
+    let html = body_text(denied_page).await;
+    assert!(html.contains("403 Forbidden"), "{html}");
+    assert!(html.contains("owner"), "{html}");
+
+    let all_token = Permissions::ALL.to_string();
+    let (_, all_token) = h.create_admin("All permissions", &all_token).await;
+    let all_cookie = h.login(&all_token).await;
+    let all_csrf = h.session_json(&all_cookie).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for response in [
+        h.send(h.get_as("/users", &all_cookie)).await,
+        h.send(h.post_as(
+            "/users",
+            &all_cookie,
+            &format!("csrf={all_csrf}&tg_id=1&role=admin"),
+        ))
+        .await,
+        h.send(h.get_as("/access", &all_cookie)).await,
+        h.send(h.post_as("/access", &all_cookie, &format!("csrf={all_csrf}")))
+            .await,
+    ] {
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(Harness::json(&response)["error"].as_str().is_some());
+    }
+    let planned = h
+        .send(h.post_as(
+            "/posts/1/rating-suggestion",
+            &view_cookie,
+            &format!("csrf={csrf}"),
+        ))
+        .await;
+    assert_eq!(planned.status(), StatusCode::FORBIDDEN);
+    let page = h
+        .send(
+            Request::get("/posts")
+                .header(header::COOKIE, &view_cookie)
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_ne!(page.status(), StatusCode::FORBIDDEN);
+    let owner_users = h.send(h.get("/users")).await;
+    assert_eq!(owner_users.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn owner_access_api_creates_lists_and_revokes_named_admins() {
+    let h = harness();
+    let form = |pairs: &[(&str, &str)]| {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer.append_pair("csrf", &h.ws.csrf);
+        for (key, value) in pairs {
+            serializer.append_pair(key, value);
+        }
+        serializer.finish()
+    };
+    let created = h
+        .send(h.post(
+            "/access",
+            &form(&[
+                ("action", "create"),
+                ("label", "Editor"),
+                ("permissions", "view,curate"),
+            ]),
+        ))
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    assert_eq!(created.headers()[header::CACHE_CONTROL], "no-store");
+    let created = Harness::json(&created).clone();
+    let id = created["principal"]["id"].as_i64().unwrap();
+    let token = created["token"].as_str().unwrap().to_string();
+    assert_eq!(token.len(), 64);
+    assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(created["principal"]["label"], "Editor");
+    assert_eq!(
+        created["principal"]["permissions"],
+        serde_json::json!(["view", "curate"])
+    );
+    assert_eq!(created["principal"]["disabled"], false);
+    assert_eq!(created["principal"]["active_sessions"], 0);
+    assert!(created["principal"]["last_used_at"].is_null());
+    assert!(created["principal"]["created_at"].as_str().is_some());
+    assert_eq!(created["location"], "/access");
+
+    let listed = h.send(h.get("/access")).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let page = Harness::json(&listed).clone();
+    let rows = page["principals"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], id);
+    assert_eq!(rows[0]["label"], "Editor");
+    assert!(rows[0].get("token").is_none());
+    assert!(rows[0].get("token_hash").is_none());
+    assert!(!page.to_string().contains(&token));
+    assert_eq!(rows[0]["active_sessions"], 0);
+
+    // Checkbox-style permission keys are accepted too, and bad input is rejected.
+    let watcher = h
+        .send(h.post(
+            "/access",
+            &form(&[
+                ("action", "create"),
+                ("label", "Watcher"),
+                ("perm_view", "on"),
+                ("perm_settings", "on"),
+            ]),
+        ))
+        .await;
+    assert_eq!(watcher.status(), StatusCode::OK);
+    assert_eq!(
+        Harness::json(&watcher)["principal"]["permissions"],
+        serde_json::json!(["view", "settings"])
+    );
+    for body in [
+        form(&[("action", "create"), ("label", " ")]),
+        form(&[
+            ("action", "create"),
+            ("label", "Bad"),
+            ("permissions", "view,unknown"),
+        ]),
+        format!(
+            "csrf=wrong&{}",
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("action", "create")
+                .append_pair("label", "Bad csrf")
+                .append_pair("permissions", "view")
+                .finish()
+        ),
+        form(&[("action", "mystery"), ("id", &id.to_string())]),
+        form(&[("action", "disable")]),
+    ] {
+        let rejected = h.send(h.post("/access", &body)).await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+    let missing = h
+        .send(h.post("/access", &form(&[("action", "disable"), ("id", "9999")])))
+        .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(Harness::json(&missing)["error"].as_str().is_some());
+
+    let owner_page = h.send(h.get("/access")).await;
+    let owner_rows = Harness::json(&owner_page)["principals"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(owner_rows.len(), 2);
+    assert!(owner_rows.iter().all(|row| row["label"] != "Owner"));
+
+    let cookie_one = h.login(&token).await;
+    let cookie_two = h.login(&token).await;
+    let session = h.session_json(&cookie_one).await;
+    assert_eq!(session["principal"]["label"], "Editor");
+    assert_eq!(session["principal"]["owner"], false);
+    assert_eq!(
+        session["principal"]["permissions"],
+        serde_json::json!(["view", "curate"])
+    );
+    let csrf = session["csrf"].as_str().unwrap();
+    let denied_get = h.send(h.get_as("/access", &cookie_one)).await;
+    assert_eq!(denied_get.status(), StatusCode::FORBIDDEN);
+    let denied_post = h
+        .send(h.post_as(
+            "/access",
+            &cookie_one,
+            &format!("csrf={csrf}&action=disable&id={id}"),
+        ))
+        .await;
+    assert_eq!(denied_post.status(), StatusCode::FORBIDDEN);
+    let after_login = h.send(h.get("/access")).await;
+    let editor = Harness::json(&after_login)["principals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(editor["active_sessions"], 2);
+    assert!(editor["last_used_at"].as_str().is_some());
+
+    let revoked = h
+        .send(h.post(
+            "/access",
+            &form(&[("action", "revoke"), ("id", &id.to_string())]),
+        ))
+        .await;
+    assert_eq!(revoked.status(), StatusCode::OK);
+    assert!(Harness::message(&revoked).contains('2'));
+    for cookie in [&cookie_one, &cookie_two] {
+        assert_eq!(
+            h.send(h.get_as("/dashboard", cookie)).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let cookie_three = h.login(&token).await;
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_three)).await.status(),
+        StatusCode::OK
+    );
+
+    let disabled = h
+        .send(h.post(
+            "/access",
+            &form(&[("action", "disable"), ("id", &id.to_string())]),
+        ))
+        .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_three)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(h.login_attempt(&token).await.0, StatusCode::UNAUTHORIZED);
+    let list_disabled = h.send(h.get("/access")).await;
+    let editor = Harness::json(&list_disabled)["principals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(editor["disabled"], true);
+    assert_eq!(editor["active_sessions"], 0);
+
+    let enabled = h
+        .send(h.post(
+            "/access",
+            &form(&[("action", "enable"), ("id", &id.to_string())]),
+        ))
+        .await;
+    assert_eq!(enabled.status(), StatusCode::OK);
+    let cookie_four = h.login(&token).await;
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_four)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.send(h.get_as("/dashboard", &cookie_three)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn thumbnails_are_cached_privately_and_revalidate_the_webp() {
     let h = harness();
     let bytes = encode_image(artwork(), image::ImageFormat::Png);
@@ -7406,11 +8758,16 @@ async fn jobs_page_filters_by_kind_and_state_and_counts_newer_jobs() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0]["id"], watch);
     let kinds = filtered["kinds"].as_array().unwrap();
-    assert_eq!(kinds.len(), 14);
+    assert_eq!(kinds.len(), 15);
     assert!(
         kinds
             .iter()
             .any(|kind| kind["kind"] == nujijushi::jobs::KIND_CLEAR_REJECTED_MEDIA)
+    );
+    assert!(
+        kinds
+            .iter()
+            .any(|kind| kind["kind"] == nujijushi::jobs::KIND_RATING_SUGGESTIONS)
     );
     for kind in kinds {
         for field in ["kind", "label", "description", "target"] {
@@ -10602,4 +11959,294 @@ async fn artist_merge_review_suggests_globally_and_merges_only_selected_artists(
         artist_account_ids(&h.page(&format!("/artists/{a}")).await).len(),
         3
     );
+}
+
+#[derive(Default)]
+struct EmbeddingWebSidecar {
+    model: std::sync::Mutex<String>,
+    dimensions: std::sync::Mutex<usize>,
+    text_vectors: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
+    requests: std::sync::atomic::AtomicUsize,
+}
+
+async fn embedding_web_health(
+    axum::extract::State(state): axum::extract::State<Arc<EmbeddingWebSidecar>>,
+) -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({
+        "status": "ok",
+        "model": state.model.lock().unwrap().clone(),
+        "dimensions": *state.dimensions.lock().unwrap(),
+    }))
+}
+
+async fn embedding_web_text(
+    axum::extract::State(state): axum::extract::State<Arc<EmbeddingWebSidecar>>,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> axum::Json<serde_json::Value> {
+    use std::sync::atomic::Ordering;
+    state.requests.fetch_add(1, Ordering::Relaxed);
+    let text = body
+        .get("text")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let dimensions = *state.dimensions.lock().unwrap();
+    let vector = state
+        .text_vectors
+        .lock()
+        .unwrap()
+        .get(&text)
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut vector = vec![0.0; dimensions];
+            if let Some(first) = vector.first_mut() {
+                *first = 1.0;
+            }
+            vector
+        });
+    axum::Json(serde_json::json!({
+        "model": state.model.lock().unwrap().clone(),
+        "dimensions": dimensions,
+        "vector": vector,
+    }))
+}
+
+async fn start_embedding_web_sidecar(
+    model: &str,
+    dimensions: usize,
+    vectors: &[(&str, &[f32])],
+) -> (u16, Arc<EmbeddingWebSidecar>, tokio::task::JoinHandle<()>) {
+    let text_vectors = vectors
+        .iter()
+        .map(|(text, vector)| ((*text).to_string(), vector.to_vec()))
+        .collect();
+    let state = Arc::new(EmbeddingWebSidecar {
+        model: std::sync::Mutex::new(model.to_string()),
+        dimensions: std::sync::Mutex::new(dimensions),
+        text_vectors: std::sync::Mutex::new(text_vectors),
+        requests: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let router = axum::Router::new()
+        .route("/api/health", axum::routing::get(embedding_web_health))
+        .route("/api/embed/text", axum::routing::post(embedding_web_text))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (port, state, task)
+}
+
+fn embedding_web_harness(port: u16) -> Harness {
+    let mut h = harness();
+    let cfg = Arc::make_mut(&mut h.state.cfg);
+    cfg.embeddings.enabled = true;
+    cfg.embeddings.port = std::num::NonZeroU16::new(port).unwrap();
+    h.ws = WebState::new(h.state.clone()).unwrap();
+    h
+}
+
+async fn seed_embedding(
+    h: &Harness,
+    post_id: i64,
+    model: &str,
+    dimensions: usize,
+    vector: &[f32],
+) -> String {
+    let post = h
+        .state
+        .db
+        .call(move |conn| nujijushi::db::posts::get(conn, post_id))
+        .await
+        .unwrap();
+    let blob_hash = post.media[0].blob_hash.clone();
+    let hash = blob_hash.clone();
+    let model = model.to_string();
+    let vector = vector.to_vec();
+    h.state
+        .db
+        .call(move |conn| {
+            nujijushi::db::embeddings::store(conn, &hash, &model, dimensions, &vector)
+        })
+        .await
+        .unwrap();
+    blob_hash
+}
+
+fn card_ids(value: &serde_json::Value) -> Vec<i64> {
+    value["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|card| card["id"].as_i64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn embedding_search_and_similar_rank_seeded_posts_against_local_sidecar() {
+    use std::sync::atomic::Ordering;
+
+    let (port, sidecar, server) = start_embedding_web_sidecar(
+        "mock-model",
+        3,
+        &[("warm", &[0.8, 0.6, 0.0]), ("red", &[1.0, 0.0, 0.0])],
+    )
+    .await;
+    let h = embedding_web_harness(port);
+    let a = h.post_only("embed-a").await;
+    let b = h.post_only("embed-b").await;
+    let c = h.post_only("embed-c").await;
+    let d = h.post_only("embed-d").await;
+    seed_embedding(&h, a, "mock-model", 3, &[1.0, 0.0, 0.0]).await;
+    seed_embedding(&h, b, "mock-model", 3, &[0.8, 0.6, 0.0]).await;
+    seed_embedding(&h, c, "mock-model", 3, &[0.0, 0.0, 1.0]).await;
+
+    assert_eq!(h.page("/posts").await["embeddings_enabled"], true);
+    assert_eq!(
+        h.page(&format!("/posts/{a}")).await["embeddings_enabled"],
+        true
+    );
+
+    let response = h.send(h.get("/embeddings/search?q=warm&limit=2")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let search = Harness::json(&response).clone();
+    assert_eq!(search["model"], "mock-model");
+    assert_eq!(search["dimensions"], 3);
+    assert_eq!(card_ids(&search), vec![b, a]);
+    assert_eq!(search["cards"][0]["title"], "Artwork embed-b");
+    assert!(search["cards"][0].get("queue_badges").is_some());
+    assert!(search["cards"][0].get("approval").is_some());
+    assert!(search["cards"][0].get("tags").is_some());
+    assert_eq!(sidecar.requests.load(Ordering::Relaxed), 1);
+
+    let response = h.send(h.get("/embeddings/search?q=red&limit=1")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(card_ids(Harness::json(&response)), vec![a]);
+
+    let calls = sidecar.requests.load(Ordering::Relaxed);
+    for path in [
+        "/embeddings/search?q=%20%20",
+        "/embeddings/search?limit=2",
+        "/embeddings/search?q=warm&limit=0",
+        "/embeddings/search?q=warm&limit=nope",
+    ] {
+        let response = h.send(h.get(path)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert!(Harness::json(&response)["error"].as_str().is_some());
+    }
+    assert_eq!(
+        sidecar.requests.load(Ordering::Relaxed),
+        calls,
+        "invalid queries must not call the sidecar"
+    );
+
+    let response = h.send(h.get(&format!("/posts/{a}/similar?limit=2"))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let similar = Harness::json(&response).clone();
+    assert_eq!(similar["indexed"], true);
+    assert_eq!(card_ids(&similar), vec![b, c]);
+    let response = h.send(h.get(&format!("/posts/{b}/similar?limit=1"))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(card_ids(Harness::json(&response)), vec![a]);
+
+    let unindexed = h.send(h.get(&format!("/posts/{d}/similar"))).await;
+    assert_eq!(unindexed.status(), StatusCode::OK);
+    assert_eq!(Harness::json(&unindexed)["indexed"], false);
+    assert!(
+        Harness::json(&unindexed)["cards"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let missing = h.send(h.get("/posts/999999/similar")).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(Harness::json(&missing)["error"].as_str().is_some());
+
+    *sidecar.model.lock().unwrap() = "new-model".into();
+    let response = h.send(h.get("/embeddings/search?q=warm")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let changed = Harness::json(&response).clone();
+    assert_eq!(changed["model"], "new-model");
+    assert!(changed["cards"].as_array().unwrap().is_empty());
+    let response = h.send(h.get(&format!("/posts/{a}/similar"))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(Harness::json(&response)["indexed"], false);
+    server.abort();
+}
+
+#[tokio::test]
+async fn embedding_endpoints_report_disabled_unreachable_and_check_view_permission() {
+    use std::sync::atomic::Ordering;
+
+    let h = harness();
+    let post_id = h.post_only("embed-disabled").await;
+    assert_eq!(h.page("/posts").await["embeddings_enabled"], false);
+    let disabled = h.send(h.get("/embeddings/search?q=warm")).await;
+    assert_eq!(disabled.status(), StatusCode::BAD_REQUEST);
+    assert!(Harness::message(&disabled).contains("disabled"));
+    let disabled = h.send(h.get(&format!("/posts/{post_id}/similar"))).await;
+    assert_eq!(disabled.status(), StatusCode::BAD_REQUEST);
+    assert!(Harness::message(&disabled).contains("disabled"));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut unreachable = harness();
+    let cfg = Arc::make_mut(&mut unreachable.state.cfg);
+    cfg.embeddings.enabled = true;
+    cfg.embeddings.port = std::num::NonZeroU16::new(closed_port).unwrap();
+    unreachable.ws = WebState::new(unreachable.state.clone()).unwrap();
+    let post_id = unreachable.post_only("embed-unreachable").await;
+    for path in [
+        "/embeddings/search?q=warm".to_string(),
+        format!("/posts/{post_id}/similar"),
+    ] {
+        let response = unreachable.send(unreachable.get(&path)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(
+            Harness::message(&response).contains("Cannot reach"),
+            "{}",
+            Harness::message(&response)
+        );
+    }
+
+    let (port, sidecar, server) =
+        start_embedding_web_sidecar("mock-model", 2, &[("warm", &[1.0, 0.0])]).await;
+    let h = embedding_web_harness(port);
+    let post_id = h.post_only("embed-perm").await;
+    seed_embedding(&h, post_id, "mock-model", 2, &[1.0, 0.0]).await;
+    let (_, viewer_token) = h.create_admin("Embedding viewer", "view").await;
+    let viewer = h.login(&viewer_token).await;
+    assert_eq!(
+        h.send(h.get_as("/embeddings/search?q=warm", &viewer))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.send(h.get_as(&format!("/posts/{post_id}/similar"), &viewer))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let calls = sidecar.requests.load(Ordering::Relaxed);
+    let (_, import_token) = h.create_admin("Embedding importer", "import").await;
+    let importer = h.login(&import_token).await;
+    for path in [
+        "/embeddings/search?q=warm".to_string(),
+        format!("/posts/{post_id}/similar"),
+    ] {
+        let response = h.send(h.get_as(&path, &importer)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        assert!(Harness::json(&response)["error"].as_str().is_some());
+    }
+    assert_eq!(
+        sidecar.requests.load(Ordering::Relaxed),
+        calls,
+        "denied requests must not call the sidecar"
+    );
+    let anonymous = Request::get(api_path("/embeddings/search?q=warm"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
+    server.abort();
 }

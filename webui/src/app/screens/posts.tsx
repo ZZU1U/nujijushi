@@ -6,9 +6,11 @@ import {
   api, expired, friendly,
   type ActionFields, type Card, type CardsPage, type PostsPage,
 } from '../../api'
+import { ApprovalMeter } from '../../components/ApprovalMeter'
 import { Capsule } from '../../components/Capsule'
 import { ClearedArtwork } from '../../components/ClearedArtwork'
 import { ChannelSelect } from '../../components/ChannelSelect'
+import { SemanticSearch } from '../../components/SemanticSearch'
 import { Actions, useActions } from '../../context'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
@@ -51,6 +53,7 @@ export function Posts() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [queueChannel, setQueueChannel] = useState('')
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [semanticActive, setSemanticActive] = useState(false)
   const request = useRef<AbortController | null>(null)
   const refresh = useCallback(() => setRevision((value) => value + 1), [])
 
@@ -83,6 +86,12 @@ export function Posts() {
   useEffect(() => {
     cancelSelection()
   }, [applied])
+
+  useEffect(() => {
+    if (!semanticActive) return
+    cancelSelection()
+    setSheetOpen(false)
+  }, [semanticActive])
 
   async function more() {
     if (!cursor || moreBusy) return
@@ -135,8 +144,15 @@ export function Posts() {
         </button>
         {activeCount > 0 && <button type="button" className="ghost small"
           onClick={() => apply(initialFilters)}>Clear filters</button>}
-        <span className="hint">{data ? `${data.total} post${data.total === 1 ? '' : 's'}` : ''}</span>
+        <span className="hint">{data && !semanticActive ? `${data.total} post${data.total === 1 ? '' : 's'}` : ''}</span>
       </div>
+
+      <SemanticSearch key={query(applied)} enabled={Boolean(data?.embeddings_enabled)}
+        onActiveChange={setSemanticActive}
+        renderCards={(resultCards) => <div className="app-posts">
+          {resultCards.map((card) => <PostCard key={card.id} card={card} selecting={false} selected={false}
+            onToggle={() => {}} onLongPress={() => {}} />)}
+        </div>} />
 
       {sheetOpen && <section className="app-filter-panel" id="app-filter-panel" aria-label="Filters">
         <div className="app-row">
@@ -166,14 +182,14 @@ export function Posts() {
         </button>
       </section>}
 
-      <div className="app-posts-meta">
+      {!semanticActive && <div className="app-posts-meta">
         <button type="button" className="ghost small" onClick={() => {
           if (selecting) cancelSelection()
           else setSelecting(true)
         }}>{selecting ? 'Done' : 'Select'}</button>
-      </div>
+      </div>}
 
-      {selecting && <section className="app-bulkbar" aria-label="Bulk actions">
+      {!semanticActive && selecting && <section className="app-bulkbar" aria-label="Bulk actions">
         <div className="app-row">
           <strong role="status">{selected.size} selected</strong>
           <button type="button" className="ghost small" onClick={() => setSelected(new Set(cards.map((card) => card.id)))}>All loaded</button>
@@ -195,8 +211,8 @@ export function Posts() {
         <p className="hint">Tap posts to select them. Long-press works too.</p>
       </section>}
 
-      {error && <div className="app-error" role="alert">{error} <button className="ghost small" onClick={refresh}>Retry</button></div>}
-      {busy && cards.length === 0 ? <p className="hint">Loading…</p> : cards.length === 0 && !error
+      {!semanticActive && error && <div className="app-error" role="alert">{error} <button className="ghost small" onClick={refresh}>Retry</button></div>}
+      {!semanticActive && (busy && cards.length === 0 ? <p className="hint">Loading…</p> : cards.length === 0 && !error
         ? <Empty>No posts match these filters.</Empty>
         : <div className="app-posts">
           {cards.map((card) => <PostCard key={card.id} card={card} selecting={selecting}
@@ -206,15 +222,15 @@ export function Posts() {
               setSelecting(true)
               setSelected((current) => new Set(current).add(card.id))
             }} />)}
-        </div>}
-      {cursor && <button type="button" className="app-more" onClick={more} disabled={moreBusy}>
+        </div>)}
+      {!semanticActive && cursor && <button type="button" className="app-more" onClick={more} disabled={moreBusy}>
         {moreBusy ? 'Loading…' : 'Load more'}
       </button>}
     </div>
   </Actions.Provider>
 }
 
-function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
+export function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
   card: Card
   selecting: boolean
   selected: boolean
@@ -298,6 +314,7 @@ function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
         <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
       <div className="hint">{card.artist || card.source}</div>
+      <ApprovalMeter approval={card.approval} compact />
       <div className="app-snippet">{card.snippet}</div>
       <div className="hint">{formatShortDateTime(card.imported_at)}</div>
     </div>

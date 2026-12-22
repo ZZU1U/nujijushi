@@ -266,6 +266,10 @@ pub struct ChannelForm {
     #[serde(default)]
     pub adaptive_pacing: Option<String>,
     #[serde(default)]
+    pub balance_queue: Option<String>,
+    #[serde(default)]
+    pub auto_cover: Option<String>,
+    #[serde(default)]
     pub nsfw_policy: Option<String>,
     #[serde(default, deserialize_with = "empty_as_none")]
     pub min_media: Option<i64>,
@@ -448,5 +452,37 @@ mod tests {
         assert_eq!(form.artist_cooldown, None);
         assert_eq!(form.min_media, None);
         assert_eq!(form.max_tags, Some(12));
+    }
+
+    #[test]
+    fn channel_automation_flags_default_to_none_and_round_trip() {
+        let defaults: ChannelForm = serde_json::from_value(serde_json::json!({
+            "title": "Night",
+            "tg_id": "@night",
+        }))
+        .unwrap();
+        assert_eq!(defaults.balance_queue, None);
+        assert_eq!(defaults.auto_cover, None);
+        assert!(!ChannelForm::flag(&defaults.balance_queue));
+        assert!(!ChannelForm::flag(&defaults.auto_cover));
+
+        let form: ChannelForm = serde_json::from_value(serde_json::json!({
+            "title": "Night",
+            "tg_id": "@night",
+            "balance_queue": "true",
+            "auto_cover": "on",
+        }))
+        .unwrap();
+        assert!(ChannelForm::flag(&form.balance_queue));
+        assert!(ChannelForm::flag(&form.auto_cover));
+        let off: ChannelForm = serde_json::from_value(serde_json::json!({
+            "title": "Night",
+            "tg_id": "@night",
+            "balance_queue": "false",
+            "auto_cover": "false",
+        }))
+        .unwrap();
+        assert!(!ChannelForm::flag(&off.balance_queue));
+        assert!(!ChannelForm::flag(&off.auto_cover));
     }
 }

@@ -1,0 +1,4 @@
+huggingface-hub==2.8.0
+numpy==2.5.5
+onnxruntime==1.32.0
+pillow==13.0.0

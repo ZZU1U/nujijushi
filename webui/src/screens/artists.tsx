@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { ArtistsPage } from '../api'
-import { Actions, ActionForm, PageLink, TextField, useActions } from '../ui'
+import { Actions, ActionForm, PageLink, TextField, useActions, useCan } from '../ui'
 import { ArtistIndexSummary } from '../components/ArtistIndexSummary'
 import { ArtistMergeReview } from '../components/ArtistMergeReview'
 import { ArtistUnassigned } from '../components/ArtistUnassigned'
@@ -19,6 +19,7 @@ export function Artists({ data, reload, path }: {
   // The shell's refresh is a no-op; watch actions land back on this page and
   // need the resource's own reload.
   const shell = useActions()
+  const canCurate = useCan('curate')
   const params = new URLSearchParams(new URL(path, location.origin).search)
   const q = params.get('q') ?? ''
   const platform = params.get('platform') ?? ''
@@ -71,13 +72,13 @@ export function Artists({ data, reload, path }: {
   return <Actions.Provider value={{ ...shell, refresh: () => { void reload() } }}>
     <PageHeader title="Artists"
       description="Each artist has one profile for all linked accounts, artwork and watched sources."
-      actions={<button type="button" className={creating ? 'small ghost' : 'small'} aria-expanded={creating}
+      actions={canCurate && <button type="button" className={creating ? 'small ghost' : 'small'} aria-expanded={creating}
         aria-controls="create-artist" onClick={() => setCreating(!creating)}>
         {creating ? 'Cancel' : 'Create artist'}
       </button>} />
     <ArtistMergeReview />
     <section className="panel">
-      {creating && <section className="artist-create" id="create-artist">
+      {canCurate && creating && <section className="artist-create" id="create-artist">
         <p className="hint">
           Imports create profiles automatically. Create one now to watch a feed and link accounts later.
         </p>

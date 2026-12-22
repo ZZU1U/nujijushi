@@ -571,6 +571,12 @@ pub fn outgoing_post(conn: &Connection, post_id: i64) -> Result<crate::model::Po
     outgoing(conn, posts::get(conn, post_id)?)
 }
 
+/// True when the post has an explicit saved gallery order. Automatic cover
+/// ordering must leave such a manual order alone.
+pub fn has_gallery_order(conn: &Connection, post_id: i64) -> Result<bool> {
+    Ok(!preferred_order(conn, post_id)?.is_empty())
+}
+
 /// The outgoing gallery for several posts, loaded and filtered in one snapshot.
 pub fn outgoing_posts(
     conn: &Connection,

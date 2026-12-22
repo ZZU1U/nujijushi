@@ -1,13 +1,16 @@
 import { useState } from 'react'
 import { api, friendly, type PostDeletePage, type PostDetailPage } from '../../api'
 import { AiGeneratedBadge, AiGeneratedControls } from '../../components/AiGenerated'
+import { ApprovalMeter } from '../../components/ApprovalMeter'
 import { ArtistTags } from '../../components/ArtistTags'
 import { Badge } from '../../components/Badge'
 import { ClearedArtwork } from '../../components/ClearedArtwork'
 import { StatusBadge } from '../../components/StatusBadge'
 import { CaptionPreview } from '../../components/CaptionPreview'
 import { ChannelSelect } from '../../components/ChannelSelect'
+import { MoreLikeThis } from '../../components/MoreLikeThis'
 import { PostSource } from '../../components/PostSource'
+import { RatingSuggestion } from '../../components/RatingSuggestion'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
 import { ACTION, postStateLabel, ratingLabel } from '../../labels'
@@ -17,6 +20,7 @@ import { plural } from '../../utils'
 import { useThumbnailsOnly } from '../../preferences'
 import { mediaUrl } from '../auth'
 import { AppLink, AppMedia, ConfirmSubmit, Empty, FilterChip } from '../components'
+import { PostCard } from './posts'
 
 export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
   const { post, media, channels, captions, queues } = data
@@ -34,6 +38,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
         <span className="hint">#{post.id} · {post.source}</span>
       </div>
       <PostSource post={post} mobile />
+      <ApprovalMeter approval={data.approval} />
       {data.guest_review && <p className="hint">Submitted through Telegram by a guest; review before queuing.</p>}
     </header>
 
@@ -125,6 +130,8 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
       </ActionForm>
     </section>
 
+    <RatingSuggestion data={data} mobile />
+
     <section className="app-panel" aria-label="AI and artist tags">
       <h2>AI and artist tags</h2>
       <AiGeneratedControls postId={post.id} marked={post.ai_generated} />
@@ -143,6 +150,12 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
       </div>
       <p className="hint">A queued item still follows the channel schedule; publish it immediately from the queue.</p>
     </section>
+
+    <MoreLikeThis postId={post.id} enabled={Boolean(data.embeddings_enabled)} mobile
+      renderCards={(cards) => <div className="app-posts">
+        {cards.map((card) => <PostCard key={card.id} card={card} selecting={false} selected={false}
+          onToggle={() => {}} onLongPress={() => {}} />)}
+      </div>} />
 
     <section className="app-panel">
       <h2>Captions</h2>

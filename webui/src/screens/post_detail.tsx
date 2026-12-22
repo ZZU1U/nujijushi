@@ -1,10 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ActionForm, CaptionPreview, PageLink } from '../ui'
+import { ActionForm, CaptionPreview, PageLink, useCan } from '../ui'
 import { AiGeneratedBadge } from '../components/AiGenerated'
+import { ApprovalMeter } from '../components/ApprovalMeter'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { CopyCaption } from '../components/CopyCaption'
+import { MoreLikeThis } from '../components/MoreLikeThis'
+import { PostCard } from '../components/PostCard'
 import { PostSource } from '../components/PostSource'
+import { RatingSuggestion } from '../components/RatingSuggestion'
 import type { PostDelivery, PostDetailPage } from '../api'
 import { formatChannelSlot, formatCountdown } from '../time'
 import { useNow } from '../use-now'
@@ -19,6 +23,7 @@ const WIDE_GALLERY_MIN_ITEMS = 9
 
 export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (quiet?: boolean) => Promise<PostDetailPage | undefined> }) {
   const { post, outgoing_count, captions, default_channel, channels } = data
+  const canCurate = useCan('curate')
   const now = useNow(10_000)
   const editor = usePostAutosave(data, reload)
   const wideGallery = data.media.length >= WIDE_GALLERY_MIN_ITEMS
@@ -56,12 +61,13 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
           {post.ai_generated && <AiGeneratedBadge />}
         </div>
         <PostSource post={post} />
+        <ApprovalMeter approval={data.approval} />
         <DeliverySummary queues={data.queues} />
       </div>
       <div className="post-heading-actions">
         <span className="hint" role="status">{editor.failure ? '' : editor.status}</span>
-        <PostStateControl data={data} editor={editor} />
-        <PageLink className="button small ghost post-delete-link" href={endpoint + '/delete'}>Delete post…</PageLink>
+        <PostStateControl data={data} editor={editor} canCurate={canCurate} />
+        {canCurate && <PageLink className="button small ghost post-delete-link" href={endpoint + '/delete'}>Delete post…</PageLink>}
       </div>
     </header>
     {editor.failure && <div className="post-save-error" role="alert">
@@ -107,6 +113,10 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
         </section>
       </aside>
     </div>
+    <MoreLikeThis postId={post.id} enabled={Boolean(data.embeddings_enabled)}
+      renderCards={(cards) => <div className="grid more-like-grid">
+        {cards.map((card) => <PostCard key={card.id} card={card} selectable={false} />)}
+      </div>} />
   </>
 }
 
@@ -153,35 +163,44 @@ function DeliveryPanel({ queues, now }: { queues: PostDelivery[]; now: Date }) {
 
 function PostFields({ data, editor }: { data: PostDetailPage; editor: PostAutosave }) {
   const { ratings } = data
+  const canCurate = useCan('curate')
   return <section className="panel post-fields">
     <h2>Post details</h2>
     <label>Title
-      <input name="title" value={editor.field('title')} onChange={(event) => editor.changeField('title', event.target.value)} onBlur={editor.flush} />
+      <input name="title" value={editor.field('title')} disabled={!canCurate}
+        onChange={(event) => editor.changeField('title', event.target.value)} onBlur={editor.flush} />
     </label>
     <label>Description
-      <textarea name="description" rows={5} value={editor.field('description')} onChange={(event) => editor.changeField('description', event.target.value)} onBlur={editor.flush} />
+      <textarea name="description" rows={5} value={editor.field('description')} disabled={!canCurate}
+        onChange={(event) => editor.changeField('description', event.target.value)} onBlur={editor.flush} />
     </label>
     <div className="post-review-fields">
       <label>Rating
-        <select name="rating" value={editor.field('rating')} onChange={(event) => editor.changeField('rating', event.target.value, true)}>
+        <select name="rating" value={editor.field('rating')} disabled={!canCurate}
+          onChange={(event) => editor.changeField('rating', event.target.value, true)}>
           {ratings.map((rating) => <option value={rating} key={rating}>{ratingLabel(rating)}</option>)}
         </select>
       </label>
       <label>Sensitivity
-        <select name="nsfw" value={editor.field('nsfw')} onChange={(event) => editor.changeField('nsfw', event.target.value, true)}>
+        <select name="nsfw" value={editor.field('nsfw')} disabled={!canCurate}
+          onChange={(event) => editor.changeField('nsfw', event.target.value, true)}>
           <option value="auto">Automatic</option>
           <option value="yes">Force NSFW</option>
           <option value="no">Force SFW</option>
         </select>
       </label>
     </div>
+    {canCurate && <RatingSuggestion data={data} beforeSubmit={editor.flush} />}
     <label>Notes
-      <input name="notes" value={editor.field('notes')} onChange={(event) => editor.changeField('notes', event.target.value)} onBlur={editor.flush} />
+      <input name="notes" value={editor.field('notes')} disabled={!canCurate}
+        onChange={(event) => editor.changeField('notes', event.target.value)} onBlur={editor.flush} />
     </label>
   </section>
 }
 
-function PostStateControl({ data, editor }: { data: PostDetailPage; editor: PostAutosave }) {
+function PostStateControl({ data, editor, canCurate }: {
+  data: PostDetailPage; editor: PostAutosave; canCurate: boolean
+}) {
   const menu = useRef<HTMLDetailsElement>(null)
   const [reviewing, setReviewing] = useState(false)
   const current = editor.field('state')
@@ -191,6 +210,13 @@ function PostStateControl({ data, editor }: { data: PostDetailPage; editor: Post
     if (!menu.current) return
     menu.current.open = false
     menu.current.querySelector('summary')?.focus()
+  }
+
+  if (!canCurate) {
+    return <span className={'badge post-state-toggle state-' + current}
+      aria-label={'Post state: ' + postStateLabel(current)}>
+      <span>State</span><strong>{postStateLabel(current)}</strong>
+    </span>
   }
 
   return <details ref={menu} className="post-state-menu" onKeyDown={(event) => {

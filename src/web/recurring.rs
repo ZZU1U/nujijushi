@@ -10,6 +10,7 @@ use crate::db::{self, duplicates, recurring as rules};
 use crate::error::{Error, Result};
 
 use super::WebState;
+use super::auth::AdminAuth;
 use super::data::{RecurringPage, RecurringRuleView};
 use super::routes::{WebResult, check_csrf};
 
@@ -47,9 +48,10 @@ pub struct CreateRuleForm {
 
 pub async fn create(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<CreateRuleForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let blob_hash = content_hash(&form.blob_hash)?;
     let post_id = form.post_id;
     let (created, author) = ws
@@ -89,9 +91,10 @@ pub struct RemoveRuleForm {
 
 pub async fn delete(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<RemoveRuleForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let blob_hash = content_hash(&form.blob_hash)?;
     let author_id = form.author_id;
     let removed = ws

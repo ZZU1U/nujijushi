@@ -41,6 +41,10 @@ pub struct Config {
     /// Metadata store: SQLite by default, PostgreSQL or MySQL server optionally.
     pub database: DatabaseUrl,
     pub tag_suggestions: TagSuggestionsConfig,
+    /// Optional local rating detector sidecar (explicit/questionable suggestions).
+    pub rating_suggestions: RatingSuggestionsConfig,
+    /// Optional local image embedding sidecar (semantic search and similar posts).
+    pub embeddings: EmbeddingsConfig,
     /// Proxy for Telegram, storage uploads and the t.me embed fallback.
     pub proxy_url: Option<String>,
     /// Hosts that must bypass the proxy (comma separated).
@@ -230,6 +234,38 @@ impl Default for TagSuggestionsConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RatingSuggestionsConfig {
+    pub enabled: bool,
+    pub port: std::num::NonZeroU16,
+}
+
+impl Default for RatingSuggestionsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: std::num::NonZeroU16::new(8791).unwrap(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct EmbeddingsConfig {
+    pub enabled: bool,
+    pub port: std::num::NonZeroU16,
+}
+
+impl Default for EmbeddingsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: std::num::NonZeroU16::new(8792).unwrap(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BotMode {
     Polling,
@@ -376,6 +412,10 @@ struct FileConfig {
     database: DatabaseSection,
     #[serde(default)]
     tag_suggestions: TagSuggestionsConfig,
+    #[serde(default)]
+    rating_suggestions: RatingSuggestionsConfig,
+    #[serde(default)]
+    embeddings: EmbeddingsConfig,
     #[serde(default)]
     access: AccessSection,
 }
@@ -630,6 +670,8 @@ impl Config {
             storage: parse_storage(&file.storage)?,
             database,
             tag_suggestions: file.tag_suggestions,
+            rating_suggestions: file.rating_suggestions,
+            embeddings: file.embeddings,
             proxy_url: env_str("NUJIJUSHI_PROXY")
                 .or(file.proxy.url)
                 .map(|url| url.trim().to_string())
@@ -844,6 +886,16 @@ create_saved_post = true
 enabled = false
 tagger_port = 8790
 online_fallback = false
+
+[rating_suggestions]
+# Start a local rating detector sidecar before enabling this.
+enabled = false
+port = 8791
+
+[embeddings]
+# Start a local image embedding sidecar before enabling this.
+enabled = false
+port = 8792
 
 [limits]
 caption_chars = 1024
@@ -1352,6 +1404,57 @@ mod tests {
     }
 
     #[test]
+    fn rating_suggestions_are_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let defaults = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert!(!defaults.rating_suggestions.enabled);
+        assert_eq!(defaults.rating_suggestions.port.get(), 8791);
+        std::fs::write(
+            &path,
+            "[rating_suggestions]\nenabled = true\nport = 12346\n",
+        )
+        .unwrap();
+        let configured = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert!(configured.rating_suggestions.enabled);
+        assert_eq!(configured.rating_suggestions.port.get(), 12346);
+        std::fs::write(&path, "[rating_suggestions]\nport = 0\n").unwrap();
+        assert!(
+            Config::load_from_home(dir.path().to_path_buf()).is_err(),
+            "port zero is not a valid sidecar port"
+        );
+    }
+
+    #[test]
+    fn embeddings_are_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let defaults = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert!(!defaults.embeddings.enabled);
+        assert_eq!(defaults.embeddings.port.get(), 8792);
+        std::fs::write(&path, "[embeddings]\nenabled = true\nport = 12347\n").unwrap();
+        let configured = Config::load_from_home(dir.path().to_path_buf()).unwrap();
+        assert!(configured.embeddings.enabled);
+        assert_eq!(configured.embeddings.port.get(), 12347);
+        std::fs::write(&path, "[embeddings]\nport = 0\n").unwrap();
+        assert!(
+            Config::load_from_home(dir.path().to_path_buf()).is_err(),
+            "port zero is not a valid sidecar port"
+        );
+    }
+
+    #[test]
+    fn example_config_keeps_optional_sidecars_disabled() {
+        let file: FileConfig = toml::from_str(include_str!("../config.example.toml")).unwrap();
+        assert!(!file.tag_suggestions.enabled);
+        assert_eq!(file.tag_suggestions.tagger_port.get(), 8790);
+        assert!(!file.rating_suggestions.enabled);
+        assert_eq!(file.rating_suggestions.port.get(), 8791);
+        assert!(!file.embeddings.enabled);
+        assert_eq!(file.embeddings.port.get(), 8792);
+    }
+
+    #[test]
     fn defaults_without_file() {
         let cfg = Config::load_from_home(PathBuf::from("/tmp/nujijushi-test-nonexistent")).unwrap();
         assert_eq!(cfg.bind, "127.0.0.1:8788");
@@ -1776,6 +1879,15 @@ mod tests {
         assert_eq!(reloaded.bot_token.as_deref(), Some("1:abc"));
         assert!(!reloaded.queue_alerts);
         assert!(!reloaded.guest_reputation);
+        assert!(!reloaded.rating_suggestions.enabled);
+        assert_eq!(reloaded.rating_suggestions.port.get(), 8791);
+        assert!(!reloaded.embeddings.enabled);
+        assert_eq!(reloaded.embeddings.port.get(), 8792);
+        let written = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(written.contains("[rating_suggestions]"));
+        assert!(written.contains("port = 8791"));
+        assert!(written.contains("[embeddings]"));
+        assert!(written.contains("port = 8792"));
         assert!(dir.path().join("config.toml").exists());
         assert!(cfg.db_path().ends_with("nujijushi.sqlite3"));
     }

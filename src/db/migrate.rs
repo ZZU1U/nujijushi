@@ -57,6 +57,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0041_artist_source_suggestions.sql"),
     include_str!("../../migrations/0042_artist_merge_dismissals.sql"),
     include_str!("../../migrations/0043_phash_duplicate_reindex.sql"),
+    include_str!("../../migrations/0044_channel_automation.sql"),
+    include_str!("../../migrations/0045_review_decisions.sql"),
+    include_str!("../../migrations/0046_rating_suggestions.sql"),
+    include_str!("../../migrations/0047_embeddings.sql"),
+    include_str!("../../migrations/0048_admin_access.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -80,6 +85,11 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0011_artist_source_suggestions.sql"),
     include_str!("../../migrations/postgres/0012_artist_merge_dismissals.sql"),
     include_str!("../../migrations/postgres/0013_phash_duplicate_reindex.sql"),
+    include_str!("../../migrations/postgres/0014_channel_automation.sql"),
+    include_str!("../../migrations/postgres/0015_review_decisions.sql"),
+    include_str!("../../migrations/postgres/0016_rating_suggestions.sql"),
+    include_str!("../../migrations/postgres/0017_embeddings.sql"),
+    include_str!("../../migrations/postgres/0018_admin_access.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -95,6 +105,11 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0011_artist_source_suggestions.sql"),
     include_str!("../../migrations/mysql/0012_artist_merge_dismissals.sql"),
     include_str!("../../migrations/mysql/0013_phash_duplicate_reindex.sql"),
+    include_str!("../../migrations/mysql/0014_channel_automation.sql"),
+    include_str!("../../migrations/mysql/0015_review_decisions.sql"),
+    include_str!("../../migrations/mysql/0016_rating_suggestions.sql"),
+    include_str!("../../migrations/mysql/0017_embeddings.sql"),
+    include_str!("../../migrations/mysql/0018_admin_access.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -172,6 +187,56 @@ fn mysql_has_jobs_post_state_index(conn: &sql::Connection<'_>) -> Result<bool> {
     )
 }
 
+/// Add the channel automation flags on MySQL. Each ALTER is guarded so a retry
+/// after a committed DDL (but before the version row) finishes the pair.
+fn ensure_mysql_channel_automation_columns(conn: &sql::Connection<'_>) -> Result<()> {
+    debug_assert_eq!(conn.dialect(), Dialect::MySql);
+    for column in ["balance_queue", "auto_cover"] {
+        if !column_exists(conn, "channels", column)? {
+            conn.execute(
+                &format!("ALTER TABLE channels ADD COLUMN {column} BIGINT NOT NULL DEFAULT 0"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Record a backfill marker in `settings`. The marker keeps review decisions
+/// seeded from `posts.state` strictly one-time, even when a server migration is
+/// replayed after its DDL committed (MySQL cannot roll DDL back).
+fn review_backfill_done(conn: &sql::Connection<'_>) -> Result<bool> {
+    let key_column = conn.dialect().quote("key");
+    let count: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM settings WHERE {key_column} = ?1"),
+        ["migration.0045_review_decisions_backfill"],
+        |row| row.get(0),
+    )?;
+    Ok(count != 0)
+}
+
+/// One-time server equivalent of the SQLite 0045 backfill: turn existing
+/// approved/rejected posts into `origin = 'backfill'` decision events.
+fn backfill_review_decisions(conn: &sql::Connection<'_>) -> Result<()> {
+    let key_column = conn.dialect().quote("key");
+    let marker = "migration.0045_review_decisions_backfill";
+    if review_backfill_done(conn)? {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO post_review_decisions (post_id, decision, actor, origin, created_at)
+         SELECT p.id, p.state, NULL, 'backfill', p.updated_at
+         FROM posts p
+         WHERE p.state IN ('approved', 'rejected')",
+        [],
+    )?;
+    conn.execute(
+        &format!("INSERT OR IGNORE INTO settings ({key_column}, value) VALUES (?1, 'done')"),
+        [marker],
+    )?;
+    Ok(())
+}
+
 /// Apply pending PostgreSQL/MySQL migrations, starting from the baseline.
 pub fn migrate_server(backend: &mut sql::Backend) -> Result<i64> {
     let migrations = match backend.dialect() {
@@ -212,6 +277,10 @@ fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Res
                 6 => mysql_has_jobs_post_state_index(&backend.conn())?,
                 7 => column_exists(&backend.conn(), "channels", "shuffle_queue")?,
                 9 => column_exists(&backend.conn(), "channels", "adaptive_pacing")?,
+                14 => {
+                    column_exists(&backend.conn(), "channels", "balance_queue")?
+                        && column_exists(&backend.conn(), "channels", "auto_cover")?
+                }
                 _ => false,
             };
             if !installed {
@@ -230,6 +299,9 @@ fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Res
             }
             if version == 11 {
                 artist_sources::ensure_mysql_author_description(&backend.conn())?;
+            }
+            if version == 14 {
+                ensure_mysql_channel_automation_columns(&backend.conn())?;
             }
         }
         let mut conn = backend.conn();
@@ -257,6 +329,9 @@ fn migrate_server_locked(backend: &mut sql::Backend, migrations: &[&str]) -> Res
             }
             if version == 11 {
                 artist_sources::backfill(tx)?;
+            }
+            if version == 15 {
+                backfill_review_decisions(tx)?;
             }
             tx.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?1)",
@@ -305,6 +380,14 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
                     && has_table(conn, "artist_source_suggestions")?
             }
             42 => has_table(conn, "artist_merge_dismissals")?,
+            44 => {
+                has_column(conn, "channels", "balance_queue")?
+                    && has_column(conn, "channels", "auto_cover")?
+            }
+            45 => has_table(conn, "post_review_decisions")?,
+            46 => has_table(conn, "post_rating_suggestions")?,
+            47 => has_table(conn, "media_embeddings")? && has_table(conn, "embedding_failures")?,
+            48 => has_table(conn, "admin_principals")? && has_table(conn, "admin_sessions")?,
             _ => version <= current,
         };
         if installed && version <= current {
@@ -440,9 +523,11 @@ pub(super) mod tests {
         }
         backend.execute_batch(LEGACY_ARTISTS)?;
         seed_phash_reindex(&backend.conn())?;
+        seed_automation_upgrade(&backend.conn())?;
         let head = migrate_server(backend)?;
-        assert!(head >= 9, "server schema reached {head}");
+        assert!(head >= 18, "server schema reached {head}");
         assert_adaptive_default(&backend.conn())?;
+        assert_automation_upgrade(&backend.conn())?;
         assert_phash_reindex(&backend.conn())?;
         if backend.dialect() == Dialect::MySql && head == 9 {
             // Replay the profile migration after its tables and views committed,
@@ -570,6 +655,176 @@ pub(super) mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(value, 0, "existing channels start with a fixed pace");
+        Ok(())
+    }
+
+    fn seed_automation_upgrade(conn: &sql::Connection<'_>) -> Result<()> {
+        conn.execute_batch(
+            "INSERT INTO posts (id, source, source_id, state, imported_at, updated_at) VALUES
+                 (901, 'local', 'automation-new', 'new',
+                  '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z'),
+                 (902, 'local', 'automation-approved', 'approved',
+                  '2026-01-01T00:00:00Z', '2026-01-01T00:02:00Z'),
+                 (903, 'local', 'automation-rejected', 'rejected',
+                  '2026-01-01T00:00:00Z', '2026-01-01T00:03:00Z'),
+                 (904, 'local', 'automation-archived', 'archived',
+                  '2026-01-01T00:00:00Z', '2026-01-01T00:04:00Z');
+             INSERT INTO blobs (hash, ext, bytes, created_at)
+                 VALUES ('automation-embed-blob', 'png', 4, '2026-01-01T00:00:00Z');",
+        )?;
+        Ok(())
+    }
+
+    fn assert_automation_upgrade(conn: &sql::Connection<'_>) -> Result<()> {
+        let (balance, cover): (i64, i64) = conn.query_row(
+            "SELECT balance_queue, auto_cover FROM channels WHERE tg_id = '@migration_channel'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(
+            (balance, cover),
+            (0, 0),
+            "existing channels keep both automation switches off"
+        );
+        let decisions: Vec<(i64, String, Option<String>, String, String)> = conn
+            .prepare(
+                "SELECT post_id, decision, actor, origin, created_at
+                 FROM post_review_decisions
+                 WHERE post_id BETWEEN 901 AND 904 ORDER BY post_id",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(
+            decisions,
+            [
+                (
+                    902,
+                    "approved".to_string(),
+                    None,
+                    "backfill".to_string(),
+                    "2026-01-01T00:02:00Z".to_string(),
+                ),
+                (
+                    903,
+                    "rejected".to_string(),
+                    None,
+                    "backfill".to_string(),
+                    "2026-01-01T00:03:00Z".to_string(),
+                ),
+            ],
+            "only approved/rejected posts are backfilled"
+        );
+
+        conn.execute(
+            "INSERT INTO post_rating_suggestions
+                 (post_id, fingerprint, label, score, scores, model, created_at)
+             VALUES (902, 'fp', 'sfw', 0.5, '{\"sfw\":0.5}', 'model-v1',
+                     '2026-01-02T00:00:00Z')",
+            [],
+        )?;
+        let images: String = conn.query_row(
+            "SELECT images FROM post_rating_suggestions WHERE post_id = 902",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(images, "[]");
+
+        conn.execute(
+            "INSERT INTO media_embeddings (blob_hash, model, dimensions, vector, created_at)
+             VALUES ('automation-embed-blob', 'model-v1', 2, ?1, '2026-01-02T00:00:00Z')",
+            params![vec![0u8, 0, 128, 63, 0, 0, 0, 64]],
+        )?;
+        let vector: Vec<u8> = conn.query_row(
+            "SELECT vector FROM media_embeddings
+             WHERE blob_hash = 'automation-embed-blob' AND model = 'model-v1'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(vector.len(), 8, "embedding vector round-trips as a blob");
+        conn.execute(
+            "INSERT INTO embedding_failures (blob_hash, model, last_error)
+             VALUES ('automation-embed-blob', 'model-v1', 'sidecar unavailable')",
+            [],
+        )?;
+        let attempts: i64 = conn.query_row(
+            "SELECT attempts FROM embedding_failures
+             WHERE blob_hash = 'automation-embed-blob' AND model = 'model-v1'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(attempts, 0);
+
+        conn.execute(
+            "INSERT INTO admin_principals (label, token_hash, permissions, created_at)
+             VALUES ('Migration admin', 'automation-token-hash', 'view,curate',
+                     '2026-01-02T00:00:00Z')",
+            [],
+        )?;
+        let principal_id: i64 = conn.query_row(
+            "SELECT id FROM admin_principals WHERE token_hash = 'automation-token-hash'",
+            [],
+            |row| row.get(0),
+        )?;
+        let (disabled, last_used): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT disabled_at, last_used_at FROM admin_principals WHERE id = ?1",
+            [principal_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!((disabled, last_used), (None, None));
+        conn.execute(
+            "INSERT INTO admin_sessions (session_hash, principal_id, csrf, created_at, expires_at)
+             VALUES ('automation-session', ?1, 'automation-csrf',
+                     '2026-01-02T00:00:00Z', '2026-02-01T00:00:00Z')",
+            [principal_id],
+        )?;
+
+        conn.execute(
+            "INSERT INTO posts (id, source, source_id, state, imported_at, updated_at)
+             VALUES (905, 'local', 'automation-cascade', 'approved',
+                     '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO post_review_decisions (post_id, decision, actor, origin, created_at)
+             VALUES (905, 'approved', NULL, 'backfill', '2026-01-02T00:00:00Z')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO post_rating_suggestions (post_id, label, images, created_at)
+             VALUES (905, 'sfw', '[]', '2026-01-02T00:00:00Z')",
+            [],
+        )?;
+        conn.execute("DELETE FROM posts WHERE id = 905", [])?;
+        let leftovers: i64 = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM post_review_decisions WHERE post_id = 905)
+                  + (SELECT COUNT(*) FROM post_rating_suggestions WHERE post_id = 905)",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(leftovers, 0, "post-owned automation rows cascade");
+        conn.execute("DELETE FROM blobs WHERE hash = 'automation-embed-blob'", [])?;
+        let embeddings: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM media_embeddings
+             WHERE blob_hash = 'automation-embed-blob'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(embeddings, 0, "embeddings cascade with their blob");
+        conn.execute("DELETE FROM admin_principals WHERE id = ?1", [principal_id])?;
+        let sessions: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM admin_sessions WHERE principal_id = ?1",
+            [principal_id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(sessions, 0, "admin sessions cascade with their principal");
         Ok(())
     }
 
@@ -884,6 +1139,8 @@ pub(super) mod tests {
             .collect::<std::result::Result<_, _>>()
             .unwrap();
         for expected in [
+            "admin_principals",
+            "admin_sessions",
             "artist_group_lock",
             "artist_group_members",
             "artist_group_owners",
@@ -896,10 +1153,12 @@ pub(super) mod tests {
             "duplicate_dismissals",
             "duplicate_fingerprint_failures",
             "duplicate_matches",
+            "embedding_failures",
             "image_fingerprints",
             "jobs",
             "media",
             "media_compressions",
+            "media_embeddings",
             "media_gallery_order",
             "media_hidden_sources",
             "media_merge_members",
@@ -912,6 +1171,8 @@ pub(super) mod tests {
             "post_tag_suggestion_images",
             "post_tag_suggestions",
             "post_tags",
+            "post_rating_suggestions",
+            "post_review_decisions",
             "posts",
             "queue",
             "recurring_media",
@@ -997,6 +1258,19 @@ pub(super) mod tests {
         assert_eq!(
             sqlite_jobs_post_state_index_columns(&conn),
             ["post_id", "state"]
+        );
+        let automation_columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('channels')
+                 WHERE name IN ('balance_queue', 'auto_cover')
+                   AND type = 'INTEGER' AND \"notnull\" = 1 AND dflt_value = '0'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            automation_columns, 2,
+            "channels carry both automation flags with safe defaults"
         );
     }
 
@@ -1828,5 +2102,234 @@ pub(super) mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn automation_upgrade_from_v43_adds_schema_defaults_and_review_backfill() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        for sql in &MIGRATIONS[..43] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 43).unwrap();
+        conn.execute_batch(
+            "INSERT INTO channels (id, alias, title, tg_id, created_at)
+                 VALUES (1, 'automation', 'Automation', '@automation', '2026-01-01T00:00:00Z');
+             INSERT INTO posts (id, source, source_id, state, imported_at, updated_at) VALUES
+                 (1, 'local', 'new', 'new', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z'),
+                 (2, 'local', 'approved', 'approved',
+                  '2026-01-01T00:00:00Z', '2026-01-01T02:00:00Z'),
+                 (3, 'local', 'rejected', 'rejected',
+                  '2026-01-01T00:00:00Z', '2026-01-01T03:00:00Z'),
+                 (4, 'local', 'archived', 'archived',
+                  '2026-01-01T00:00:00Z', '2026-01-01T04:00:00Z');
+             INSERT INTO blobs (hash, ext, bytes, created_at)
+                 VALUES ('automation-blob', 'png', 4, '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), 48);
+        // A repeated migrate must not duplicate the one-time backfill.
+        assert_eq!(migrate(&mut conn).unwrap(), 48);
+
+        let decisions: Vec<(i64, String, Option<String>, String, String)> = conn
+            .prepare(
+                "SELECT post_id, decision, actor, origin, created_at
+                 FROM post_review_decisions ORDER BY post_id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            decisions,
+            [
+                (
+                    2,
+                    "approved".to_string(),
+                    None,
+                    "backfill".to_string(),
+                    "2026-01-01T02:00:00Z".to_string(),
+                ),
+                (
+                    3,
+                    "rejected".to_string(),
+                    None,
+                    "backfill".to_string(),
+                    "2026-01-01T03:00:00Z".to_string(),
+                ),
+            ],
+            "only approved and rejected posts are backfilled"
+        );
+        let (balance, cover): (i64, i64) = conn
+            .query_row(
+                "SELECT balance_queue, auto_cover FROM channels WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((balance, cover), (0, 0));
+        let column_types: Vec<(String, String, i64, Option<String>)> = conn
+            .prepare(
+                "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('channels')
+                 WHERE name IN ('balance_queue', 'auto_cover') ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            column_types,
+            [
+                (
+                    "auto_cover".to_string(),
+                    "INTEGER".to_string(),
+                    1,
+                    Some("0".to_string())
+                ),
+                (
+                    "balance_queue".to_string(),
+                    "INTEGER".to_string(),
+                    1,
+                    Some("0".to_string())
+                ),
+            ]
+        );
+
+        // Rating suggestions default the evidence list to an empty JSON array.
+        conn.execute(
+            "INSERT INTO post_rating_suggestions
+                 (post_id, fingerprint, label, score, scores, model, created_at)
+             VALUES (2, 'fp', 'questionable', 0.75,
+                     '{\"sfw\":0.2,\"questionable\":0.75,\"explicit\":0.05}',
+                     'model-v1', '2026-01-02T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let (score, images): (f64, String) = conn
+            .query_row(
+                "SELECT score, images FROM post_rating_suggestions WHERE post_id = 2",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!((score - 0.75).abs() < 1e-9);
+        assert_eq!(images, "[]");
+
+        // Embeddings store vectors as bytes and failures start at zero attempts.
+        conn.execute(
+            "INSERT INTO media_embeddings (blob_hash, model, dimensions, vector, created_at)
+             VALUES ('automation-blob', 'model-v1', 2, X'0000803F00000040',
+                     '2026-01-02T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let vector: Vec<u8> = conn
+            .query_row(
+                "SELECT vector FROM media_embeddings
+                 WHERE blob_hash = 'automation-blob' AND model = 'model-v1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(vector.len(), 8);
+        conn.execute(
+            "INSERT INTO embedding_failures (blob_hash, model, last_error)
+             VALUES ('automation-blob', 'model-v1', 'timeout')",
+            [],
+        )
+        .unwrap();
+        let attempts: i64 = conn
+            .query_row(
+                "SELECT attempts FROM embedding_failures
+                 WHERE blob_hash = 'automation-blob' AND model = 'model-v1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempts, 0);
+
+        // Admin principals default optional fields and sessions carry a CSRF token.
+        conn.execute(
+            "INSERT INTO admin_principals (label, token_hash, permissions, created_at)
+             VALUES ('Editor', 'hash-1', 'view,curate', '2026-01-02T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let principal_id: i64 = conn
+            .query_row(
+                "SELECT id FROM admin_principals WHERE token_hash = 'hash-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let (disabled, last_used): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT disabled_at, last_used_at FROM admin_principals WHERE id = ?1",
+                [principal_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((disabled, last_used), (None, None));
+        let duplicate = conn.execute(
+            "INSERT INTO admin_principals (label, token_hash, permissions, created_at)
+             VALUES ('Duplicate', 'hash-1', '', '2026-01-02T00:00:00Z')",
+            [],
+        );
+        assert!(duplicate.is_err(), "token hashes must be unique");
+        conn.execute(
+            "INSERT INTO admin_sessions (session_hash, principal_id, csrf, created_at, expires_at)
+             VALUES ('session-1', ?1, 'csrf-1',
+                     '2026-01-02T00:00:00Z', '2026-02-01T00:00:00Z')",
+            [principal_id],
+        )
+        .unwrap();
+
+        // Cascades: post rows follow the post, embeddings follow the blob,
+        // and sessions follow the principal.
+        conn.execute("DELETE FROM posts WHERE id = 2", []).unwrap();
+        let post_rows: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM post_review_decisions WHERE post_id = 2)
+                      + (SELECT COUNT(*) FROM post_rating_suggestions WHERE post_id = 2)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(post_rows, 0, "review and rating rows cascade with the post");
+        conn.execute("DELETE FROM blobs WHERE hash = 'automation-blob'", [])
+            .unwrap();
+        let embeddings: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media_embeddings WHERE blob_hash = 'automation-blob'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(embeddings, 0, "embeddings cascade with the blob");
+        conn.execute("DELETE FROM admin_principals WHERE id = ?1", [principal_id])
+            .unwrap();
+        let sessions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM admin_sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sessions, 0, "admin sessions cascade with the principal");
+
+        let mut check = conn.prepare("PRAGMA foreign_key_check").unwrap();
+        assert!(
+            check.query([]).unwrap().next().unwrap().is_none(),
+            "no foreign key violations after upgrades and deletes"
+        );
     }
 }

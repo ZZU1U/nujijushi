@@ -63,6 +63,17 @@ tagger_port = 8790
 # Allow catalog-only Danbooru queries for unresolved character-to-franchise matches.
 online_fallback = false
 
+[rating_suggestions]
+# Optional local rating detector sidecar listening on 127.0.0.1. Suggestions
+# are advisory only and never change a post's rating on their own.
+enabled = false
+port = 8791
+
+[embeddings]
+# Optional local image embedding sidecar listening on 127.0.0.1.
+enabled = false
+port = 8792
+
 [bot]
 # Telegram command interface (started by `nujijushi run`; `--no-bot` disables it per run).
 enabled = true

@@ -17,16 +17,23 @@ export function Switch({ checked, onChange, label, ariaLabel, disabled, id }: {
 }
 
 /** A switch that submits `name=true|false`, so it can replace a form checkbox. */
-export function SwitchField({ name, label, defaultChecked = false, disabled, hint }: {
+export function SwitchField({ name, label, defaultChecked = false, checked: controlled, onChange, disabled, hint }: {
   name: string
   label: string
   defaultChecked?: boolean
+  checked?: boolean
+  onChange?: (checked: boolean) => void
   disabled?: boolean
   hint?: string
 }) {
-  const [checked, setChecked] = useState(defaultChecked)
+  const [internal, setInternal] = useState(defaultChecked)
+  const checked = controlled ?? internal
+  const update = (next: boolean) => {
+    if (controlled === undefined) setInternal(next)
+    onChange?.(next)
+  }
   return <div className="switch-field">
-    <Switch checked={checked} onChange={setChecked} label={label} disabled={disabled} />
+    <Switch checked={checked} onChange={update} label={label} disabled={disabled} />
     <input type="hidden" name={name} value={checked ? 'true' : 'false'} />
     {hint && <span className="field-hint">{hint}</span>}
   </div>

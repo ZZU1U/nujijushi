@@ -8,7 +8,7 @@ no_proxy = "localhost,127.0.0.1"   # LAN storage stays direct
 
 The proxy applies to outbound Telegram Bot API calls, WebDAV, S3-compatible sinks, the
 `t.me` embed fallback, and optional Danbooru catalog lookups. `gallery-dl` receives the
-proxy URL via `--proxy`. The local FoidFinder connection uses loopback directly.
+proxy URL via `--proxy`. The local FoidFinder and rating detector connections use loopback directly.
 
 * Schemes: `http://`, `https://`, `socks5://`, `socks5h://` (`socks5h` resolves DNS
   through the proxy — usually what you want when the resolver is poisoned).

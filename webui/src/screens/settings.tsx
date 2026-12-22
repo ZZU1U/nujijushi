@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { ActionForm, useActions, PageLink } from '../ui'
+import { ActionForm, useActions, PageLink, useCan } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { InfoTip } from '../components/InfoTip'
 import { OperationResults, type OperationResult } from '../components/OperationResults'
@@ -147,6 +147,7 @@ function StorageUpload({ sinks }: { sinks: string[] }) {
 
 function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system: SystemInfo }) {
   const page = useActions()
+  const canStorage = useCan('storage')
   const retentionDays = system.storage_retention_days ?? 0
   const systemSinks = system.storage_restorable_sinks ?? []
   const [days, setDays] = useState(String(retentionDays > 0 ? retentionDays : 1))
@@ -162,6 +163,7 @@ function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system:
 
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!canStorage) return
     setLoading(true)
     setError('')
     setPreview(undefined)
@@ -221,10 +223,11 @@ function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system:
       <div className="settings-control-row">
         <input id="settings-prune-days" type="number" min="0" step="1" required value={days}
           aria-describedby="settings-prune-days-hint"
-          disabled={loading || active}
+          disabled={!canStorage || loading || active}
           onChange={(event) => { setDays(event.target.value); setPreview(undefined) }} />
-        <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview reclamation'}</button>
+        <button type="submit" disabled={!canStorage || loading || active}>{loading ? 'Checking…' : 'Preview reclamation'}</button>
       </div>
+      {!canStorage && <p className="permission-note hint" role="note">Read only — reclaiming media requires the <code>storage</code> permission.</p>}
       <p className="hint" id="settings-prune-days-hint">Use 0 to include recent confirmed sends. This does not change automatic reclamation.</p>
     </form>
     {error && <p role="alert" className="action-error">{error}</p>}
@@ -255,6 +258,7 @@ function StoragePrune({ job, system }: { job: SettingsPage['prune_job']; system:
 
 function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
   const page = useActions()
+  const canStorage = useCan('storage')
   const [days, setDays] = useState('30')
   const [preview, setPreview] = useState<CleanupPreview>()
   const [loading, setLoading] = useState(false)
@@ -264,6 +268,7 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
 
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!canStorage) return
     setLoading(true)
     setError('')
     setPreview(undefined)
@@ -289,10 +294,11 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
       <label htmlFor="settings-cleanup-days">Days since latest confirmed send</label>
       <div className="settings-control-row">
         <input id="settings-cleanup-days" type="number" min="0" step="1" required value={days}
-          disabled={loading || active}
+          disabled={!canStorage || loading || active}
           onChange={(event) => { setDays(event.target.value); setPreview(undefined) }} />
-        <button type="submit" disabled={loading || active}>{loading ? 'Checking…' : 'Preview cleanup'}</button>
+        <button type="submit" disabled={!canStorage || loading || active}>{loading ? 'Checking…' : 'Preview cleanup'}</button>
       </div>
+      {!canStorage && <p className="permission-note hint" role="note">Read only — cleanup requires the <code>storage</code> permission.</p>}
     </form>
     {error && <p role="alert" className="action-error">{error}</p>}
     {preview && <div aria-live="polite">
@@ -313,6 +319,7 @@ function StorageCleanup({ job }: { job: SettingsPage['cleanup_job'] }) {
 // whose revision still matches the previewed galleries.
 function RejectedMedia({ job }: { job: SettingsPage['rejected_media_job'] }) {
   const page = useActions()
+  const canStorage = useCan('storage')
   const [preview, setPreview] = useState<RejectedMediaPreview>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -321,6 +328,7 @@ function RejectedMedia({ job }: { job: SettingsPage['rejected_media_job'] }) {
 
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!canStorage) return
     setLoading(true)
     setError('')
     setPreview(undefined)
@@ -354,11 +362,12 @@ function RejectedMedia({ job }: { job: SettingsPage['rejected_media_job'] }) {
     </InfoTip>
     <form className="post-tool-row" onSubmit={check}>
       <div className="settings-control-row">
-        <button type="submit" disabled={loading || active}>
+        <button type="submit" disabled={!canStorage || loading || active}>
           {loading ? 'Checking…' : 'Preview rejected media'}
         </button>
         <span className="hint">Shows how many rejected posts still have saved artwork. Nothing is removed until you confirm.</span>
       </div>
+      {!canStorage && <p className="permission-note hint" role="note">Read only — clearing rejected media requires the <code>storage</code> permission.</p>}
     </form>
     {error && <p role="alert" className="action-error">{error}</p>}
     {preview && <div aria-live="polite">

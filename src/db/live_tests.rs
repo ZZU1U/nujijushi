@@ -138,7 +138,7 @@ fn unique() -> String {
 
 fn smoke(db: &Db, backend: &str) {
     assert!(
-        db.schema_version().unwrap() >= 8,
+        db.schema_version().unwrap() >= 18,
         "{backend} schema version"
     );
 
@@ -762,6 +762,15 @@ fn mysql_migration_replay_is_safe_after_committed_ddl() {
     drop(db);
 
     let mut backend = open_backend(&url);
+    let backfill_before: i64 = {
+        let conn = backend.conn();
+        conn.query_row(
+            "SELECT COUNT(*) FROM post_review_decisions WHERE origin = 'backfill'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
     backend
         .execute_batch("DELETE FROM schema_migrations WHERE version >= 2")
         .unwrap();
@@ -769,5 +778,18 @@ fn mysql_migration_replay_is_safe_after_committed_ddl() {
     assert_eq!(
         migrate::server_schema_version(&mut backend.conn()).unwrap(),
         head
+    );
+    let backfill_after: i64 = {
+        let conn = backend.conn();
+        conn.query_row(
+            "SELECT COUNT(*) FROM post_review_decisions WHERE origin = 'backfill'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        backfill_after, backfill_before,
+        "replaying committed DDL must not repeat the review decision backfill"
     );
 }

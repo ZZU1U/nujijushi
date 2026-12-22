@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import type { Job, Media, PostDetailPage, SettingsPage, StorageUsage } from '../src/api'
+import type { Card, Job, Media, PostDetailPage, SettingsPage, StorageUsage } from '../src/api'
 
 const token = 'local-browser-test-token'
 const binary = resolve(process.env.NUJIJUSHI_TEST_BIN || '../target/debug/nujijushi')
@@ -134,8 +134,12 @@ test.afterAll(async () => {
 })
 
 async function signIn(page: Page, path: string, origin = base) {
+  await signInWith(page, path, token, origin)
+}
+
+async function signInWith(page: Page, path: string, credential: string, origin = base) {
   await page.goto(origin + path)
-  await page.getByLabel('Token').fill(token)
+  await page.getByLabel('Token').fill(credential)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page).toHaveURL(origin + path)
 }
@@ -210,6 +214,56 @@ test('post detail credits a forwarded source and links the original post', async
   await expect(line).toContainText('forwarded from Some Artist')
   await expect(line.getByRole('link', { name: 'original post' }))
     .toHaveAttribute('href', 'https://t.me/source_channel/77')
+})
+
+test('approval likelihood meter appears once review history is sufficient', async ({ page }) => {
+  const home = join(directory, 'approval-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const artwork = await gallery('Approval history', [19])
+  run('import', artwork)
+  const dbPath = join(home, 'nujijushi.sqlite3')
+  const lookup = new DatabaseSync(dbPath)
+  let id: number
+  try {
+    id = Number(lookup.prepare('SELECT id FROM posts WHERE title = ?').get('Approval history')?.id)
+  } finally {
+    lookup.close()
+  }
+
+  const { child, url } = await startServer('', env)
+  try {
+    await signIn(page, '/posts?state=all&search=Approval+history', url)
+    const card = page.locator(`[data-post-card="${id}"]`)
+    await expect(card).toBeVisible()
+    await expect(card.locator('[data-approval-meter]')).toHaveCount(0)
+    await page.goto(url + '/posts/' + id)
+    await expect(page.locator('.post-heading .approval-meter')).toHaveText('Not enough history yet')
+
+    const db = new DatabaseSync(dbPath)
+    try {
+      db.exec('PRAGMA busy_timeout=5000')
+      const insert = db.prepare(
+        "INSERT INTO post_review_decisions (post_id, decision, actor, origin, created_at) VALUES (?, ?, 'browser-test', 'manual', ?)",
+      )
+      const now = new Date().toISOString()
+      for (let index = 0; index < 10; index++) {
+        insert.run(id, index % 2 === 0 ? 'approved' : 'rejected', now)
+      }
+    } finally {
+      db.close()
+    }
+
+    await page.reload()
+    await expect(page.locator('.post-heading .approval-meter'))
+      .toHaveText('Approval likelihood 50% · based on 10 decisions')
+    await page.goto(url + '/posts?state=all&search=Approval+history')
+    await expect(page.locator(`[data-post-card="${id}"] .approval-meter`))
+      .toHaveText('Approval likelihood 50% · based on 10 decisions')
+  } finally {
+    await stopServer(child)
+  }
 })
 
 test('artist archive separates saved and source-only posts under a base path', async ({ page }) => {
@@ -839,6 +893,39 @@ test('a channel can enable and disable adaptive pacing', async ({ page }) => {
   await expect(page.locator('.admin-notice')).toContainText('saved')
   await page.reload()
   await expect(adaptive).toHaveAttribute('aria-checked', 'false')
+})
+
+test('balance queue replaces artist shuffle and auto cover saves', async ({ page }) => {
+  await signIn(page, '/channels/1/edit')
+  const balance = page.getByRole('switch', { name: 'Balance queue' })
+  const shuffle = page.getByRole('switch', { name: 'Shuffle queue by artist' })
+  const cover = page.getByRole('switch', { name: 'Auto cover' })
+  await expect(balance).toHaveAttribute('aria-checked', 'false')
+  await expect(cover).toHaveAttribute('aria-checked', 'false')
+  await shuffle.click()
+  await expect(shuffle).toHaveAttribute('aria-checked', 'true')
+  await balance.click()
+  await expect(shuffle).toHaveAttribute('aria-checked', 'false')
+  await expect(shuffle).toHaveAttribute('aria-disabled', 'true')
+  await expect(page.getByText('Balance queue replaces artist shuffle on this channel.')).toBeVisible()
+  await cover.click()
+  await page.getByRole('button', { name: 'Save channel' }).click()
+  await expect(page.locator('.admin-notice')).toContainText('saved')
+  await page.reload()
+  await expect(balance).toHaveAttribute('aria-checked', 'true')
+  await expect(cover).toHaveAttribute('aria-checked', 'true')
+  await expect(shuffle).toHaveAttribute('aria-checked', 'false')
+  await expect(shuffle).toHaveAttribute('aria-disabled', 'true')
+
+  await page.goto(base + '/channels/1/queue')
+  await expect(page.getByText('Balance queue')).toBeVisible()
+  await expect(page.getByText('Auto cover')).toBeVisible()
+
+  await page.goto(base + '/channels/1/edit')
+  await page.getByRole('switch', { name: 'Balance queue' }).click()
+  await page.getByRole('switch', { name: 'Auto cover' }).click()
+  await page.getByRole('button', { name: 'Save channel' }).click()
+  await expect(page.locator('.admin-notice')).toContainText('saved')
 })
 
 test('a channel with missing queued media still opens its editor and previews template changes', async ({ page }) => {
@@ -1754,7 +1841,7 @@ for (const width of [390, 1440]) test('every admin screen fits a ' + width + 'px
   await page.setViewportSize({ width, height: 844 })
   await signIn(page, '/')
   const routes = ['/', '/posts', '/posts/1', '/posts/1/delete', '/duplicates', '/channels',
-    '/channels/1/edit', '/settings', '/channels/1/queue', '/channels/1/preview', '/import', '/jobs', '/artists', '/users']
+    '/channels/1/edit', '/settings', '/channels/1/queue', '/channels/1/preview', '/import', '/jobs', '/artists', '/access', '/users']
   for (const path of routes) {
     await page.goto(base + path)
     await expect(page.locator('.admin-shell main :is(h1, h2, form)').first(), { message: path }).toBeAttached()
@@ -2699,6 +2786,77 @@ test('tags use one chip per canonical tag with source undo and inline suggestion
   await expect(tags.getByRole('link', { name: '#browser_source' })).toBeVisible()
 })
 
+test('rating suggestion is advisory until apply and clears on apply or dismiss', async ({ page }) => {
+  const id = await browserPost('Rating suggestion example', [13])
+  const path = '/posts/' + id
+  const endpoint = base + '/api/v1' + path
+  let suggested = false
+  let stale = false
+  let runs = 0
+  const actions: string[] = []
+  const job: Job = {
+    id: 10001, kind: 'suggest_rating', kind_label: 'suggest rating', state: 'done',
+    message: 'Suggested explicit · 1 analyzed · 0 skipped', payload: String(id),
+    progress: 1, total: 1, percent: 100, age: 'now', created: 'now',
+    created_at: new Date().toISOString(), started_at: null, finished_at: null,
+    elapsed_secs: 1, post_id: id, watch_id: null, active: false, retryable: false, track: false,
+  }
+  await page.route(endpoint, async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.can_suggest_rating = true
+    data.rating_job = suggested ? job : null
+    data.rating_suggestion = suggested ? {
+      label: 'explicit', score: 0.8,
+      scores: { sfw: 0.05, questionable: 0.15, explicit: 0.8 },
+      model: 'mock-rating@1', images: [1], stale, created_at: new Date().toISOString(),
+    } : null
+    await route.fulfill({ response, json: data })
+  })
+  await page.route(endpoint + '/rating-suggestion', async (route) => {
+    const fields = new URLSearchParams(route.request().postData() ?? '')
+    expect(fields.get('csrf')).toBeTruthy()
+    const action = fields.get('action') ?? ''
+    actions.push(action)
+    if (action === 'run') {
+      runs += 1
+      suggested = true
+      stale = runs > 1
+    } else if (action === 'apply') {
+      expect(stale).toBe(false)
+      suggested = false
+      stale = false
+    } else if (action === 'dismiss') {
+      suggested = false
+      stale = false
+    } else {
+      throw new Error('unexpected rating suggestion action: ' + action)
+    }
+    await route.fulfill({
+      json: { location: path, message: 'Rating suggestion ' + action, job_ids: [] },
+    })
+  })
+  await signIn(page, path)
+  const panel = page.locator('.rating-suggestion')
+  await expect(panel).toBeVisible()
+  const run = panel.getByRole('button', { name: 'Run check', exact: true })
+  await run.click()
+  await expect(panel.getByText('Explicit', { exact: true })).toBeVisible()
+  await expect(panel.getByText(/80% confidence/)).toBeVisible()
+  await expect(panel.getByText(/Questionable 15%/)).toBeVisible()
+  await expect(panel.getByRole('link', { name: 'Image 1' })).toHaveAttribute('href', '#media-1')
+  await expect(panel.getByRole('button', { name: 'Apply as rating' })).toBeEnabled()
+  await panel.getByRole('button', { name: 'Apply as rating' }).click()
+  await expect(panel.getByText('No rating check yet.')).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Apply as rating' })).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Run check', exact: true }).click()
+  await expect(panel.getByText(/Run check again before applying/)).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Apply as rating' })).toBeDisabled()
+  await panel.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await expect(panel.getByText('No rating check yet.')).toBeVisible()
+  expect(actions).toEqual(['run', 'apply', 'run', 'dismiss'])
+})
+
 test('AI artwork can be marked from the tags editor, badged, and filtered on Posts', async ({ page }) => {
   const aiId = await browserPostWithSource('AI filter example', {
     artist: 'Filter Artist',
@@ -3049,8 +3207,9 @@ test('job history explains each kind and updates elapsed runtime from live statu
 
   await page.getByText('Job types', { exact: true }).click()
   const kinds = page.locator('.job-kinds')
-  await expect(kinds.locator('dt')).toHaveCount(14)
+  await expect(kinds.locator('dt')).toHaveCount(15)
   await expect(kinds.getByText('Clear rejected media', { exact: true })).toBeVisible()
+  await expect(kinds.getByText('Suggest rating', { exact: true })).toBeVisible()
   await expect(kinds.getByText('Target: Queue item', { exact: true })).toBeVisible()
 })
 
@@ -3732,4 +3891,211 @@ test('job history keeps equal row heights and column widths with verbose results
   expect(new Set(await heights()).size).toBe(1)
   expect(await linksFitTarget()).toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('semantic search and more like this render normal cards and restore the grid', async ({ page }) => {
+  const first = await browserPost('Semantic First', [17])
+  const second = await browserPost('Semantic Second', [21])
+  let baseCards: Card[] = []
+  const queries: string[] = []
+  await page.route(/\/api\/v1\/posts(?:\?|$)/, async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.embeddings_enabled = true
+    baseCards = data.cards
+    await route.fulfill({ response, json: data })
+  })
+  const ordered = () => {
+    const byId = new Map(baseCards.map((card) => [card.id, card]))
+    return [byId.get(second), byId.get(first)].filter((card): card is Card => Boolean(card))
+  }
+  await page.route(/\/api\/v1\/embeddings\/search\?/, async (route) => {
+    const query = new URL(route.request().url()).searchParams.get('q') ?? ''
+    queries.push(query)
+    if (query === 'empty') {
+      await route.fulfill({ json: { cards: [], model: 'mock-model', dimensions: 2 } })
+    } else if (query === 'broken') {
+      await route.fulfill({ status: 503, json: { error: 'Cannot reach the embedding sidecar.' } })
+    } else {
+      await route.fulfill({ json: { cards: ordered(), model: 'mock-model', dimensions: 2 } })
+    }
+  })
+  await signIn(page, '/posts')
+  const semantic = page.locator('.semantic-search')
+  await expect(semantic).toBeVisible()
+  const input = semantic.locator('input[type="search"]')
+  await input.fill('warm sunset')
+  await semantic.getByRole('button', { name: 'Search by meaning' }).click()
+  const results = page.locator('.semantic-results')
+  await expect(results).toBeVisible()
+  await expect(results.locator('[data-post-card]')).toHaveCount(2)
+  await expect(results.locator('.post-card-title')).toHaveText(['Semantic Second', 'Semantic First'])
+  await expect(page.locator('[data-post-card]')).toHaveCount(2)
+  await expect(page.locator('[data-post-pick]')).toHaveCount(0)
+
+  await input.fill('empty')
+  await semantic.getByRole('button', { name: 'Search by meaning' }).click()
+  await expect(results.locator('[data-semantic-empty]')).toContainText('No artwork matches')
+  await input.fill('broken')
+  await semantic.getByRole('button', { name: 'Search by meaning' }).click()
+  await expect(results.getByRole('alert')).toContainText('Cannot reach the embedding sidecar.')
+  expect(queries).toEqual(['warm sunset', 'empty', 'broken'])
+
+  await semantic.getByRole('button', { name: 'Clear semantic search' }).click()
+  await expect(results).toHaveCount(0)
+  await expect(input).toHaveValue('')
+  await expect(page.locator(`[data-post-card="${first}"] [data-post-pick]`)).toBeVisible()
+  await expect(page.locator('.post-toolbar')).toBeVisible()
+
+  let similarCards: Card[] = []
+  let similarIndexed = false
+  await page.route(/\/api\/v1\/posts\/\d+\/similar\?/, async (route) => {
+    await route.fulfill({ json: { cards: similarCards, indexed: similarIndexed } })
+  })
+  await page.route(/\/api\/v1\/posts\/\d+$/, async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.embeddings_enabled = true
+    await route.fulfill({ response, json: data })
+  })
+  await page.goto(base + '/posts/' + first)
+  const similar = page.locator('.more-like-this')
+  await expect(similar).toBeVisible()
+  await expect(similar.getByRole('heading', { name: 'More like this' })).toBeVisible()
+  await expect(similar.locator('[data-more-like-not-indexed]')).toContainText('Not indexed yet')
+
+  similarIndexed = true
+  similarCards = ordered().filter((card) => card.id !== second)
+  await page.goto(base + '/posts/' + second)
+  await expect(similar.locator('[data-post-card]')).toHaveCount(1)
+  await expect(similar.locator('.post-card-title')).toHaveText(['Semantic First'])
+})
+
+test('owner creates named admins and limited admins only see allowed screens and actions', async ({ browser, context, page }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await signIn(page, '/access')
+  await expect(page.getByRole('heading', { name: 'Admin access' })).toBeVisible()
+  await expect(page.locator('.desktop-nav').getByRole('link', { name: 'access', exact: true })).toHaveClass(/active/)
+  await expect(page.locator('.desktop-nav').getByRole('link', { name: 'users', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create admin' })).toBeDisabled()
+
+  await page.getByLabel('Label', { exact: true }).fill('Night curator')
+  await page.getByRole('checkbox', { name: /Curate/ }).check()
+  await page.getByRole('button', { name: 'Create admin' }).click()
+  const tokenPanel = page.locator('.access-token')
+  await expect(tokenPanel).toBeVisible()
+  await expect(tokenPanel).toContainText('Shown once')
+  await expect(tokenPanel).toContainText('Copy this token now')
+  const curatorToken = (await page.locator('[data-new-admin-token]').innerText()).trim()
+  expect(curatorToken).toMatch(/^[a-f0-9]{64}$/)
+  await tokenPanel.getByRole('button', { name: 'Copy token' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(curatorToken)
+  const curatorRow = page.locator('tr', { hasText: 'Night curator' })
+  await expect(curatorRow).toContainText('View')
+  await expect(curatorRow).toContainText('Curate')
+  await expect(curatorRow).toContainText('Active')
+  await expect(curatorRow).toContainText('0')
+  await expect(page.locator('table')).not.toContainText(curatorToken)
+
+  await page.getByLabel('Label', { exact: true }).fill('Quiet viewer')
+  await page.getByRole('checkbox', { name: /Curate/ }).uncheck()
+  await page.getByRole('button', { name: 'Create admin' }).click()
+  await expect(tokenPanel).toContainText('Quiet viewer')
+  const viewerToken = (await page.locator('[data-new-admin-token]').innerText()).trim()
+  expect(viewerToken).toMatch(/^[a-f0-9]{64}$/)
+  expect(viewerToken).not.toBe(curatorToken)
+  const viewerRow = page.locator('tr', { hasText: 'Quiet viewer' })
+  await expect(viewerRow).toContainText('View')
+  await expect(viewerRow).not.toContainText('Curate')
+  await expect(page.locator('tbody tr')).toHaveCount(2)
+  await expect(page.locator('tbody tr', { hasText: 'Owner' })).toHaveCount(0)
+
+  const curatorContext = await browser.newContext()
+  try {
+    const curator = await curatorContext.newPage()
+    await signInWith(curator, '/', curatorToken)
+    const nav = curator.locator('.desktop-nav')
+    await expect(nav.getByRole('link', { name: 'posts', exact: true })).toBeVisible()
+    await expect(nav.getByRole('link', { name: 'settings', exact: true })).toBeVisible()
+    await expect(nav.getByRole('link', { name: 'import', exact: true })).toHaveCount(0)
+    await expect(nav.getByRole('link', { name: 'access', exact: true })).toHaveCount(0)
+    await expect(nav.getByRole('link', { name: 'users', exact: true })).toHaveCount(0)
+
+    await curator.evaluate(() => {
+      history.pushState(null, '', '/access')
+      dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(curator.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    await expect(curator.locator('[data-access-denied]')).toContainText('Only the owner can manage admin accounts and bot users.')
+    const forbidden = await curator.goto(base + '/access')
+    expect(forbidden?.status()).toBe(403)
+    await expect(curator.locator('body')).toContainText('Only the owner')
+
+    await curator.goto(base + '/posts')
+    await expect(curator.getByRole('button', { name: 'Select all loaded' })).toBeVisible()
+    await curator.goto(base + '/posts/1')
+    await expect(curator.locator('.post-fields input[name="title"]')).toBeEnabled()
+    await expect(curator.getByRole('link', { name: 'Delete post…' })).toBeVisible()
+    await expect(curator.locator('form[action$="/posts/1/queue"] button[type="submit"]')).toBeDisabled()
+
+    await curator.goto(base + '/channels/1/queue')
+    await expect(curator.getByRole('button', { name: 'Flush queue' })).toBeDisabled()
+    await expect(curator.locator('form[action$="/channels/1/schedule"] button')).toBeDisabled()
+
+    await curator.goto(base + '/channels')
+    await expect(curator.getByRole('button', { name: 'Create channel' })).toBeDisabled()
+
+    await curator.goto(base + '/settings')
+    await expect(curator.getByRole('button', { name: 'Save defaults' })).toBeDisabled()
+    await expect(curator.getByRole('button', { name: 'Preview reclamation' })).toBeDisabled()
+    await expect(curator.getByRole('button', { name: 'Reindex visual checks' })).toBeEnabled()
+
+    await curator.goto(base + '/channels/1/edit')
+    await expect(curator.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    await expect(curator.locator('[data-access-denied]')).toContainText('Channel editing needs the channels permission.')
+  } finally {
+    await curatorContext.close()
+  }
+
+  const viewerContext = await browser.newContext()
+  try {
+    const viewer = await viewerContext.newPage()
+    await signInWith(viewer, '/', viewerToken)
+    const nav = viewer.locator('.desktop-nav')
+    await expect(nav.getByRole('link', { name: 'posts', exact: true })).toBeVisible()
+    await expect(nav.getByRole('link', { name: 'channels', exact: true })).toBeVisible()
+    await expect(nav.getByRole('link', { name: 'settings', exact: true })).toHaveCount(0)
+    await expect(nav.getByRole('link', { name: 'import', exact: true })).toHaveCount(0)
+    await expect(nav.getByRole('link', { name: 'access', exact: true })).toHaveCount(0)
+    await expect(nav.getByRole('link', { name: 'users', exact: true })).toHaveCount(0)
+
+    const settingsPage = await viewer.goto(base + '/settings')
+    expect(settingsPage?.status()).toBe(200)
+    await expect(viewer.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    await expect(viewer.locator('[data-access-denied]')).toContainText('Settings needs the settings, storage, or curate permission.')
+
+    await viewer.goto(base + '/posts')
+    await expect(viewer.locator('#bulk')).toHaveAttribute('data-requires-permission', 'curate')
+    await expect(viewer.locator('#bulk .permission-note')).toContainText('curate permission')
+    await expect(viewer.locator('#bulk [data-post-pick]').first()).toBeDisabled()
+    await viewer.goto(base + '/posts/1')
+    await expect(viewer.locator('.post-fields input[name="title"]')).toBeDisabled()
+    await expect(viewer.getByRole('link', { name: 'Delete post…' })).toHaveCount(0)
+    await expect(viewer.locator('.post-state-menu')).toHaveCount(0)
+    await expect(viewer.locator('form[action$="/posts/1/queue"] button[type="submit"]')).toBeDisabled()
+  } finally {
+    await viewerContext.close()
+  }
+
+  page.once('dialog', (dialog) => void dialog.accept())
+  await viewerRow.getByRole('button', { name: 'Disable', exact: true }).click()
+  await expect(viewerRow).toContainText('Disabled')
+  await expect(viewerRow.getByRole('button', { name: 'Enable', exact: true })).toBeVisible()
+  await viewerRow.getByRole('button', { name: 'Enable', exact: true }).click()
+  await expect(viewerRow).toContainText('Active')
+
+  page.once('dialog', (dialog) => void dialog.accept())
+  await curatorRow.getByRole('button', { name: 'Revoke sessions', exact: true }).click()
+  await expect(page.getByText('Revoked 1 session for "Night curator"')).toBeVisible()
+  await expect(curatorRow.locator('td').nth(3)).toHaveText('0')
 })

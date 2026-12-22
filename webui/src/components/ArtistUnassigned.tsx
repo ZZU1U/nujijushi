@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { api, expired, friendly, type ArtistIndexEntry, type ArtistsPage, type Watch } from '../api'
-import { useActions } from '../context'
+import { useActions, useCan } from '../context'
 import { externalUrl } from '../utils'
 import { ActionForm } from './ActionForm'
 import { ArtistIndexIdentity } from './ArtistIndexSummary'
@@ -30,6 +30,7 @@ export function ArtistUnassigned({ watches, mobile = false, loading = false }: {
 
 function AttachWatch({ watch, mobile, loading }: { watch: Watch; mobile: boolean; loading: boolean }) {
   const { expire } = useActions()
+  const canCurate = useCan('curate')
   const heading = useId()
   const searchId = useId()
   const toggle = useRef<HTMLButtonElement>(null)
@@ -49,6 +50,8 @@ function AttachWatch({ watch, mobile, loading }: { watch: Watch; mobile: boolean
     restoreFocus.current = false
     toggle.current?.focus()
   }, [busy, open])
+
+  if (!canCurate) return null
 
   function closeSearch() {
     request.current?.abort()

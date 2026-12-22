@@ -352,6 +352,57 @@ async fn reputation_reviews_and_queueing_use_admin_permissions() {
 }
 
 #[tokio::test]
+async fn bot_review_commands_record_manual_decisions_with_telegram_actor() {
+    use nujijushi::db::posts;
+    use nujijushi::db::review_decisions::{self, ORIGIN_MANUAL, ReviewDecision};
+    use nujijushi::model::PostState;
+
+    let h = harness(MockTransport::new(), OPEN_CONFIG);
+    let post = h.add_post("bot-decisions", 0, &[]).await;
+    h.send(private_message(ADMIN, 1, &format!("/approve {post}")))
+        .await;
+    assert!(h.last_text().contains("approved"), "got: {}", h.last_text());
+    // Repeating the same verdict is a no-op.
+    h.send(private_message(ADMIN, 2, &format!("/approve {post}")))
+        .await;
+    h.send(private_message(ADMIN, 3, &format!("/reject {post}")))
+        .await;
+    h.send(private_message(ADMIN, 4, &format!("/reject {post}")))
+        .await;
+    h.state
+        .db
+        .with(|conn| {
+            let events = review_decisions::for_post(conn, post)?;
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].decision, ReviewDecision::Approved);
+            assert_eq!(events[1].decision, ReviewDecision::Rejected);
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event.actor.as_deref() == Some("telegram:1")
+                        && event.origin == ORIGIN_MANUAL)
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    // Queueing a new post approves it implicitly, not as a manual review.
+    let implicit = h.add_post("bot-implicit", 1, &[]).await;
+    let _channel = h.add_channel("main", NsfwPolicy::Allow).await;
+    h.send(private_message(ADMIN, 5, &format!("/push main {implicit}")))
+        .await;
+    assert!(h.last_text().contains("queued"), "got: {}", h.last_text());
+    h.state
+        .db
+        .with(|conn| {
+            assert_eq!(posts::get(conn, implicit)?.state, PostState::Approved);
+            assert!(review_decisions::for_post(conn, implicit)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
 async fn guest_links_and_forwards_find_deliveries_across_channels() {
     use nujijushi::db::{channels, reputation};
     use nujijushi::queue::EnqueueOutcome;

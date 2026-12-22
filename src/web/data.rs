@@ -56,12 +56,14 @@ pub(super) struct PostsPage {
     pub channels: Vec<ChannelChoice>,
     pub states: Vec<&'static str>,
     pub setup: bool,
+    pub embeddings_enabled: bool,
 }
 
 #[derive(Serialize)]
 pub(super) struct PostDetailPage {
     pub open_section: Option<String>,
     pub guest_review: bool,
+    pub approval: Option<ApprovalView>,
     pub post: PostView,
     pub source_post_ids: Vec<i64>,
     pub submitter: Option<SubmitterView>,
@@ -77,6 +79,10 @@ pub(super) struct PostDetailPage {
     pub queues: Vec<PostDeliveryView>,
     pub tag_review: Option<super::tag_suggestions::ReviewView>,
     pub can_suggest_tags: bool,
+    pub rating_suggestion: Option<super::rating_suggestions::RatingSuggestionView>,
+    pub rating_job: Option<JobView>,
+    pub can_suggest_rating: bool,
+    pub embeddings_enabled: bool,
     pub captions: Vec<CaptionView>,
     pub default_channel: Option<i64>,
     pub ratings: Vec<&'static str>,
@@ -361,6 +367,21 @@ pub(super) struct WatchView {
 }
 
 #[derive(Serialize)]
+pub(super) struct ApprovalView {
+    pub score: u8,
+    pub sample_size: u64,
+}
+
+impl From<crate::approval::ApprovalLikelihood> for ApprovalView {
+    fn from(value: crate::approval::ApprovalLikelihood) -> Self {
+        Self {
+            score: value.score,
+            sample_size: value.sample_size,
+        }
+    }
+}
+
+#[derive(Serialize)]
 pub(super) struct PostCardView {
     pub id: i64,
     pub source: String,
@@ -381,6 +402,7 @@ pub(super) struct PostCardView {
     pub delivered: i64,
     pub queue_badges: Vec<CardBadge>,
     pub tags: Vec<CardTag>,
+    pub approval: Option<ApprovalView>,
     pub imported: String,
     pub imported_at: String,
 }
@@ -455,6 +477,8 @@ pub(super) struct DashboardChannel {
     pub nsfw_policy: &'static str,
     pub paused: bool,
     pub enabled: bool,
+    pub balance_queue: bool,
+    pub auto_cover: bool,
     pub failures: i64,
     pub next: String,
     pub next_at: Option<String>,
@@ -616,6 +640,8 @@ pub(super) struct ChannelSettings {
     pub artist_cooldown: i64,
     pub shuffle_queue: bool,
     pub adaptive_pacing: bool,
+    pub balance_queue: bool,
+    pub auto_cover: bool,
     pub nsfw_policy: &'static str,
     pub min_media: i64,
     pub blocked_tags: String,
@@ -679,6 +705,8 @@ pub(super) struct QueueChannel {
     pub paused: bool,
     pub shuffle_queue: bool,
     pub adaptive_pacing: bool,
+    pub balance_queue: bool,
+    pub auto_cover: bool,
 }
 
 #[derive(Serialize)]
@@ -687,6 +715,8 @@ pub(super) struct ChannelTarget {
     pub title: String,
     pub tg_id: String,
     pub tz: String,
+    pub balance_queue: bool,
+    pub auto_cover: bool,
 }
 
 #[derive(Serialize)]

@@ -46,6 +46,43 @@ pub fn review(
     admin: bool,
     points: Option<i64>,
 ) -> Result<()> {
+    review_inner(conn, post_id, state, enabled, admin, points, None, false)
+}
+
+/// Manual approve/reject entry point: runs [`review`] and records the verdict
+/// transition in `post_review_decisions` with `actor` and the `manual` origin.
+///
+/// The decision row shares the caller's transaction with the post state change.
+/// Unchanged states, transitions to or from non-verdict states, and automatic
+/// import rejections (which never call this function) add no decision event.
+pub fn review_manual(
+    conn: &Connection,
+    post_id: i64,
+    state: PostState,
+    enabled: bool,
+    admin: bool,
+    points: Option<i64>,
+    actor: Option<&str>,
+) -> Result<()> {
+    review_inner(conn, post_id, state, enabled, admin, points, actor, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn review_inner(
+    conn: &Connection,
+    post_id: i64,
+    state: PostState,
+    enabled: bool,
+    admin: bool,
+    points: Option<i64>,
+    actor: Option<&str>,
+    log_decision: bool,
+) -> Result<()> {
+    let previous = if log_decision {
+        Some(current_post_state(conn, post_id)?)
+    } else {
+        None
+    };
     if let Some(points) = points
         && (!enabled
             || !admin
@@ -90,7 +127,26 @@ pub fn review(
     } else if points.is_some() {
         return Err(Error::invalid("no guest suggestion to reward on this post"));
     }
-    posts::set_state(conn, post_id, state)
+    posts::set_state(conn, post_id, state)?;
+    if let Some(previous) = previous {
+        crate::db::review_decisions::record_transition(
+            conn,
+            post_id,
+            previous,
+            state,
+            actor,
+            crate::db::review_decisions::ORIGIN_MANUAL,
+        )?;
+    }
+    Ok(())
+}
+
+fn current_post_state(conn: &Connection, post_id: i64) -> Result<PostState> {
+    let raw: String =
+        conn.query_row("SELECT state FROM posts WHERE id = ?1", [post_id], |row| {
+            row.get(0)
+        })?;
+    Ok(PostState::parse(&raw))
 }
 
 pub fn reviewable(conn: &Connection, post_id: i64) -> Result<bool> {
@@ -513,6 +569,77 @@ mod tests {
             })?;
             assert_eq!(balance(conn, 90)?, 0);
             assert!(claim_notification(conn)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn manual_reviews_log_only_actual_verdict_transitions() {
+        use crate::db::review_decisions::{self, ORIGIN_MANUAL, ReviewDecision};
+
+        let (_home, db, cfg) = setup();
+        db.with(|conn| {
+            let id = posts::store_import(
+                conn,
+                &NormalizedPost::new("pixiv", "11"),
+                &[media("a")],
+                None,
+                false,
+                &cfg,
+            )?
+            .post_id
+            .unwrap();
+            posts::set_state(conn, id, PostState::New)?;
+            assert!(review_decisions::for_post(conn, id)?.is_empty());
+
+            super::super::transaction(conn, |tx| {
+                review_manual(tx, id, PostState::Approved, false, true, None, Some("cli"))?;
+                // Repeating the same verdict is a no-op and must not add an event.
+                review_manual(
+                    tx,
+                    id,
+                    PostState::Approved,
+                    false,
+                    true,
+                    None,
+                    Some("web:bob"),
+                )?;
+                review_manual(tx, id, PostState::Rejected, false, true, None, Some("cli"))?;
+                review_manual(tx, id, PostState::Rejected, false, true, None, Some("cli"))?;
+                review_manual(tx, id, PostState::Archived, false, true, None, Some("cli"))?;
+                // The non-manual implicit queue approval path does not log.
+                review(tx, id, PostState::Approved, false, true, None)?;
+                review_manual(tx, id, PostState::Approved, false, true, None, Some("cli"))?;
+                Ok(())
+            })
+            .unwrap();
+
+            let events = review_decisions::for_post(conn, id)?;
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| (event.decision, event.actor.as_deref()))
+                    .collect::<Vec<_>>(),
+                [
+                    (ReviewDecision::Approved, Some("cli")),
+                    (ReviewDecision::Rejected, Some("cli")),
+                ]
+            );
+            assert!(events.iter().all(|event| event.origin == ORIGIN_MANUAL));
+
+            // Automatic hard-block rejections never pass through manual review.
+            conn.execute(
+                "INSERT INTO tag_rules (tag, action) VALUES ('blocked', 'block')",
+                [],
+            )?;
+            let mut blocked = NormalizedPost::new("pixiv", "12");
+            blocked.tags.push("blocked".into());
+            let rejected = posts::store_import(conn, &blocked, &[media("b")], None, false, &cfg)?
+                .post_id
+                .unwrap();
+            assert_eq!(posts::get(conn, rejected)?.state, PostState::Rejected);
+            assert!(review_decisions::for_post(conn, rejected)?.is_empty());
             Ok(())
         })
         .unwrap();

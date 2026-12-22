@@ -1,4 +1,5 @@
 import type { Card } from '../api'
+import { ApprovalMeter } from './ApprovalMeter'
 import { Capsule } from './Capsule'
 import { PageLink } from './PageLink'
 import { artistPath } from '../routes'
@@ -11,18 +12,21 @@ import { channelPath } from '../routes'
  * One saved-post card in a grid. Selection stays with the caller because the
  * grid owns radio/checkbox mode; the card only renders the pick affordance.
  */
-export function PostCard({ card, setup, selected, select }: {
+export function PostCard({ card, setup = false, selected = false, select, selectable = true }: {
   card: Card
-  setup: boolean
-  selected: boolean
-  select: () => void
+  setup?: boolean
+  selected?: boolean
+  select?: () => void
+  selectable?: boolean
 }) {
   const label = 'Select post #' + card.id
   const inputId = 'post-pick-' + card.id
   return <article data-post-card={card.id} className={'card post' + (card.delivered ? ' pushed' : '')}>
-    <input type={setup ? 'radio' : 'checkbox'} id={inputId} className="pick" aria-label={label}
-      data-post-pick="" checked={selected} onChange={select} />
-    <label className="post-pick-area" htmlFor={inputId} aria-hidden="true" />
+    {selectable && <>
+      <input type={setup ? 'radio' : 'checkbox'} id={inputId} className="pick" aria-label={label}
+        data-post-pick="" checked={selected} onChange={() => select?.()} />
+      <label className="post-pick-area" htmlFor={inputId} aria-hidden="true" />
+    </>}
     <div className="thumb">
       {card.thumb
         ? card.nsfw
@@ -47,6 +51,7 @@ export function PostCard({ card, setup, selected, select }: {
         {card.artist_id ? <PageLink href={artistPath(card.artist_id)}>{card.artist}</PageLink> : card.artist}
         <span>{card.artist ? '· ' : ''}{card.source}</span>
       </div>
+      <ApprovalMeter approval={card.approval} compact />
       {card.queue_badges.length > 0 && <div className="post-card-delivery">
         {card.queue_badges.map((badge) => <PageLink key={badge.channel_id}
           className={'post-link badge ' + (badge.class === 'sent' ? 'green' : badge.class === 'unknown' ? 'amber' : '')}

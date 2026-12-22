@@ -108,6 +108,8 @@ pub(super) fn snapshot(conn: &Connection, channel: &Channel) -> Result<QueueActi
             channel.posts_per_slot,
             channel.shuffle_queue,
             channel.adaptive_pacing,
+            channel.balance_queue,
+            channel.auto_cover,
         ),
     ))?;
     Ok(QueueActivity {

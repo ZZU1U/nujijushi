@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::WebState;
 use super::admin::{accepted, action_result};
-use super::auth;
+use super::auth::{self, AdminAuth};
 use super::data::*;
 use super::forms;
 use super::forms::{
@@ -99,6 +99,12 @@ pub fn router(ws: Arc<WebState>) -> Router {
             post(super::tag_suggestions::action),
         )
         .route(
+            "/posts/{id}/rating-suggestion",
+            post(super::rating_suggestions::action),
+        )
+        .route("/posts/{id}/similar", get(super::embeddings::similar))
+        .route("/embeddings/search", get(super::embeddings::search))
+        .route(
             "/watches",
             get(super::curation::watches_page).post(super::curation::create_watch),
         )
@@ -155,6 +161,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
         .route("/import", get(import_page).post(import_submit))
         .route("/sources", get(source_posts_page))
         .route("/sources/{id}", get(source_post_details))
+        .route(
+            "/access",
+            get(super::access::list).post(super::access::update),
+        )
         .route("/users", get(users_page).post(users_action))
         .route("/settings", get(settings_page).post(settings_save))
         .route("/settings/storage", get(storage_stats))
@@ -191,6 +201,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
             ws.clone(),
             super::admin::navigation,
         ))
+        .layer(middleware::from_fn_with_state(
+            ws.clone(),
+            auth::require_page_access,
+        ))
         .layer(middleware::from_fn(super::admin::security_headers))
         .with_state(ws.clone());
     if ws.base_path().is_empty() {
@@ -200,8 +214,8 @@ pub fn router(ws: Arc<WebState>) -> Router {
     }
 }
 
-pub(super) fn check_csrf(ws: &WebState, provided: &str) -> WebResult<()> {
-    if auth::constant_time_eq(provided, &ws.csrf) {
+pub(super) fn check_csrf(auth: &AdminAuth, provided: &str) -> WebResult<()> {
+    if auth::constant_time_eq(provided, auth.csrf()) {
         Ok(())
     } else {
         Err(WebError(Error::invalid("invalid form token (stale page?)")))
@@ -211,12 +225,34 @@ pub(super) fn check_csrf(ws: &WebState, provided: &str) -> WebResult<()> {
 // ---------------------------------------------------------------- auth
 
 #[derive(serde::Serialize)]
+struct PrincipalView<'a> {
+    label: &'a str,
+    owner: bool,
+    permissions: Vec<&'static str>,
+}
+
+#[derive(serde::Serialize)]
 struct SessionView<'a> {
+    csrf: &'a str,
+    principal: PrincipalView<'a>,
+}
+
+#[derive(serde::Serialize)]
+struct ChallengeView<'a> {
     csrf: &'a str,
 }
 
-async fn session(State(ws): State<Arc<WebState>>) -> Response {
-    Json(SessionView { csrf: &ws.csrf }).into_response()
+async fn session(auth: AdminAuth) -> Response {
+    let permissions: Vec<&'static str> = auth.permissions.iter().map(|p| p.as_str()).collect();
+    Json(SessionView {
+        csrf: auth.csrf(),
+        principal: PrincipalView {
+            label: auth.label(),
+            owner: auth.owner,
+            permissions,
+        },
+    })
+    .into_response()
 }
 
 const LOGIN_COOKIE: &str = "nujijushi_login";
@@ -233,7 +269,7 @@ async fn login_challenge(State(ws): State<Arc<WebState>>) -> Response {
     );
     (
         [(header::SET_COOKIE, cookie)],
-        Json(SessionView { csrf: &csrf }),
+        Json(ChallengeView { csrf: &csrf }),
     )
         .into_response()
 }
@@ -249,20 +285,42 @@ async fn login_submit(
     {
         return super::admin::error(StatusCode::FORBIDDEN, "Sign-in expired. Try again.");
     }
-    let expected = ws.app.cfg.ui_token.as_deref().unwrap_or_default();
-    if !auth::constant_time_eq(form.token.trim(), expected.trim()) {
-        return super::admin::error(StatusCode::UNAUTHORIZED, "Wrong UI token");
-    }
     let target = form
         .next
         .as_deref()
         .filter(|path| auth::local_page(path).is_some())
         .unwrap_or("/");
+    let expected = ws.app.cfg.ui_token.as_deref().unwrap_or_default();
+    let owner = auth::constant_time_eq(form.token.trim(), expected.trim());
+    let session_token = if owner {
+        ws.session.clone()
+    } else {
+        let token_hash = crate::db::principals::hash_token(form.token.trim());
+        let now = chrono::Utc::now();
+        let created = ws
+            .app
+            .db
+            .call(move |conn| {
+                let Some(principal) =
+                    crate::db::principals::authenticate_hash(conn, &token_hash, now)?
+                else {
+                    return Ok(None);
+                };
+                let session = crate::db::principals::create_session(conn, principal.id, now)?;
+                Ok(Some(session))
+            })
+            .await;
+        match created {
+            Ok(Some(session)) => session.token,
+            Ok(None) => return super::admin::error(StatusCode::UNAUTHORIZED, "Wrong UI token"),
+            Err(err) => return WebError::from(err).into_response(),
+        }
+    };
     let mut response = action_result(target, "Signed in");
     let cookies = [
         auth::cookie(
             auth::COOKIE,
-            &ws.session,
+            &session_token,
             session_path(&ws),
             2_592_000,
             ws.secure_cookies,
@@ -388,8 +446,19 @@ fn session_path(ws: &WebState) -> &str {
     }
 }
 
-async fn logout(State(ws): State<Arc<WebState>>, Form(form): Form<FormMap>) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+async fn logout(
+    State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
+    Form(form): Form<FormMap>,
+) -> WebResult<Response> {
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
+    if let Some(token) = auth.named_session_token() {
+        let token = token.to_string();
+        ws.app
+            .db
+            .call(move |conn| crate::db::principals::delete_session(conn, &token))
+            .await?;
+    }
     let mut response = action_result("/login", "");
     if let Ok(cookie) = HeaderValue::from_str(&auth::cookie(
         auth::COOKIE,
@@ -748,6 +817,8 @@ async fn dashboard(State(ws): State<Arc<WebState>>) -> WebResult<Json<DashboardP
             nsfw_policy: channel.nsfw_policy.as_str(),
             paused: channel.paused,
             enabled: channel.enabled,
+            balance_queue: channel.balance_queue,
+            auto_cover: channel.auto_cover,
             failures: channel.consecutive_failures,
             next: crate::tg::publish::next_slot_hint(channel, now, sent_today, queued),
             next_at,
@@ -908,7 +979,7 @@ async fn posts_page(
         .unwrap_or(POST_PAGE_SIZES[0]);
     let requested_page = query.page.unwrap_or(1);
     let filter = grid_filter(&query, per_page);
-    let (cards, mut decorations, total, page, page_count, next_cursor) = app
+    let (cards, mut decorations, total, page, page_count, next_cursor, approval_stats) = app
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -921,13 +992,22 @@ async fn posts_page(
             };
             let cards = post_db::cards(&tx, &filter)?;
             let decorations = grid_decorations(&tx, &cards)?;
+            let approval_stats = crate::db::review_decisions::load_stats(&tx)?;
             let next = if page < page_count {
                 next_card_cursor(&tx, &cards)?
             } else {
                 None
             };
             tx.commit()?;
-            Ok((cards, decorations, total, page, page_count, next))
+            Ok((
+                cards,
+                decorations,
+                total,
+                page,
+                page_count,
+                next,
+                approval_stats,
+            ))
         })
         .await?;
     let active_tags = query
@@ -953,7 +1033,7 @@ async fn posts_page(
             }
         })
         .await?;
-    let cards = grid_card_views(cards, &mut decorations, &query);
+    let cards = grid_card_views(cards, &mut decorations, &query, &approval_stats);
 
     Ok(Json(PostsPage {
         cards,
@@ -993,6 +1073,7 @@ async fn posts_page(
             search: query.search,
         },
         setup: query.setup,
+        embeddings_enabled: app.cfg.embeddings.enabled,
     }))
 }
 
@@ -1047,6 +1128,7 @@ fn next_card_cursor(
 #[derive(Default)]
 struct CardDecoration {
     tags: Vec<String>,
+    scoring_tags: Vec<String>,
     queue: Vec<CardBadge>,
 }
 
@@ -1067,6 +1149,9 @@ fn grid_decorations(
     for (post, tag) in tag_db::card_tags(conn, &ids)? {
         out.entry(post).or_default().tags.push(tag);
     }
+    for (post, tags) in tag_db::for_posts(conn, &ids)? {
+        out.entry(post).or_default().scoring_tags = tags;
+    }
     Ok(out)
 }
 
@@ -1074,6 +1159,7 @@ fn grid_card_views(
     cards: Vec<crate::model::PostCard>,
     decorations: &mut HashMap<i64, CardDecoration>,
     query: &PostFilter,
+    approval_stats: &crate::approval::ApprovalStats,
 ) -> Vec<PostCardView> {
     cards
         .into_iter()
@@ -1083,6 +1169,14 @@ fn grid_card_views(
                 .tags
                 .iter()
                 .any(|tag| tag == tag_db::AI_GENERATED);
+            let approval = crate::approval::score(
+                approval_stats,
+                &crate::approval::PostSignals::new(card.author_id, &card.source)
+                    .with_tags(&decoration.scoring_tags)
+                    .with_rating(Some(card.rating))
+                    .with_ai_generated(Some(ai_generated)),
+            )
+            .map(ApprovalView::from);
             PostCardView {
                 id: card.id,
                 source: card.source,
@@ -1110,6 +1204,7 @@ fn grid_card_views(
                         name: tag,
                     })
                     .collect(),
+                approval,
                 imported: card
                     .imported_at
                     .with_timezone(&chrono::Local)
@@ -1119,6 +1214,26 @@ fn grid_card_views(
             }
         })
         .collect()
+}
+
+/// Project saved-post rows into the regular grid card view with queue badges,
+/// tags and the approval meter. Used by semantic search and similar posts.
+pub(super) fn card_views_for_posts(
+    conn: &Connection,
+    cards: Vec<crate::model::PostCard>,
+    query: &PostFilter,
+) -> crate::error::Result<Vec<PostCardView>> {
+    if cards.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut decorations = grid_decorations(conn, &cards)?;
+    let approval_stats = crate::db::review_decisions::load_stats(conn)?;
+    Ok(grid_card_views(
+        cards,
+        &mut decorations,
+        query,
+        &approval_stats,
+    ))
 }
 
 async fn posts_more(
@@ -1132,7 +1247,7 @@ async fn posts_more(
         .and_then(parse_card_cursor)
         .ok_or_else(|| Error::invalid("Invalid posts cursor. Reload Posts and try again."))?;
     let filter = grid_filter(&query, (BATCH + 1) as i64);
-    let (cards, mut decorations, next_cursor) = ws
+    let (cards, mut decorations, next_cursor, approval_stats) = ws
         .app
         .db
         .call(move |conn| {
@@ -1146,12 +1261,13 @@ async fn posts_more(
                 None
             };
             let decorations = grid_decorations(&tx, &cards)?;
+            let approval_stats = crate::db::review_decisions::load_stats(&tx)?;
             tx.commit()?;
-            Ok((cards, decorations, next))
+            Ok((cards, decorations, next, approval_stats))
         })
         .await?;
     Ok(Json(CardsPage {
-        cards: grid_card_views(cards, &mut decorations, &query),
+        cards: grid_card_views(cards, &mut decorations, &query, &approval_stats),
         next_cursor,
     }))
 }
@@ -1385,7 +1501,13 @@ async fn artist_page(
                         None
                     };
                     let mut decorations = grid_decorations(&tx, &cards)?;
-                    let cards = grid_card_views(cards, &mut decorations, &PostFilter::default());
+                    let approval_stats = crate::db::review_decisions::load_stats(&tx)?;
+                    let cards = grid_card_views(
+                        cards,
+                        &mut decorations,
+                        &PostFilter::default(),
+                        &approval_stats,
+                    );
                     (cards, Vec::new(), next)
                 }
                 ArtistArchiveView::Sources => {
@@ -1483,10 +1605,11 @@ struct ArtistProfileForm {
 async fn artist_profile_action(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ArtistProfileForm>,
 ) -> WebResult<Response> {
     use artist_db::profile::MainSource;
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let main = if form.main_source.is_empty() {
         MainSource::Default
     } else {
@@ -1550,9 +1673,10 @@ struct ArtistSourceSuggestionForm {
 async fn artist_source_suggestion_action(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ArtistSourceSuggestionForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let message = ws
         .app
         .db
@@ -1677,9 +1801,10 @@ struct ArtistMergeBatchForm {
 
 async fn artist_merge_batch(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<ArtistMergeBatchForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let mut ids = Vec::new();
     for raw in form
         .artist_ids
@@ -1724,9 +1849,10 @@ struct ArtistMergePairForm {
 
 async fn artist_merge_dismiss(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<ArtistMergePairForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let (artist_id, other_id) = (form.artist_id, form.other_artist_id);
     let message = ws
         .app
@@ -1738,9 +1864,10 @@ async fn artist_merge_dismiss(
 
 async fn artist_merge_restore(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<ArtistMergePairForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let (artist_id, other_id) = (form.artist_id, form.other_artist_id);
     let message = ws
         .app
@@ -1796,9 +1923,10 @@ struct ArtistMergeForm {
 async fn artist_merge_action(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ArtistMergeForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let outcome = ws
         .app
         .db
@@ -1857,9 +1985,10 @@ struct ArtistAccountForm {
 async fn artist_account_action(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ArtistAccountForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let message = ws
         .app
         .db
@@ -1894,9 +2023,10 @@ struct ArtistCreateForm {
 /// account, so no source is primed as the "main" one.
 async fn artist_create(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<ArtistCreateForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let name = form.name.trim().to_string();
     let id = ws
         .app
@@ -1996,9 +2126,10 @@ struct ArtistTagsForm {
 async fn artist_tags_action(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ArtistTagsForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let ArtistTagsAction::ReplaceArtistTags = form.action;
     ws.app
         .db
@@ -2046,9 +2177,10 @@ struct ArtistWatchForm {
 async fn artist_watches_action(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ArtistWatchForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let back = form.back.clone();
     let message = ws
         .app
@@ -2286,9 +2418,10 @@ struct CleanupForm {
 
 async fn cleanup_apply(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<CleanupForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     if form.confirmation.cutoff > chrono::Utc::now()
         || form.confirmation.revision.len() != 64
         || !form
@@ -2341,9 +2474,10 @@ struct PruneForm {
 
 async fn prune_apply(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<PruneForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let confirmation = crate::storage::prune::Confirmation {
         cutoff: form.cutoff,
         limit: form.limit,
@@ -2390,9 +2524,10 @@ struct RejectedMediaForm {
 
 async fn rejected_media_apply(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<RejectedMediaForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     if form.revision.len() != 64 || !form.revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(Error::invalid("Preview rejected media before clearing it").into());
     }
@@ -2407,9 +2542,10 @@ async fn rejected_media_apply(
 
 async fn settings_save(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let channel = forms::field(&form, "channel")
         .filter(|v| !v.is_empty())
         .map(|id| {
@@ -2442,9 +2578,10 @@ async fn queue_channels(app: &AppState) -> crate::error::Result<(Vec<Channel>, O
 
 async fn posts_bulk(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let back = forms::field(&form, "back")
         .filter(|path| super::auth::local_page(path).is_some_and(|uri| uri.path() == "/posts"))
         .unwrap_or("/posts");
@@ -2466,11 +2603,20 @@ async fn posts_bulk(
             };
             let ids_for_db = ids.clone();
             let enabled = app.cfg.guest_reputation;
+            let actor = auth.label().to_string();
             app.db
                 .call(move |conn| {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     for id in ids_for_db {
-                        crate::db::reputation::review(&tx, id, state, enabled, true, None)?;
+                        crate::db::reputation::review_manual(
+                            &tx,
+                            id,
+                            state,
+                            enabled,
+                            true,
+                            None,
+                            Some(&actor),
+                        )?;
                     }
                     tx.commit()?;
                     Ok(())
@@ -2548,6 +2694,7 @@ async fn post_page(
 ) -> WebResult<Json<PostDetailPage>> {
     let app = &ws.app;
     let suggestions_enabled = app.cfg.tag_suggestions.enabled;
+    let rating_enabled = app.cfg.rating_suggestions.enabled;
     let (
         post,
         tags,
@@ -2562,12 +2709,35 @@ async fn post_page(
         (gallery_archives, archive_membership),
         outgoing,
         source_post_ids,
+        approval,
+        rating_suggestion,
+        rating_job,
     ) = app
         .db
         .call(move |conn| {
             let post = post_db::get(conn, id)?;
+            let approval_stats = crate::db::review_decisions::load_stats(conn)?;
+            let approval = crate::approval::score(
+                &approval_stats,
+                &crate::approval::PostSignals::from_post(&post),
+            )
+            .map(ApprovalView::from);
             let tag_review = if suggestions_enabled {
                 crate::db::tag_suggestions::review(conn, &post)?
+            } else {
+                None
+            };
+            let rating_suggestion = if rating_enabled {
+                crate::db::rating_suggestions::latest(conn, &post)?
+            } else {
+                None
+            };
+            let rating_job = if rating_enabled {
+                crate::db::rating_suggestions::latest_job(
+                    conn,
+                    id,
+                    crate::jobs::KIND_RATING_SUGGESTIONS,
+                )?
             } else {
                 None
             };
@@ -2589,6 +2759,9 @@ async fn post_page(
                 crate::db::media_merges::gallery_archives(conn, id, &post.media)?,
                 crate::db::media_merges::outgoing(conn, post.clone())?,
                 crate::db::source_posts::for_saved_post(conn, id)?,
+                approval,
+                rating_suggestion,
+                rating_job,
             ))
         })
         .await?;
@@ -2621,13 +2794,15 @@ async fn post_page(
         .await?;
     let now = chrono::Utc::now();
     let tag_review = tag_review.map(|review| super::tag_suggestions::review_view(review, now));
+    let rating_job = rating_job.as_ref().map(|job| job_view(job, now));
     let mut eta_by_channel = HashMap::new();
     ws.app.resolve_artist_gallery_base().await;
     let mut captions = Vec::new();
     for channel in &channels {
-        let decision = crate::nsfw::evaluate(&outgoing, channel, &rules);
+        let prepared = crate::tg::publish::auto_cover_post(app, channel, outgoing.clone()).await?;
+        let decision = crate::nsfw::evaluate(&prepared, channel, &rules);
         let mut preview =
-            match crate::tg::publish::build_plan(app, channel, &outgoing, 0, decision.clone()) {
+            match crate::tg::publish::build_plan(app, channel, &prepared, 0, decision.clone()) {
                 Ok(plan) => CaptionView {
                     channel: channel.title.clone(),
                     tg_id: channel.tg_id.clone(),
@@ -2819,6 +2994,7 @@ async fn post_page(
     Ok(Json(PostDetailPage {
         open_section: query.section,
         guest_review,
+        approval,
         source_post_ids,
         post: PostView {
             id: post.id,
@@ -2879,6 +3055,10 @@ async fn post_page(
         queues,
         tag_review,
         can_suggest_tags: suggestions_enabled && post.media.iter().any(|media| !media.is_video),
+        rating_suggestion,
+        rating_job,
+        can_suggest_rating: rating_enabled && post.media.iter().any(|media| !media.is_video),
+        embeddings_enabled: app.cfg.embeddings.enabled,
         captions,
         default_channel,
         ratings: Rating::all().iter().map(|r| r.as_str()).collect::<Vec<_>>(),
@@ -2894,9 +3074,10 @@ async fn post_page(
 async fn post_queue(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let channel_id = forms::field(&form, "channel")
         .and_then(|raw| raw.parse().ok())
         .ok_or_else(|| Error::invalid("Choose a destination channel"))?;
@@ -2918,11 +3099,13 @@ async fn post_queue(
 async fn post_update(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<PostEdit>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let app = &ws.app;
     let enabled = app.cfg.guest_reputation;
+    let actor = auth.label().to_string();
     let back = if form.tags.is_some() {
         format!("/posts/{id}?section=tags")
     } else {
@@ -2951,13 +3134,14 @@ async fn post_update(
             if let Some(state) = state {
                 let changed = post_db::get(&tx, id)?.state != state;
                 if changed || form.approval_points.is_some() {
-                    crate::db::reputation::review(
+                    crate::db::reputation::review_manual(
                         &tx,
                         id,
                         state,
                         enabled,
                         true,
                         form.approval_points,
+                        Some(&actor),
                     )?;
                 }
             }
@@ -3017,9 +3201,10 @@ async fn post_delete_page(
 async fn post_delete(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<PostDelete>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let deleted = ws
         .app
         .db
@@ -3053,9 +3238,10 @@ async fn post_delete(
 async fn post_tag_action(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<PostTagAction>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let tag_id = || form.tag_id.ok_or_else(|| Error::invalid("Missing tag ID"));
     let message = match form.action.as_str() {
         "add" => {
@@ -3227,6 +3413,12 @@ fn channel_from_form(mut channel: Channel, form: &ChannelForm) -> Result<Channel
     if form.adaptive_pacing.is_some() {
         channel.adaptive_pacing = ChannelForm::flag(&form.adaptive_pacing);
     }
+    if form.balance_queue.is_some() {
+        channel.balance_queue = ChannelForm::flag(&form.balance_queue);
+    }
+    if form.auto_cover.is_some() {
+        channel.auto_cover = ChannelForm::flag(&form.auto_cover);
+    }
     if let Some(policy) = form.nsfw_policy.as_deref().filter(|s| !s.is_empty()) {
         channel.nsfw_policy = policy.parse::<NsfwPolicy>()?;
     }
@@ -3305,9 +3497,10 @@ async fn verify_destination(app: &AppState, target: &str) -> crate::error::Resul
 
 async fn channel_create(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<ChannelForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let channel = channel_from_form(Channel::new("", ""), &form)?;
     ws.app.renderer.validate_channel(&channel)?;
     verify_destination(&ws.app, &channel.tg_id).await?;
@@ -3397,6 +3590,8 @@ async fn channel_edit_page(
             artist_cooldown: channel.artist_cooldown,
             shuffle_queue: channel.shuffle_queue,
             adaptive_pacing: channel.adaptive_pacing,
+            balance_queue: channel.balance_queue,
+            auto_cover: channel.auto_cover,
             nsfw_policy: channel.nsfw_policy.as_str(),
             min_media: channel.min_media,
             blocked_tags: channel.blocked_tags,
@@ -3450,9 +3645,10 @@ async fn channel_edit_page(
 async fn channel_template_preview(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<forms::TemplatePreviewForm>,
 ) -> WebResult<Json<TemplatePreviewView>> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let app = &ws.app;
     let channel = app.db.call(move |conn| channel_db::get(conn, id)).await?;
     let mut trial = channel;
@@ -3493,9 +3689,10 @@ async fn channel_template_preview(
 async fn channel_update(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ChannelForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let app = &ws.app;
     let existing = app.db.call(move |conn| channel_db::get(conn, id)).await?;
     let mut channel = channel_from_form(existing.clone(), &form)?;
@@ -3526,9 +3723,10 @@ fn queue_state_label(state: QueueState) -> &'static str {
 async fn channel_schedule(
     State(ws): State<Arc<WebState>>,
     Path(id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let paused = match forms::field(&form, "action") {
         Some("pause") => true,
         Some("resume") => false,
@@ -3602,7 +3800,7 @@ async fn queue_page(
         .enumerate()
         .map(|(index, projected)| (projected.queue_id, index + 1))
         .collect();
-    if channel.shuffle_queue {
+    if channel.shuffle_queue || channel.balance_queue {
         // A different artist can be picked from beyond the normal first page.
         let visible: HashSet<_> = entries.iter().map(|entry| entry.item.id).collect();
         let missing: Vec<_> = projection
@@ -3695,6 +3893,8 @@ async fn queue_page(
             paused: channel.paused,
             shuffle_queue: channel.shuffle_queue,
             adaptive_pacing: channel.adaptive_pacing,
+            balance_queue: channel.balance_queue,
+            auto_cover: channel.auto_cover,
         },
         activity,
         items,
@@ -3741,9 +3941,10 @@ async fn resolve_delivery(
 
 async fn queue_action(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<QueueAction>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let app = &ws.app;
     let id = form.id;
     let channel_id = form.channel;
@@ -3861,6 +4062,8 @@ async fn preview_page(
             title: channel.title.clone(),
             tg_id: channel.tg_id,
             tz: channel.tz.clone(),
+            balance_queue: channel.balance_queue,
+            auto_cover: channel.auto_cover,
         },
         held,
         stopped,
@@ -3896,9 +4099,10 @@ async fn preview_page(
 /// once and the worker does the transfers.
 async fn storage_drain(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let job = crate::jobs::create_drain_job(&ws.app, 25).await?;
     let back = if forms::field(&form, "back") == Some("/settings") {
         "/settings"
@@ -3943,9 +4147,10 @@ async fn post_eta(
 /// itself idempotent.
 async fn publish_action(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let app = &ws.app;
     let back = forms::field(&form, "back")
         .filter(|path| auth::local_page(path).is_some())
@@ -3973,9 +4178,10 @@ async fn publish_action(
 async fn flush_action(
     State(ws): State<Arc<WebState>>,
     Path(channel_id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     ws.app
         .db
         .call(move |conn| channel_db::get(conn, channel_id))
@@ -4203,6 +4409,12 @@ const JOB_KINDS: &[JobKindView] = &{
             "Post",
         ),
         kind(
+            KIND_RATING_SUGGESTIONS,
+            "suggest rating",
+            "Analyzes artwork with the local rating detector and saves a suggested rating for review.",
+            "Post",
+        ),
+        kind(
             KIND_PUBLISH_CHANNEL,
             "publish next",
             "Sends the next eligible queued post to Telegram without waiting for the schedule.",
@@ -4328,9 +4540,10 @@ fn next_job_cursor(jobs: &[job_db::Job], limit: i64) -> Option<i64> {
 /// Re-run a failed import as a new job row, so the history keeps both attempts.
 async fn jobs_retry(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let back = if forms::field(&form, "back") == Some("/import") {
         "/import"
     } else {
@@ -4584,9 +4797,10 @@ async fn import_page(
 
 async fn import_submit(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<ImportForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     let targets = form.target_list();
     if targets.is_empty() {
         return Ok(action_result("/import", "no targets given"));
@@ -4709,9 +4923,10 @@ async fn users_page(State(ws): State<Arc<WebState>>) -> WebResult<Json<UsersPage
 
 async fn users_action(
     State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
     Form(form): Form<FormMap>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, forms::field(&form, "csrf").unwrap_or_default())?;
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
     let Some(tg_id) = forms::field(&form, "tg_id").and_then(|raw| raw.parse::<i64>().ok()) else {
         return Ok(action_result("/users", "missing user id"));
     };

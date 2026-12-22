@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::model::{AssociationOrigin, MediaItem, SuggestionKind};
 use crate::state::AppState;
 
-const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+pub(super) const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 12;
 const INFERENCE_DEADLINE: Duration = Duration::from_secs(120);
 const LOOKUP_DEADLINE: Duration = Duration::from_secs(15);
@@ -143,7 +143,7 @@ async fn scan(state: &AppState, media: &[MediaItem], job_id: i64) -> Result<Scan
     })
 }
 
-async fn read_image(path: &std::path::Path) -> Option<Vec<u8>> {
+pub(super) async fn read_image(path: &std::path::Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     tokio::fs::File::open(path)
         .await

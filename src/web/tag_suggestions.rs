@@ -15,6 +15,7 @@ use crate::error::Error;
 
 use super::{
     WebState,
+    auth::AdminAuth,
     routes::{WebResult, check_csrf, job_view},
 };
 
@@ -69,9 +70,10 @@ pub(super) struct ReviewForm {
 pub(super) async fn action(
     State(ws): State<Arc<WebState>>,
     Path(post_id): Path<i64>,
+    auth: AdminAuth,
     Form(form): Form<ReviewForm>,
 ) -> WebResult<Response> {
-    check_csrf(&ws, &form.csrf)?;
+    check_csrf(&auth, &form.csrf)?;
     if !ws.app.cfg.tag_suggestions.enabled {
         return Err(Error::invalid("Tag suggestions are disabled").into());
     }
