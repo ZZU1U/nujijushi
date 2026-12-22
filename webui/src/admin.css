@@ -504,6 +504,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .media-grid img, .media-grid video { border-radius: 2px; background: var(--panel-2); }
 .media-grid figure[data-selected] .artwork-tile,
 .media-grid figure[data-drop-target] .artwork-tile { border-radius: 2px; }
+.artwork-tile, .artwork-hover-info { border-radius: 2px; }
 .post-gallery-editor-space { display: none; }
 
 @media (min-width: 961px) {
@@ -549,10 +550,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   background: var(--overlay); color: var(--text);
   font-size: 11px; letter-spacing: .02em; pointer-events: none;
 }
-.artwork-options-button {
+.artwork-corner-button {
   border-radius: 2px;
-  background: var(--overlay);
-  color: var(--text);
 }
 .artwork-popover, .post-state-options, .tag-matches {
   border-radius: 2px;

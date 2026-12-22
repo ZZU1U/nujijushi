@@ -156,6 +156,13 @@ async function imageOptions(page: Page, position: number) {
   return page.getByRole('group', { name, exact: true })
 }
 
+async function imageCompression(page: Page, position: number, media: 'Image' | 'Video' = 'Image') {
+  const name = media + ' ' + position + ' compression options'
+  const button = page.getByRole('button', { name, exact: true })
+  if (await button.getAttribute('aria-expanded') === 'false') await button.click()
+  return page.getByRole('group', { name, exact: true })
+}
+
 async function browserPost(name: string, heights: number[]) {
   const artwork = await gallery(name, heights)
   cli('import', artwork)
@@ -1775,13 +1782,106 @@ test('thumbnail preference keeps full-resolution media unloaded in the gallery',
   await expect(page.locator('.media-grid a[href^="/media/"]').first()).toBeVisible()
 })
 
+test('artwork corners reveal icons, tooltips and hover-only metadata', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await signIn(page, '/posts/1')
+  const tile = page.locator('#media-1')
+  const info = tile.locator('.artwork-hover-info')
+  const merge = tile.getByRole('switch', { name: 'Include image 1 in merge' })
+  const mergeCorner = tile.locator('.artwork-corner[data-corner="top-left"]')
+  const mergeTip = mergeCorner.locator('.artwork-tooltip')
+
+  await expect(info).toHaveCSS('opacity', '0')
+  await expect(info).toContainText('png')
+  await expect(info).toContainText('16×12')
+  await expect(info).toContainText(/KiB|MiB/)
+  await expect(info.locator('.artwork-hover-format')).toHaveCSS('text-transform', 'uppercase')
+  await expect(tile.locator('figcaption')).toHaveCount(0)
+  await expect(merge.locator('svg')).toHaveCSS('opacity', '0')
+  await expect(tile.locator('.artwork-corner-button')).toHaveCount(4)
+  await expect(mergeCorner).toHaveCount(1)
+  await expect(tile.locator('.artwork-corner[data-corner="top-right"]')).toHaveCount(1)
+  await expect(tile.locator('.artwork-corner[data-corner="bottom-left"]')).toHaveCount(1)
+  await expect(tile.locator('.artwork-corner[data-corner="bottom-right"]')).toHaveCount(1)
+  expect(await tile.locator('.artwork-corner-button--merge').evaluate((element) => getComputedStyle(element).backgroundImage))
+    .toContain('gradient')
+  await expect(tile.getByRole('button', { name: 'Move earlier' })).toHaveCount(0)
+
+  await tile.locator('img').hover()
+  await expect(info).toHaveCSS('opacity', '1')
+  await expect(merge.locator('svg')).toHaveCSS('opacity', '1')
+  await expect(tile.getByRole('button', { name: 'Image 1 compression options' }).locator('svg')).toHaveCSS('opacity', '1')
+  await expect(tile.getByRole('button', { name: 'Hide image 1 from outgoing copies' }).locator('svg')).toHaveCSS('opacity', '1')
+  await expect(tile.getByRole('button', { name: 'Image 1 options' }).locator('svg')).toHaveCSS('opacity', '1')
+
+  await merge.hover()
+  await expect(mergeTip).toHaveCSS('opacity', '1')
+  await expect(mergeTip).toContainText('Include in merge')
+  await expect(info).toHaveCSS('opacity', '0')
+  await tile.locator('img').hover()
+  await expect(mergeTip).toHaveCSS('opacity', '0')
+  await expect(info).toHaveCSS('opacity', '1')
+
+  await merge.click()
+  await expect(merge).toHaveAttribute('aria-checked', 'true')
+  await expect(mergeTip).toContainText('Included in merge')
+  await expect(page.getByText('1 selected')).toBeVisible()
+})
+
+test('oversized artwork gets a red accent and an explanatory warning tooltip', async ({ page }) => {
+  await page.route('**/api/v1/posts/1', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const response = await route.fetch()
+    const data = await response.json() as PostDetailPage
+    Object.assign(data.media[0], {
+      width: 12000, height: 4000, kib: 20480,
+      over_photo_limit: true, over_upload_limit: true,
+    })
+    await route.fulfill({ response, json: data })
+  })
+  await signIn(page, '/posts/1')
+  const tile = page.locator('#media-1')
+  await expect(tile).toHaveAttribute('data-warning', '')
+  const warning = tile.locator('.artwork-warning')
+  const tip = warning.locator('.artwork-tooltip')
+  await expect(warning).toBeVisible()
+  await expect(tip).toHaveCSS('opacity', '0')
+  await expect(tip).toContainText('16000 px')
+  await expect(tip).toContainText("Telegram's photo limit is 10,000 px combined")
+
+  const accent = await tile.evaluate((element) => {
+    const cover = element.querySelector<HTMLElement>('.artwork-tile')!
+    const overlay = getComputedStyle(cover, '::after')
+    return {
+      shadow: getComputedStyle(cover).boxShadow,
+      border: overlay.borderColor,
+      background: overlay.backgroundImage,
+    }
+  })
+  expect(accent.shadow).not.toBe('none')
+  expect(accent.border).not.toBe('rgba(0, 0, 0, 0)')
+  expect(accent.background).toContain('gradient')
+
+  await tile.locator('img').hover()
+  await expect(tile.locator('.artwork-hover-info')).toContainText('12000×4000')
+  await expect(tile.locator('.artwork-hover-info')).toContainText('20 MiB')
+  await expect(tile.locator('.artwork-hover-info')).toHaveCSS('opacity', '1')
+  await warning.hover()
+  await expect(tip).toHaveCSS('opacity', '1')
+  await expect(tip).toBeVisible()
+  await page.mouse.move(0, 0)
+  await expect(tip).toHaveCSS('opacity', '0')
+  await warning.focus()
+  await expect(tip).toHaveCSS('opacity', '1')
+})
+
 test('a failed merge keeps selection and its error beside the controls', async ({ page }) => {
   const documents = countDocuments(page)
   await signIn(page, '/posts/2')
-  for (const index of [1, 2]) await (await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge').click()
+  for (const index of [1, 2]) await page.getByLabel('Include image ' + index + ' in merge').click()
   await page.getByRole('button', { name: 'Merge side by side' }).click()
   await expect(page.locator('#merge-gallery .action-error')).toContainText('same height')
-  for (const index of [1, 2]) await expect((await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge')).toHaveAttribute('aria-checked', 'true')
+  for (const index of [1, 2]) await expect(page.getByLabel('Include image ' + index + ' in merge')).toHaveAttribute('aria-checked', 'true')
   await expect(page).toHaveURL(base + '/posts/2')
   expect(documents()).toBe(1)
 })
@@ -1791,7 +1891,7 @@ test('merge 1, 2, and 4, then hide the remaining image in place', async ({ page 
   await signIn(page, '/posts/1')
   const draft = page.getByLabel('Title', { exact: true })
   await draft.fill('Merge panels, edited')
-  for (const index of [1, 2, 4]) await (await imageOptions(page, index)).getByLabel('Include image ' + index + ' in merge').click()
+  for (const index of [1, 2, 4]) await page.getByLabel('Include image ' + index + ' in merge').click()
   await page.getByRole('button', { name: 'Merge side by side' }).click()
   await expect(page.locator('.media-grid figure')).toHaveCount(2)
   await expect(draft).toHaveValue('Merge panels, edited')
@@ -1803,7 +1903,7 @@ test('merge 1, 2, and 4, then hide the remaining image in place', async ({ page 
   await expect(tile.getByRole('button', { name: 'Image 2 options' })).toHaveAttribute('aria-expanded', 'false')
   const hide = tile.getByRole('button', { name: 'Hide image 2 from outgoing copies' })
   await expect(hide.locator('svg')).toBeVisible()
-  await expect(hide).toHaveText('')
+  await expect(hide).toHaveAttribute('aria-describedby', /artwork-hide-tip-/)
   await hide.click()
   await expect(image).toHaveCSS('filter', 'grayscale(1) brightness(0.6)')
   await expect(tile.getByText('Hidden from outgoing copies', { exact: true })).toBeVisible()
@@ -1812,7 +1912,7 @@ test('merge 1, 2, and 4, then hide the remaining image in place', async ({ page 
   expect((await post()).outgoing_count).toBe(1)
   const restore = tile.getByRole('button', { name: 'Restore image 2 to outgoing copies' })
   await expect(restore.locator('svg')).toBeVisible()
-  await expect(restore).toHaveText('')
+  await expect(restore).toHaveAttribute('aria-describedby', /artwork-hide-tip-/)
   await restore.click()
   await expect(image).toHaveCSS('filter', 'none')
   await expect(tile.getByText('Hidden from outgoing copies', { exact: true })).toHaveCount(0)
@@ -1949,11 +2049,10 @@ test('mobile navigation opens a two-column menu and closes after navigation', as
 
 test('JPEG quality only appears in exact mode and remembers the draft', async ({ page }) => {
   await signIn(page, '/posts/2')
-  const options = await imageOptions(page, 1)
-  const compress = options.locator('details')
-  await options.getByText('Compress image', { exact: true }).click()
-  const mode = compress.getByLabel('Mode')
-  const quality = compress.getByLabel('JPEG quality', { exact: true })
+  const options = await imageCompression(page, 1)
+  await expect(options.getByText('Compress image', { exact: true })).toBeVisible()
+  const mode = options.getByLabel('Mode')
+  const quality = options.getByLabel('JPEG quality', { exact: true })
   await expect(mode).toHaveValue('fit')
   await expect(quality).toBeHidden()
   await mode.selectOption('quality')
@@ -1965,7 +2064,7 @@ test('JPEG quality only appears in exact mode and remembers the draft', async ({
   await mode.selectOption('quality')
   await expect(quality).toHaveValue('67')
 
-  await options.getByLabel('Include image 1 in merge').click()
+  await page.getByLabel('Include image 1 in merge').click()
   await page.getByText('Merge output options', { exact: true }).click()
   const merge = page.locator('#merge-gallery')
   await expect(merge.getByLabel('Output')).toHaveValue('lossless')
@@ -2557,10 +2656,12 @@ test('the gallery opens a full-size preview in place', async ({ page }) => {
 test('a long post gallery uses the space below the editor without losing the footer details', async ({ page }) => {
   // Enough tiles to wrap below the sidebar even when it grows with more
   // channels, caption boxes or a larger primary action.
-  const id = await browserPost('Wide gallery example', Array.from({ length: 28 }, (_, i) => 10 + i % 8))
+  const id = await browserPost('Wide gallery example', Array.from({ length: 40 }, (_, i) => 10 + i % 8))
   await page.setViewportSize({ width: 1600, height: 900 })
   await signIn(page, '/posts/' + id)
-  await expect(page.locator('.media-grid figure')).toHaveCount(28)
+  await expect(page.locator('.media-grid figure')).toHaveCount(40)
+  await expect(page.locator('.media-grid')).toHaveCSS('display', 'block')
+  await page.evaluate(() => document.fonts.ready)
 
   const geometry = () => page.locator('.detail').evaluate((detail) => {
     const sidebar = detail.querySelector('aside')!.getBoundingClientRect()
@@ -2624,7 +2725,7 @@ test('compress all updates the post and Settings cleans a confirmed sent gallery
     await expect(result.getByText(/1 post cleaned.*0 files to retry/)).toBeVisible()
 
     await page.goto(base + '/posts/' + id)
-    await expect(page.locator('.media-grid figcaption').first()).toContainText('jpg')
+    await expect(page.locator('.media-grid .artwork-hover-info').first()).toContainText('jpg')
     await expect(page.locator('button[value="undo_compression"]')).toHaveCount(0)
     expect(await page.locator('.media-grid img').evaluateAll((images) => images.map((image) => image.getAttribute('src')))).toEqual(sources)
   } finally {
@@ -2651,7 +2752,7 @@ test('artwork reorders by drag and by keyboard from the corner menu', async ({ p
   const later = options.getByRole('button', { name: 'Move later' })
   for (const button of [earlier, later]) {
     await expect(button.locator('svg')).toBeVisible()
-    await expect(button).toHaveText('')
+    await expect(button).toContainText(/Move (earlier|later)/)
   }
   await earlier.focus()
   await earlier.press('Enter')
@@ -3574,8 +3675,10 @@ test('a missing image without a mirror shows a thumbnail and no full-size link',
   await signIn(page, '/posts/' + postId)
   const tile = page.locator('#media-1')
   await expect(tile.locator('.media-remote-badge')).toHaveText('Remote only')
-  const hint = tile.locator('p.hint', { hasText: 'storage restore' })
-  await expect(hint).toContainText('nujijushi storage restore --post ' + postId)
+  const warning = tile.locator('.artwork-warning')
+  await expect(warning).toBeVisible()
+  await warning.hover()
+  await expect(warning.locator('.artwork-tooltip')).toContainText('nujijushi storage restore --post ' + postId)
   // No link when there is neither a local file nor a mirror on record.
   await expect(tile.getByRole('link')).toHaveCount(0)
   // the untouched item keeps its preview and link
@@ -3687,9 +3790,7 @@ test('single image compression submits native JPEG quality and reveals only the 
   await signIn(page, path)
   await trackArtworkReveals(page)
   const openCompression = async () => {
-    const options = await imageOptions(page, 2)
-    const details = options.locator('details').filter({ hasText: 'Compress image' })
-    if (await details.getAttribute('open') === null) await details.locator('summary').click()
+    const options = await imageCompression(page, 2)
     await options.getByLabel('Mode').selectOption('quality')
     return options
   }
@@ -3717,7 +3818,7 @@ test('single image compression submits native JPEG quality and reveals only the 
   expect(new URLSearchParams((await submitted).postData() ?? '').get('quality')).toBe('75')
 
   const tile = page.locator('#media-2')
-  await expect(tile.locator('figcaption')).toContainText('jpg')
+  await expect(tile.locator('.artwork-hover-info')).toContainText('jpg')
   await expect.poll(() => artworkReveals(page)).toEqual(['media-2'])
   await expect(tile.locator('.refine-frame')).toHaveCount(0)
   await expect(tile.getByRole('link', { name: 'Open image 2 at full size' })).toBeVisible()
@@ -3821,18 +3922,16 @@ test('an oversized video can be fitted to Telegram and undone', async ({ page })
   })
 
   await signIn(page, path)
-  const imageTile = page.locator('#media-1')
   const videoTile = page.locator('#media-2')
-  const videoOptions = async () => {
-    const button = page.getByRole('button', { name: 'Video 2 options', exact: true })
-    if (await button.getAttribute('aria-expanded') === 'false') await button.click()
-    return page.getByRole('group', { name: 'Video 2 options', exact: true })
-  }
+  const videoOptions = async () => imageCompression(page, 2, 'Video')
 
-  await expect(videoTile.getByText('Exceeds the upload limit')).toBeVisible()
+  const warning = videoTile.locator('.artwork-warning')
+  await expect(warning).toBeVisible()
+  await warning.hover()
+  await expect(warning.locator('.artwork-tooltip')).toContainText("Video exceeds Telegram's upload limit")
+  await expect(warning.locator('.artwork-tooltip')).toHaveCSS('opacity', '1')
   // JPEG controls remain on still images only.
-  await imageTile.getByRole('button', { name: 'Image 1 options', exact: true }).click()
-  const imagePanel = page.getByRole('group', { name: 'Image 1 options', exact: true })
+  const imagePanel = await imageCompression(page, 1)
   await expect(imagePanel.getByText('Compress image', { exact: true })).toBeVisible()
   await expect(imagePanel.getByRole('button', { name: 'Fit video to Telegram', exact: true })).toHaveCount(0)
 
@@ -3856,7 +3955,7 @@ test('an oversized video can be fitted to Telegram and undone', async ({ page })
   finish = true
   await expect(status).toContainText('Video fitted to Telegram', { timeout: 5000 })
   options = await videoOptions()
-  await expect(videoTile.getByText('Exceeds the upload limit')).toHaveCount(0)
+  await expect(videoTile.locator('.artwork-warning')).toHaveCount(0)
   const undone = page.waitForRequest((request) => request.url().endsWith(`/api/v1/posts/${postId}/media`)
     && request.method() === 'POST')
   await options.getByRole('button', { name: 'Undo compression', exact: true }).click()
@@ -3865,7 +3964,7 @@ test('an oversized video can be fitted to Telegram and undone', async ({ page })
   expect(undoBody.get('media_id')).toBe(String(video!.id))
   expect(undoBody.get('gallery_version')).toBe(base!.gallery_version)
   await expect(videoTile.getByRole('button', { name: 'Undo compression', exact: true })).toHaveCount(0)
-  await expect(videoTile.getByText('Exceeds the upload limit')).toBeVisible()
+  await expect(videoTile.locator('.artwork-warning')).toBeVisible()
 })
 
 

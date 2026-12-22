@@ -194,13 +194,20 @@ Compressing an image and fitting it to Telegram is covered under [Telegram limit
 
 On a wide desktop window, a long gallery starts beside the editor and expands into the available page width below it. Artist, source, rating, and import details still appear under the artwork when available. Smaller windows keep the stacked layout.
 
-Use the crossed-out eye below an artwork tile to exclude it from outgoing copies. Hidden artwork stays in the archive gallery, dimmed and marked **Hidden from outgoing copies**, even when it is stored remotely. Use the eye in the same spot to include it again.
+Artwork tiles keep their controls in four coloured corner tabs on the cover. Hover a tile, or focus it with the keyboard, to reveal the corner icons and a centered strip with the image's format, pixel dimensions, and file size. Hover or focus a corner icon to read its tooltip. On touch screens the corner icons stay visible.
 
-Drag artwork tiles to reorder them, or use the left and right arrows in a tile's corner menu to move it earlier or later. The saved order applies to future Telegram sends, mirrors, and share exports, and it wins over a channel's **Auto cover** setting. Auto cover only reorders that channel's outgoing gallery when no manual order is saved. **Posted on Telegram** links to the latest confirmed delivery in each channel.
+* **Top-left — Include in merge:** select still images of the same height, then choose **Merge side by side** above the gallery. The tab shows a check when selected.
+* **Top-right — Compress image or Fit video to Telegram:** open the compression options. **Undo compression** is in the same panel for a compressed item.
+* **Bottom-left — Hide or restore:** exclude the image from outgoing copies. Hidden artwork stays in the archive gallery, dimmed and marked **Hidden from outgoing copies**, even when it is stored remotely.
+* **Bottom-right — More actions:** move a tile earlier or later, undo a merge, or choose **Always hide for this author**.
 
-Use **Include in merge** in the corner menu to select still images of the same height, then choose **Merge side by side** above the gallery. **Undo merge** restores the source panels. Re-imports preserve the order and visibility of matching images and retain a merge when every source panel is still present.
+Tiles that exceed a Telegram limit get a red gradient edge and glow with a warning badge; hover or focus the badge for the specific reason. This covers oversized files, combined width and height over 10,000 pixels, aspect ratios over 20:1, videos above the upload limit, and an unavailable full-size file.
 
-A local video's corner menu offers **Fit video to Telegram**; a video larger than the upload limit is also marked **Exceeds the upload limit**. It creates an H.264/AAC MP4 within the 50 MB upload limit (or a lower `[limits] max_upload_bytes`), keeps the original in the archive, and can lower the quality of long videos. The image JPEG controls are not offered for videos. **Undo compression** restores the original video as well as a compressed image or merged PNG.
+Drag artwork tiles to reorder them on desktop. **Move earlier** and **Move later** remain under **More actions** for keyboard and touch use. The saved order applies to future Telegram sends, mirrors, and share exports, and it wins over a channel's **Auto cover** setting. Auto cover only reorders that channel's outgoing gallery when no manual order is saved. **Posted on Telegram** links to the latest confirmed delivery in each channel.
+
+**Undo merge** restores the source panels. Re-imports preserve the order and visibility of matching images and retain a merge when every source panel is still present.
+
+A local video's top-right compression tab offers **Fit video to Telegram**. It creates an H.264/AAC MP4 within the 50 MB upload limit (or a lower `[limits] max_upload_bytes`), keeps the original in the archive, and can lower the quality of long videos. The image JPEG controls are not offered for videos. **Undo compression** restores the original video as well as a compressed image or merged PNG.
 
 ## Caption presets
 

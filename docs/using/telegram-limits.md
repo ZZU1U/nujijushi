@@ -12,7 +12,7 @@ Telegram imposes hard limits on what a bot can send. nujijushi can prepare publi
 * **Fit to Telegram** targets the 10,000,000-byte photo limit, a maximum combined width and height of 10,000 pixels, and a maximum aspect ratio of 20:1.
 * `429 retry_after` is honoured; retries use exponential backoff with jitter.
 
-Scheduled publishing leaves oversized or unavailable media queued with an actionable error note and continues to other ready posts, even beyond the first queue page. Once the media is fitted or restored, the post becomes eligible again. **Flush queue** skips posts with a pending gallery edit rather than stopping the whole flush; an explicit publish of oversized media reports the limit without sending any part of that post.
+Scheduled publishing leaves oversized or unavailable media queued with an actionable error note and continues to other ready posts, even beyond the first queue page. Once the media is fitted or restored, the post becomes eligible again. In a post gallery, a tile outside the limits has a red warning accent; hover or focus its warning badge for the reason. **Flush queue** skips posts with a pending gallery edit rather than stopping the whole flush; an explicit publish of oversized media reports the limit without sending any part of that post.
 
 ## Photo fitting on import
 
@@ -22,13 +22,13 @@ The original stays in the archive, so you can undo the compression in the post g
 
 ## Compressing after import
 
-Open **Compress image** in a tile's corner menu, or **Merge output options** when stitching panels. **Use exact JPEG quality** keeps the pixel dimensions and uses the quality you enter. **Fit to Telegram** starts with a quality ceiling of 85 and can lower it or reduce the dimensions to fit the photo limits. It may add white borders to very wide or tall images. JPEG fills transparency with white. **Undo compression** restores the original image or merged PNG.
+Open the amber top-right compression corner on a tile, or **Merge output options** when stitching panels. **Use exact JPEG quality** keeps the pixel dimensions and uses the quality you enter. **Fit to Telegram** starts with a quality ceiling of 85 and can lower it or reduce the dimensions to fit the photo limits. It may add white borders to very wide or tall images. JPEG fills transparency with white. **Undo compression** restores the original image or merged PNG.
 
-Use **Compress all images** in the **Artwork** header to apply the same settings to the gallery in one job. It includes hidden still images and merged panels, and skips video and animated images. Each compressed image has its own **Undo compression** action.
+Use **Compress all images** in the **Artwork** header to apply the same settings to the gallery in one job. It includes hidden still images and merged panels, and skips video and animated images. Each compressed image has its own **Undo compression** action in the same compression corner.
 
 ## Fitting a video
 
-In a local video tile's menu, choose **Fit video to Telegram**. The request creates a background job; follow its progress in the gallery or **jobs**. It requires `ffmpeg` with the H.264 encoder and its sibling `ffprobe` executable. The job creates an H.264/AAC MP4 no larger than 50,000,000 bytes, or your lower configured upload cap. It preserves the full duration and aspect ratio, caps the long edge at 1920 pixels without upscaling, and may reduce quality considerably for a long video. It does not silently truncate the video to meet the limit.
+Open the amber compression corner on a local video tile and choose **Fit video to Telegram**. The request creates a background job; follow its progress in the gallery or **jobs**. It requires `ffmpeg` with the H.264 encoder and its sibling `ffprobe` executable. The job creates an H.264/AAC MP4 no larger than 50,000,000 bytes, or your lower configured upload cap. It preserves the full duration and aspect ratio, caps the long edge at 1920 pixels without upscaling, and may reduce quality considerably for a long video. It does not silently truncate the video to meet the limit.
 
 The original stays in the archive. Publishing, share exports, and outgoing mirror copies use the fitted video. **Undo compression** restores the original, and re-fitting starts from the retained original rather than an already compressed copy. Unchanged source re-imports preserve the derivative. Restore remote-only originals before fitting them. A failed or stale job leaves the gallery unchanged; normal errors and cancellation clean up temporary encoding files. After a hard kill or power loss, abandoned `staging/fit-video-*` directories may need removal after all workers have stopped.
 
