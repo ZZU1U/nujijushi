@@ -544,6 +544,25 @@ test('similar artists can be reviewed and merged in bulk from the artists index'
     await expect(group.locator(`[data-artist-merge-review-candidate="${d}"]`)).toHaveCount(0)
     await expect(group.getByRole('button', { name: 'Merge all (3)' })).toBeVisible()
     await expect(group.locator('[data-artist-merge-review-candidate="' + b + '"]')).toContainText('Same name')
+    const keeperLink = group.locator(`[data-artist-merge-open="${a}"]`)
+    await expect(keeperLink).toHaveAttribute('href', '/artists/' + a)
+    await expect(keeperLink).toHaveAttribute('target', '_blank')
+    await expect(keeperLink).toContainText('Open')
+    const bLink = group.locator(
+      `[data-artist-merge-review-candidate="${b}"] [data-artist-merge-open="${b}"]`,
+    )
+    await expect(bLink).toHaveAttribute('href', '/artists/' + b)
+    await expect(bLink).toHaveAttribute('target', '_blank')
+    // Opening an artist for inspection keeps the review and its selections intact.
+    const [opened] = await Promise.all([
+      page.waitForEvent('popup'),
+      keeperLink.click(),
+    ])
+    await opened.waitForLoadState()
+    expect(opened.url()).toBe(url + '/artists/' + a)
+    await expect(opened.getByRole('heading', { name: 'Review Twin', exact: true })).toBeVisible()
+    await opened.close()
+    await expect(group.getByRole('button', { name: 'Merge all (3)' })).toBeVisible()
 
     // Unchecking a candidate keeps it out of the batch; mark another as not similar.
     const cRow = group.locator(`[data-artist-merge-review-candidate="${c}"]`)

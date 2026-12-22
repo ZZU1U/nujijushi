@@ -63,7 +63,7 @@ Admins can open an artist from **Artists** or tap **Artist archive** on a post t
 * **Artist tags** works for manual and imported artists alike. Enter comma-separated tags and tap **Save artist tags**. Existing and future posts across all linked accounts inherit them. Save an empty list to clear them.
 * For supported accounts, **From imported artwork** offers **Watch** or **Attach watch** without retyping the feed URL. You can also add a feed in **Watched sources**. Feeds check independently. Watching a feed doesn't link its imported account automatically.
 * In **Artist accounts**, a linked account whose profile maps to a supported feed has **Watch source** (or **Attach watch** for an existing unattached feed) on its row. Once started, the row shows **Watching** or **Paused**.
-* **Merge artist** suggests other artists by matching names or previously found matching drawings, or find one by search, then merge all of its accounts into this artist in one tap. The opened artist keeps its profile and tags, and accounts can be unlinked later. On the **Artists** tab, **Check similar artists** reviews archive-wide groups, lets you uncheck candidates or mark a pair **Not similar**, and merges the selected ones.
+* **Merge artist** suggests other artists by matching names or previously found matching drawings, or find one by search, then merge all of its accounts into this artist in one tap. The opened artist keeps its profile and tags, and accounts can be unlinked later. On the **Artists** tab, **Check similar artists** reviews archive-wide groups, lets you uncheck candidates or mark a pair **Not similar**, and merges the selected ones. Tap **Open →** beside a keeper or candidate to inspect that artist's archive.
 
 ## Jobs
 

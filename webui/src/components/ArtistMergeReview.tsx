@@ -3,12 +3,40 @@ import {
   action, api, expired, friendly,
   type ArtistMergeDismissal, type ArtistMergeGroup, type ArtistMergeReview as Review,
 } from '../api'
+import { AppLink } from '../app/components'
 import { useActions, useCan } from '../context'
+import { appUrl } from '../paths'
+import { artistPath } from '../routes'
 import { plural } from '../utils'
 import { ArtistPlatform } from './ArtistAccounts'
 import { Badge } from './Badge'
 
 const MAX_ACCOUNTS = 16
+
+function ArtistOpenLink({ id, name, mobile, marked = false, compact = false }: {
+  id: number
+  name: string
+  mobile: boolean
+  marked?: boolean
+  compact?: boolean
+}) {
+  const label = `Open artist archive for ${name}${mobile ? '' : ' in a new tab'}`
+  const mark = marked ? id : undefined
+  if (mobile) {
+    return <AppLink className="artist-merge-artist-link" to={artistPath(id)}
+      data-artist-merge-open={mark} aria-label={label} title="Open artist archive to compare">
+      <strong>{name}</strong>
+      {!compact && <span className="artist-merge-link-hint">Open →</span>}
+    </AppLink>
+  }
+  return <a className="artist-merge-artist-link" href={appUrl(artistPath(id))}
+    target="_blank" rel="noopener noreferrer"
+    data-artist-merge-open={mark} aria-label={label}
+    title="Open artist archive in a new tab to compare">
+    <strong>{name}</strong>
+    {!compact && <span className="artist-merge-link-hint">Open ↗</span>}
+  </a>
+}
 
 export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
   const heading = useId()
@@ -204,7 +232,7 @@ export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
                 <header className="artist-merge-review-keeper">
                   <div className="artist-archive-row">
                     <span className="hint">Merge into</span>
-                    <strong>{group.keeper.name}</strong>
+                    <ArtistOpenLink id={group.keeper.id} name={group.keeper.name} mobile={mobile} marked />
                     {group.keeper.sources.map((source) => <ArtistPlatform key={source} source={source} />)}
                   </div>
                   <p className="hint">
@@ -221,15 +249,15 @@ export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
                     const fits = checked || chosenAccounts + candidate.accounts <= MAX_ACCOUNTS
                     return <li key={candidate.id} className="artist-account-row artist-merge-review-row"
                       data-artist-merge-review-candidate={candidate.id}>
-                      <label className="artist-merge-review-check">
+                      <div className="artist-merge-review-choice">
                         <input type="checkbox" checked={checked} disabled={saving || !fits}
                           aria-label={`Include ${candidate.name} in merge into ${group.keeper.name}`}
                           onChange={(event) => toggleCandidate(group, candidate.id, event.target.checked)} />
-                        <span className="artist-merge-summary">
-                          <span className="artist-archive-row">
-                            <strong>{candidate.name}</strong>
+                        <div className="artist-merge-summary">
+                          <div className="artist-archive-row">
+                            <ArtistOpenLink id={candidate.id} name={candidate.name} mobile={mobile} marked />
                             {candidate.sources.map((source) => <ArtistPlatform key={source} source={source} />)}
-                          </span>
+                          </div>
                           <span className="artist-merge-meta hint">
                             {plural(candidate.accounts, 'account')} · {plural(candidate.saved, 'saved post')}
                             {candidate.matching_artwork > 0 && <> · {plural(candidate.matching_artwork, 'matching drawing')}</>}
@@ -239,8 +267,8 @@ export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
                             {candidate.matching_artwork > 0 && <Badge tone="green">Matching artwork</Badge>}
                           </span>}
                           {!fits && <span className="hint">Would exceed the {MAX_ACCOUNTS}-account limit for this artist.</span>}
-                        </span>
-                      </label>
+                        </div>
+                      </div>
                       <button type="button" className="small ghost" disabled={saving}
                         onClick={() => { void dismissCandidate(group, candidate.id) }}>Not similar</button>
                     </li>
@@ -264,7 +292,11 @@ export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
           <ul className="artist-accounts-list" aria-label="Dismissed similar artists">
             {data.dismissed.map((pair) => <li key={pair.artist_id + ':' + pair.other_id}
               className="artist-account-row" data-artist-merge-dismissed={`${pair.artist_id}:${pair.other_id}`}>
-              <span><strong>{pair.artist_name}</strong> <span className="hint">not similar to</span> <strong>{pair.other_name}</strong></span>
+              <span>
+                <ArtistOpenLink id={pair.artist_id} name={pair.artist_name} mobile={mobile} compact />
+                {' '}<span className="hint">not similar to</span>{' '}
+                <ArtistOpenLink id={pair.other_id} name={pair.other_name} mobile={mobile} compact />
+              </span>
               <button type="button" className="small ghost" disabled={saving}
                 onClick={() => { void restorePair(pair) }}>Restore</button>
             </li>)}

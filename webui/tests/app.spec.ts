@@ -684,6 +684,46 @@ test('the Artists tab lists accounts and manages sources on the artist page', as
   }
 })
 
+test('the mobile Artists tab opens similar artists for inspection', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const home = join(directory, 'artist-merge-review-app')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const db = new DatabaseSync(join(home, 'nujijushi.sqlite3'))
+  try {
+    const insert = db.prepare(
+      "INSERT INTO authors (source, source_id, name, created_at) VALUES ('manual', ?, 'Mobile Twin', '2026-01-01T00:00:00Z')",
+    )
+    insert.run('mobile-twin-one')
+    insert.run('mobile-twin-two')
+  } finally {
+    db.close()
+  }
+  const { child, url } = await startServer('', env)
+  try {
+    await stubTelegram(page, telegramInitData(1))
+    await page.goto(url + '/app/artists')
+    await expect(page.getByRole('heading', { name: 'Artists', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Check similar artists' }).click()
+    const group = page.locator('[data-artist-merge-group="1"]')
+    await expect(group).toBeVisible()
+    const keeperLink = group.locator('[data-artist-merge-open="1"]')
+    await expect(keeperLink).toHaveAttribute('href', '/app/artists/1')
+    await expect(keeperLink).toHaveAttribute('aria-label', 'Open artist archive for Mobile Twin')
+    const candidateLink = group.locator(
+      '[data-artist-merge-review-candidate="2"] [data-artist-merge-open="2"]',
+    )
+    await expect(candidateLink).toHaveAttribute('href', '/app/artists/2')
+    await expect(candidateLink).toContainText('Open →')
+    await candidateLink.click()
+    await expect(page).toHaveURL(url + '/app/artists/2')
+    await expect(page.getByRole('heading', { name: 'Mobile Twin', exact: true })).toBeVisible()
+  } finally {
+    await stopServer(child)
+  }
+})
+
 test('the Artists tab creates a manual artist and adds a source without a name', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const home = join(directory, 'artist-create-app')
