@@ -191,6 +191,23 @@ export interface SettingsPage {
   prune_job: Job | null; rejected_media_job: Job | null
   system: SystemInfo
 }
+export type ConfigFieldKind = 'bool' | 'integer' | 'text' | 'secret' | 'select' | 'list'
+export interface ConfigOption { value: string; label: string }
+export interface ConfigField {
+  key: string; label: string; help: string; kind: ConfigFieldKind
+  value: boolean | number | string | number[] | null
+  configured: boolean; is_set: boolean
+  env_var: string | null; env_override: boolean
+  options: ConfigOption[]; min: number | null; max: number | null
+  placeholder: string | null; clearable: boolean
+}
+export interface ConfigSection {
+  id: string; title: string; description: string; fields: ConfigField[]
+}
+export interface ConfigEditor {
+  path: string; revision: string; exists: boolean
+  restart_required: boolean; restart_note: string; sections: ConfigSection[]
+}
 export interface StorageUsage {
   filesystem: { scope: 'archive_home' } & ({ state: 'unavailable' } | {
     state: 'available'; total_bytes: number; used_bytes: number; available_bytes: number; used_percent: number

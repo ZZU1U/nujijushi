@@ -66,6 +66,8 @@ tokio-postgres-rustls = "0.14"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 toml = "1"
+# Preserve comments, ordering and unknown keys when Settings saves config.toml.
+toml_edit = "0.25.19"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"

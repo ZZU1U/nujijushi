@@ -19,12 +19,14 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). On s
 | [Artists](#artists) | Browse linked accounts, saved posts, source records and watched feeds, including sources without an artist. |
 | [Access](#admin-access-and-permissions) | Owner only: create named admins with selected permissions, show each token once, and disable, enable or revoke sessions. |
 | [Users](#users-and-quotas) | Owner only: find a Telegram user and check today's guest quotas or change the bot role. |
-| [Settings](#settings) | Change defaults and browser preferences, manage storage and check system status. |
+| [Settings](#settings) | Change defaults and browser preferences, edit `config.toml`, manage storage and check system status. |
 | [Jobs](#jobs) | Filter background work by type or state, look up job types and check for new jobs. |
 
 ## Settings
 
-**Settings** has five anchored sections: **Defaults** (the default queue channel), **This browser** (the thumbnail preference and post grid density), **Storage usage**, **Maintenance** (pending mirror uploads, mirrored-media reclamation, undo-history cleanup, rejected post media, and the duplicate review index), and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant section directly.
+**Settings** has six anchored sections: **Defaults** (the default queue channel), **This browser** (the thumbnail preference and post grid density), **Configuration** (owner-only editing of `config.toml`), **Storage usage**, **Maintenance** (pending mirror uploads, mirrored-media reclamation, undo-history cleanup, rejected post media, and the duplicate review index), and **System**. The jump links work in the URL (`/settings#system`), so a bookmark can open the relevant section directly.
+
+In **Settings → Configuration**, the owner can review every supported `config.toml` option grouped by section, with its label, help text and default — including options added in newer releases that an older config file does not mention yet. Change values and choose **Save configuration**. The server validates first, preserves comments and keys the editor does not manage, and writes the file with mode `0600`. Secret fields (bot/UI tokens, passwords, webhook secrets and credential-bearing URLs) are write-only: a saved secret is never sent back to the browser, a blank field keeps it, and **Clear the saved value** removes it explicitly. Fields overridden by environment variables are marked, because the environment wins over the file. **Saved values apply after restarting nujijushi**; the running process keeps its current settings until then. The editor is shown only to the owner session, not to named admins even when they have the Settings permission. The phone-first app does not include this editor.
 
 Archive defaults need **Save defaults**. Browser preferences apply immediately and are stored in this browser only. When a storage sink is configured, use **Maintenance → Pending uploads** rather than the dashboard to queue mirror uploads; follow the result via **View storage jobs**. Mirroring, cleanup and rejected-media actions run as background jobs; reindexing visual checks queues them directly for the duplicate worker and creates no job record. System groups build, scheduler, Telegram, access, storage and instance details into cards and never prints tokens or proxy credentials.
 
@@ -150,7 +152,7 @@ Open a channel's editor and choose **Remove channel…**. The confirmation lists
 
 The **Named admins** table shows permissions, status, active sessions, creation time and last use. **Disable** stops existing sign-ins and bearer use immediately; **Enable** lets the token sign in again without restoring old sessions; **Revoke sessions** signs the admin out of its browser sessions. The owner token itself is never listed or manageable there. See [Admin access](../operating/access.md) for the full permission matrix and limits.
 
-The desktop admin adapts to the signed-in principal. Named admins see only navigation entries and screens their permissions allow, owner-only **Access** and **Users** links are hidden, and opening a blocked screen shows a clear **Access denied** message. Action controls that need a missing permission render read-only with disabled buttons and a note explaining which permission is required. The server enforces the same rules, so scripts and direct API calls cannot bypass the UI. Telegram bot roles and the [mobile app](mobile-app.md) keep their existing behavior.
+The desktop admin adapts to the signed-in principal. Named admins see only navigation entries and screens their permissions allow; owner-only **Access**, **Users** and **Settings → Configuration** are hidden, and opening a blocked screen shows a clear **Access denied** message. Action controls that need a missing permission render read-only with disabled buttons and a note explaining which permission is required. The server enforces the same rules, so scripts and direct API calls cannot bypass the UI. Telegram bot roles and the [mobile app](mobile-app.md) keep their existing behavior.
 
 ## Users and quotas
 

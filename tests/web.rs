@@ -8739,6 +8739,154 @@ async fn settings_page_reports_system_status() {
 }
 
 #[tokio::test]
+async fn config_editor_redacts_secrets_validates_and_writes_the_file() {
+    let h = harness();
+    let response = h.send(h.get("/settings/config")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let editor = Harness::json(&response).clone();
+    assert_eq!(editor["restart_required"], true);
+    assert!(editor["restart_note"].as_str().unwrap().contains("Restart"));
+    let serialized = editor.to_string();
+    assert!(!serialized.contains(UI_TOKEN), "UI token leaked");
+    assert!(!serialized.contains("1:test"), "bot token leaked");
+    let field = |key: &str| {
+        editor["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|section| section["fields"].as_array().unwrap())
+            .find(|field| field["key"] == key)
+            .unwrap_or_else(|| panic!("missing field {key}"))
+    };
+    let token = field("telegram.bot_token");
+    assert_eq!(token["kind"], "secret");
+    assert_eq!(token["configured"], true);
+    assert!(token["value"].is_null());
+    assert_eq!(field("tag_suggestions.enabled")["value"], false);
+    assert_eq!(field("rating_suggestions.port")["value"], 8791);
+    assert_eq!(field("embeddings.port")["value"], 8792);
+    assert!(
+        field("tag_suggestions.enabled")["help"]
+            .as_str()
+            .unwrap()
+            .len()
+            > 20
+    );
+
+    let revision = editor["revision"].as_str().unwrap().to_string();
+    let form = |revision: &str, pairs: &[(&str, &str)]| {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer.append_pair("csrf", &h.ws.csrf);
+        serializer.append_pair("revision", revision);
+        for (key, value) in pairs {
+            serializer.append_pair(key, value);
+        }
+        serializer.finish()
+    };
+    let saved = h
+        .send(h.post(
+            "/settings/config",
+            &form(
+                &revision,
+                &[
+                    ("tag_suggestions.enabled", "true"),
+                    ("storage.local.enabled", "true"),
+                    ("storage.local.path", "/mnt/art"),
+                    ("telegram.bot_token", ""),
+                    ("access.admins", "1, 2"),
+                ],
+            ),
+        ))
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert!(Harness::message(&saved).contains("restart"));
+    let written = std::fs::read_to_string(h._dir.path().join("config.toml")).unwrap();
+    assert!(written.contains("[tag_suggestions]"));
+    assert!(written.contains("enabled = true"));
+    assert!(written.contains("[storage.local]"));
+    assert!(written.contains("path = \"/mnt/art\""));
+    assert!(written.contains("bot_token = \"1:test\""));
+    assert!(written.contains("admins = [1, 2]"));
+
+    let reloaded = h.send(h.get("/settings/config")).await;
+    assert_eq!(reloaded.status(), StatusCode::OK);
+    let reloaded = Harness::json(&reloaded).clone();
+    assert_ne!(reloaded["revision"], revision);
+    let changed = reloaded["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|section| section["fields"].as_array().unwrap())
+        .find(|field| field["key"] == "tag_suggestions.enabled")
+        .unwrap();
+    assert_eq!(changed["value"], true);
+    let current_revision = reloaded["revision"].as_str().unwrap().to_string();
+
+    let before_invalid = std::fs::read_to_string(h._dir.path().join("config.toml")).unwrap();
+    let invalid = h
+        .send(h.post(
+            "/settings/config",
+            &form(
+                &current_revision,
+                &[("tag_suggestions.tagger_port", "70000")],
+            ),
+        ))
+        .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert!(Harness::message(&invalid).contains("Tagger port"));
+    assert_eq!(
+        std::fs::read_to_string(h._dir.path().join("config.toml")).unwrap(),
+        before_invalid
+    );
+
+    let stale = h
+        .send(h.post(
+            "/settings/config",
+            &form(&revision, &[("tag_suggestions.enabled", "false")]),
+        ))
+        .await;
+    assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+    assert!(Harness::message(&stale).contains("changed on disk"));
+    assert_eq!(
+        std::fs::read_to_string(h._dir.path().join("config.toml")).unwrap(),
+        before_invalid
+    );
+}
+
+#[tokio::test]
+async fn config_editor_is_owner_only_and_requires_csrf() {
+    let h = harness();
+    let (_id, token) = h.create_admin("Config editor", "view,settings").await;
+    let cookie = h.login(&token).await;
+    let denied_get = h.send(h.get_as("/settings/config", &cookie)).await;
+    assert_eq!(denied_get.status(), StatusCode::FORBIDDEN);
+    let session = h.session_json(&cookie).await;
+    let csrf = session["csrf"].as_str().unwrap();
+    let denied_post = h
+        .send(h.post_as(
+            "/settings/config",
+            &cookie,
+            &format!("csrf={csrf}&revision=x&web.bind=127.0.0.1%3A9999"),
+        ))
+        .await;
+    assert_eq!(denied_post.status(), StatusCode::FORBIDDEN);
+
+    let editor = h.page("/settings/config").await;
+    let revision = editor["revision"].as_str().unwrap();
+    let no_csrf = h
+        .send(h.post(
+            "/settings/config",
+            &format!("revision={revision}&web.bind=127.0.0.1%3A9999"),
+        ))
+        .await;
+    assert_eq!(no_csrf.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        std::fs::read_to_string(h._dir.path().join("config.toml")).unwrap(),
+        config()
+    );
+}
+
+#[tokio::test]
 async fn jobs_page_filters_by_kind_and_state_and_counts_newer_jobs() {
     let h = harness();
     let (import, watch) = h

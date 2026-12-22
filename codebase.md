@@ -484,6 +484,14 @@ Settings loads `GET /api/v1/settings/storage` separately from the settings page
 data. The authenticated endpoint briefly caches a blocking filesystem scan. It
 reports available capacity on the archive-home volume separately from the space
 used by the blob store, thumbnails, database and staging files.
+The owner-only **Settings → Configuration** panel reads
+`GET /api/v1/settings/config` and saves changed fields with
+`POST /api/v1/settings/config`. `config::edit` owns the field schema (labels,
+help, defaults, env names and ranges), redacts secret values, validates the
+whole candidate file with the same config rules, checks the file revision and
+writes `config.toml` atomically with mode 0600 through `toml_edit`, preserving
+comments and unknown keys. The running `AppState` keeps its startup `Config`;
+the UI and API response tell the operator to restart before changes apply.
 
 The grid (`db::posts::card_select`) is one projection with three shared rules: nsfw
 (`Rating::nsfw_sql`), delivered (`db::queue::DELIVERED_STATES`) and how a submitter is named
@@ -667,6 +675,13 @@ per-channel admin rights, webhook vs polling) and the `--strict` exit code. Both
 optional sidecars are loopback-only services on ports 8791 and 8792 by default; their
 shipped `contrib/` implementations bind `127.0.0.1` and make no outbound requests at
 runtime.
+
+Configuration is layered over `config.toml` and environment variables at startup
+(`Config::load`); the file editor reads and writes the file only, marks env-overridden
+fields, and never echoes secret values. Saving requires a matching content revision,
+validates with the same parsing rules, and leaves the live process unchanged until a
+restart. The owner token is required for `GET`/`POST /api/v1/settings/config`; named
+admins do not receive this editor even with the `settings` permission.
 
 ## Roadmap — composing saved posts from sources
 

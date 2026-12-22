@@ -334,6 +334,8 @@ pub(super) const ROUTES: &[Rule] = &[
         Access::Permission(Permission::Settings),
     ),
     rule("GET", "/api/v1/settings/storage", VIEW),
+    rule("GET", "/api/v1/settings/config", Access::Owner),
+    rule("POST", "/api/v1/settings/config", Access::Owner),
     // Guest/app endpoints when reached without a sealed app token.
     rule("GET", "/api/v1/app/me", VIEW),
     rule("GET", "/api/v1/app/browse", VIEW),

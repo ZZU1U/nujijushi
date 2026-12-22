@@ -1323,8 +1323,9 @@ test('queue on page 3 and return from a post in the same browser document', asyn
 test('settings groups its sections and jumps between them', async ({ page }) => {
   await signIn(page, '/settings')
   const nav = page.getByRole('navigation', { name: 'Settings sections' })
-  await expect(nav.getByRole('link')).toHaveCount(5)
+  await expect(nav.getByRole('link')).toHaveCount(6)
   await expect(nav.getByRole('link', { name: 'Defaults' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Configuration' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Defaults', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'This browser', exact: true })).toBeVisible()
   await nav.getByRole('link', { name: 'Storage usage' }).click()
@@ -1341,6 +1342,41 @@ test('settings groups its sections and jumps between them', async ({ page }) => 
   await nav.getByRole('link', { name: 'System' }).click()
   await expect(page).toHaveURL(/#system$/)
   await expect(page.getByRole('heading', { name: 'System', exact: true })).toBeInViewport()
+})
+
+test('settings edits config.toml for the owner and shows the restart notice', async ({ page }) => {
+  const configPath = join(directory, 'archive', 'config.toml')
+  const original = await readFile(configPath, 'utf8')
+  try {
+    await signIn(page, '/settings')
+    const nav = page.getByRole('navigation', { name: 'Settings sections' })
+    await nav.getByRole('link', { name: 'Configuration' }).click()
+    const panel = page.locator('#configuration')
+    await expect(panel.getByRole('heading', { name: 'Configuration', exact: true })).toBeVisible()
+    await expect(panel).toContainText('Saved changes apply after restarting nujijushi')
+
+    await panel.locator('summary').filter({ hasText: 'Tag suggestions' }).click()
+    const toggle = panel.getByRole('switch', { name: 'Enable tag suggestions' })
+    await expect(toggle).toHaveAttribute('aria-checked', 'false')
+    await toggle.click()
+
+    await panel.locator('summary').filter({ hasText: 'Telegram' }).first().click()
+    const botToken = panel.getByLabel('Bot token')
+    await expect(botToken).toHaveAttribute('type', 'password')
+    await expect(botToken).toHaveValue('')
+
+    await panel.getByRole('button', { name: 'Save configuration' }).click()
+    await expect(panel.getByRole('status')).toContainText('Restart nujijushi')
+    const saved = await readFile(configPath, 'utf8')
+    expect(saved).toMatch(/\[tag_suggestions\][\s\S]*enabled = true/)
+
+    await page.reload()
+    await page.locator('#configuration summary').filter({ hasText: 'Tag suggestions' }).click()
+    await expect(page.getByRole('switch', { name: 'Enable tag suggestions' }))
+      .toHaveAttribute('aria-checked', 'true')
+  } finally {
+    await writeFile(configPath, original)
+  }
 })
 
 test('settings can reindex visual duplicate checks', async ({ page }) => {
@@ -4065,6 +4101,9 @@ test('owner creates named admins and limited admins only see allowed screens and
     await expect(curator.getByRole('button', { name: 'Create channel' })).toBeDisabled()
 
     await curator.goto(base + '/settings')
+    await expect(curator.locator('#configuration')).toHaveCount(0)
+    await expect(curator.getByRole('navigation', { name: 'Settings sections' })
+      .getByRole('link', { name: 'Configuration' })).toHaveCount(0)
     await expect(curator.getByRole('button', { name: 'Save defaults' })).toBeDisabled()
     await expect(curator.getByRole('button', { name: 'Preview reclamation' })).toBeDisabled()
     await expect(curator.getByRole('button', { name: 'Reindex visual checks' })).toBeEnabled()

@@ -167,6 +167,10 @@ pub fn router(ws: Arc<WebState>) -> Router {
         )
         .route("/users", get(users_page).post(users_action))
         .route("/settings", get(settings_page).post(settings_save))
+        .route(
+            "/settings/config",
+            get(super::config::config_page).post(super::config::config_save),
+        )
         .route("/settings/storage", get(storage_stats))
         .route("/logout", post(logout))
         .route("/session", get(session))

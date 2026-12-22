@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 
+pub mod edit;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub home: PathBuf,

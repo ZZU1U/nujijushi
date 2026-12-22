@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { ActionForm, useActions, PageLink, useCan } from '../ui'
+import { ActionForm, useActions, PageLink, useCan, useIsOwner } from '../ui'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { InfoTip } from '../components/InfoTip'
 import { OperationResults, type OperationResult } from '../components/OperationResults'
@@ -14,11 +14,12 @@ import { plural } from '../utils'
 import { jobStateLabel } from '../labels'
 import { formatDateTime, formatShortDateTime } from '../time'
 import { SettingsStorage } from './settings_storage'
+import { ConfigEditorPanel } from './settings_config'
 
 const archiveBytes = new Intl.NumberFormat(undefined, { notation: 'compact', style: 'unit', unit: 'byte' })
 const thumbnailPreference = 'Use thumbnails for media previews'
 
-const sections = [
+const baseSections = [
   ['defaults', 'Defaults'],
   ['appearance', 'This browser'],
   ['storage', 'Storage usage'],
@@ -30,6 +31,10 @@ export function Settings({ data }: { data: SettingsPage }) {
   const { channels, default_channel, system } = data
   const [thumbnailsOnly, setThumbnailsOnly] = useThumbnailsOnly()
   const [gridDensity, setGridDensity] = useGridDensity()
+  const isOwner = useIsOwner()
+  const sections = isOwner
+    ? [...baseSections.slice(0, 2), ['configuration', 'Configuration'], ...baseSections.slice(2)]
+    : baseSections
   return <>
     <div className="settings-toolbar">
       <h1>Settings</h1>
@@ -83,6 +88,7 @@ export function Settings({ data }: { data: SettingsPage }) {
       </section>
     </div>
 
+    <ConfigEditorPanel />
     <SettingsStorage />
     <Maintenance data={data} />
     <SystemPanel system={system} />

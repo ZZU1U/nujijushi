@@ -7,6 +7,7 @@ mod app_me;
 pub mod auth;
 mod browse;
 mod channel_delete;
+mod config;
 mod curation;
 mod data;
 mod embeddings;

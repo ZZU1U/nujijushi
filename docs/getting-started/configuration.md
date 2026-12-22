@@ -4,6 +4,12 @@
 
 You can override the data directory, database URL, Telegram and web settings, gallery-dl path, and proxy settings with environment variables. See [`.env.example`](https://github.com/ZZU1U/nujijushi/blob/main/.env.example) for the full list of overrides.
 
+## Edit settings in the admin UI
+
+The owner session can open **Settings → Configuration** in the [desktop admin](../using/admin-ui.md#settings) to edit `config.toml` without a text editor. Every supported option is shown under its section with a label, help text and default, including options added in newer releases that your existing file does not contain yet. Saving validates the changed values first, preserves comments and unknown keys in the file, and writes it with mode `0600`; a stale page is rejected if the file changed on disk in the meantime.
+
+Saved changes apply after restarting nujijushi. Environment variables take precedence over file values, and the editor marks the fields they override. Secret fields (tokens, passwords and credential-bearing URLs) are write-only: saved values are never returned to the browser; leave a field blank to keep the stored value or use **Clear the saved value**. Named admins do not see the configuration editor, even with the `settings` permission; that permission only saves the default queue channel. The editor is not available in the phone-first app.
+
 ## Data layout
 
 ```
