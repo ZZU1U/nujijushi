@@ -167,6 +167,8 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
   --ok: #47632a;
   --err: #9d3c32;
   --amber: #8a5a1f;
+  --approval-saturation: 72%;
+  --approval-ink-lightness: 34%;
   --err-soft: #f7e9e2;
   --ok-soft: #eef1e4;
   /* Watched-feed provider labels: dark enough to read on warm paper. */
@@ -214,6 +216,8 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
     --ok: #a7c584;
     --err: #e69a8d;
     --amber: #d9a85f;
+    --approval-saturation: 72%;
+    --approval-ink-lightness: 68%;
     --err-soft: #3a241f;
     --ok-soft: #242d1c;
     /* The same provider hues, brightened for the dark paper surface. */

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
@@ -263,11 +263,59 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     }
 
     await page.reload()
-    await expect(page.locator('.post-heading .approval-meter'))
+    const meter = page.locator('.post-heading .approval-meter')
+    await expect(meter)
       .toHaveText('Approval likelihood 50% · based on 10 decisions')
+    const meterStyle = (locator: Locator) => locator.evaluate((element) => {
+      const fill = element.querySelector('.approval-meter-fill')!.getBoundingClientRect().width
+      const track = element.querySelector('.approval-meter-track')!.getBoundingClientRect().width
+      const style = getComputedStyle(element)
+      return {
+        hue: Number(style.getPropertyValue('--approval-hue')),
+        fill: style.getPropertyValue('--approval-fill').trim(),
+        accent: style.borderLeftColor,
+        chip: getComputedStyle(element.querySelector('strong')!).color,
+        ratio: fill / track,
+      }
+    })
+    const midpoint = await meterStyle(meter)
+    expect(midpoint).toMatchObject({ hue: 42, fill: '50%' })
+    expect(midpoint.ratio).toBeCloseTo(0.5, 1)
+    expect(midpoint.accent).toBe(midpoint.chip)
     await page.goto(url + '/posts?state=all&search=Approval+history')
-    await expect(page.locator(`[data-post-card="${id}"] .approval-meter`))
-      .toHaveText('Approval likelihood 50% · based on 10 decisions')
+    const cardMeter = page.locator(`[data-post-card="${id}"] .approval-meter`)
+    await expect(cardMeter).toHaveText('Approval likelihood 50% · based on 10 decisions')
+    await expect(cardMeter.locator('.approval-meter-track')).toBeVisible()
+    expect(await meterStyle(cardMeter)).toMatchObject({ hue: 42, fill: '50%' })
+
+    const addDecisions = (decision: 'approved' | 'rejected', count: number) => {
+      const db = new DatabaseSync(dbPath)
+      try {
+        db.exec('PRAGMA busy_timeout=5000')
+        const insert = db.prepare(
+          "INSERT INTO post_review_decisions (post_id, decision, actor, origin, created_at) VALUES (?, ?, 'browser-test', 'manual', ?)",
+        )
+        const now = new Date().toISOString()
+        for (let index = 0; index < count; index++) insert.run(id, decision, now)
+      } finally {
+        db.close()
+      }
+    }
+    addDecisions('rejected', 15)
+    await page.goto(url + '/posts/' + id)
+    await expect.poll(async () => Number(await meter.getAttribute('data-approval-meter'))).toBeLessThan(50)
+    const low = await meterStyle(meter)
+    expect(low.hue).toBeLessThan(42)
+    expect(low.accent).not.toBe(midpoint.accent)
+    expect(low.ratio).toBeCloseTo(Number(await meter.getAttribute('data-approval-meter')) / 100, 1)
+
+    addDecisions('approved', 30)
+    await page.reload()
+    await expect.poll(async () => Number(await meter.getAttribute('data-approval-meter'))).toBeGreaterThan(50)
+    const high = await meterStyle(meter)
+    expect(high.hue).toBeGreaterThan(42)
+    expect(high.accent).not.toBe(low.accent)
+    expect(high.fill).toBe((await meter.getAttribute('data-approval-meter')) + '%')
   } finally {
     await stopServer(child)
   }

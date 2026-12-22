@@ -12,6 +12,8 @@
   --accent-2: #6d28d9;
   --ok: #15803d;
   --err: #b91c1c;
+  --approval-saturation: 72%;
+  --approval-ink-lightness: 36%;
   /* Controls keep their own tokens: theme.css is dark-first and would
      otherwise paint dark fields and dark ink on these light panels. */
   --field: #eef1f5;
@@ -40,6 +42,8 @@
     --accent-2: #6d28d9;
     --ok: #15803d;
     --err: #b91c1c;
+    --approval-saturation: 72%;
+    --approval-ink-lightness: 36%;
     --field: #eef1f5;
     --field-line: #8a97a6;
     --on-accent: #ffffff;
