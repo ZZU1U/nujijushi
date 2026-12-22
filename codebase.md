@@ -572,9 +572,11 @@ internal handler error, and 503 when the bot is unavailable. Bad secrets get 403
 
 ## Flow 4 — the Telegram bot
 
-`Bot::run` refreshes private command menus, then either polls `getUpdates` (offset persisted in
-`settings['bot.offset']`, a leftover webhook is deleted first) or registers the webhook and
-lets the HTTP endpoint feed it. Both paths converge on `Bot::handle`:
+In polling mode `Bot::run` refreshes private command menus; in webhook mode the web server
+performs that one startup refresh (a one-shot run does it directly). `Bot::run` then either
+polls `getUpdates` (offset persisted in `settings['bot.offset']`, a leftover webhook is deleted
+first) or registers the webhook and lets the HTTP endpoint feed it. Both paths converge on
+`Bot::handle`:
 
 ```
 update → Message?

@@ -45,7 +45,11 @@ impl<'a> Bot<'a> {
 
     /// Start the interface in the configured mode.
     pub async fn run(&self, once: bool) -> Result<()> {
-        menus::initialize(self.state).await;
+        // In webhook mode the web server owns the startup menu refresh. Running
+        // it here too would send every per-chat API call twice.
+        if once || matches!(self.state.cfg.bot_mode, crate::config::BotMode::Polling) {
+            menus::initialize(self.state).await;
+        }
         match self.state.cfg.bot_mode {
             crate::config::BotMode::Polling => self.run_polling(once).await,
             crate::config::BotMode::Webhook => self.run_webhook(once).await,

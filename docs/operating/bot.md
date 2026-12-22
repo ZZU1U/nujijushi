@@ -16,7 +16,7 @@ An enabled, unpaused channel gets an empty-queue alert when it has no queued pos
 
 ## Commands
 
-Telegram's command picker and `/help` show the commands enabled for your role. Start a private chat with the bot to get your menu.
+Telegram's command picker and `/help` show the commands enabled for your role. Start a private chat with the bot to get your menu. The bot refreshes private menus when a chat messages it or its role changes; polling mode also refreshes stored chats once at startup, while webhook mode does that in the web server. A stored chat that the current bot token can no longer reach (Telegram answers `chat not found` or `forbidden`) is skipped without a warning; other menu-update failures log Telegram's reply so you can see what went wrong.
 
 The guest welcome explains how to suggest art, how to check your submissions, and to open the app from Telegram's menu button to [browse the channels](../using/mobile-app.md#browse-channels). Edit the guest-facing Telegram wording in the source module `src/bot/copy.rs` and rebuild; these messages are not config values or artwork caption templates.
 

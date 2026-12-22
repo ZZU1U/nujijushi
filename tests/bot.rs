@@ -1726,3 +1726,28 @@ async fn the_user_listing_shows_a_config_admin_as_admin() {
         "the stored row must not contradict the config: {text}"
     );
 }
+
+/// In webhook mode the web server owns the startup menu refresh; registering
+/// the webhook must not clear Telegram's menu a second time in the bot task.
+#[tokio::test]
+async fn webhook_startup_leaves_menu_refresh_to_the_web_server() {
+    let config = r#"
+[telegram]
+bot_token = "1:test"
+[bot]
+mode = "webhook"
+webhook_url = "https://bot.example.com"
+"#;
+    let harness = harness(MockTransport::new(), config);
+    let old_menu = vec![("publish", "publish one post now")];
+    harness
+        .mock
+        .set_commands(None, old_menu.clone())
+        .await
+        .unwrap();
+
+    let bot = Bot::new(&harness.state).await.unwrap();
+    bot.run(false).await.unwrap();
+
+    assert_eq!(harness.mock.command_menu(None), Some(old_menu));
+}
