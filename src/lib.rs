@@ -1,6 +1,7 @@
 //! nujijushi: a local artwork archive with a scheduled Telegram channel publisher.
 
 pub mod approval;
+pub mod approval_model;
 pub mod blob;
 pub mod bot;
 pub mod cli;

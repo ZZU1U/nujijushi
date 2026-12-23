@@ -65,7 +65,7 @@ safe from inside async tasks. Server schemas live in `migrations/postgres` and
 `migrations/mysql`, each with a baseline and numbered upgrades tracked in `schema_migrations`.
 See [docs/operating/database.md](docs/operating/database.md) for the user-facing guide.
 
-## Data model (SQLite, schema v48 via `PRAGMA user_version`)
+## Data model (SQLite, schema v49 via `PRAGMA user_version`)
 
 | migration | tables and views | purpose |
 |---|---|---|
@@ -111,6 +111,7 @@ See [docs/operating/database.md](docs/operating/database.md) for the user-facing
 | `0046_rating_suggestions.sql` | `post_rating_suggestions` | cached advisory rating prediction per post with fingerprint, label, scores, model and supporting images |
 | `0047_embeddings.sql` | `media_embeddings`, `embedding_failures` | model-tagged float vectors per image blob for local semantic search, and retry backoff for failed embedding requests |
 | `0048_admin_access.sql` | `admin_principals`, `admin_sessions` | named admin accounts with hashed tokens and permission CSV, plus hashed browser sessions with per-session CSRF |
+| `0049_approval_models.sql` | `approval_models` | training attempts of the learned approval-likelihood model, keeping weights, counts, holdout metrics, decision/fallback reason and data fingerprint, with the promoted model marked active |
 
 An `authors` row still represents one `(source, source_id)` account. Grouping
 lets you browse the accounts together, share one editable profile (display name,
@@ -162,12 +163,77 @@ nullable actor and an origin (`manual`; the initial upgrade backfill uses
 DDL replay cannot duplicate it). Web curation records the signed-in principal
 label, the bot records `telegram:<user id>`, and the CLI records `cli`. No-ops,
 archive transitions, implicit queue approvals and automatic import hard-block
-rejections do not write a decision. `db::review_decisions::load_stats` feeds the
-pure `approval::score` model, which combines smoothed archive-wide, author,
-source and effective-tag approval rates plus optional rating/AI signals and
-returns an estimate only once at least 10 manual decisions exist. The
-informational `approval` field on post cards and detail responses never changes
-state; backfilled rows remain distinguishable by their origin.
+rejections do not write a decision. Backfilled rows remain distinguishable by
+their origin.
+
+Approval likelihood is advisory and never changes post state. Two deterministic
+local scorers feed the `approval` field on post cards and detail responses. The
+original smoothed-counting heuristic in `approval::score` stays the cold-start
+and fallback path: it blends archive-wide, author, source and effective-tag
+decision-log rates and never returns an estimate below 10 logged decisions.
+`approval_model` is the pure metadata-only learned model:
+`db::approval_models::score_posts` uses a promoted validated model only when one
+is active and otherwise returns the heuristic estimate. Training reads the
+latest explicit verdict per post from the `manual` and `backfill` origins,
+ordered chronologically by `(decided_at, decision_id, post_id)`; older
+reversals are superseded so a post contributes at most one label. Labeled posts
+are split 80/20 chronologically: the newest `max(10, ceil(20%))` examples form
+the holdout and the earlier prefix fits the model. Minimums are 60 labeled
+posts, at least 10 approved and 10 rejected overall, and both classes in each
+split.
+
+The model is an L2-regularized logistic regression (penalty 1.0 on non-bias
+weights, unregularized intercept, deterministic batch Newton–Raphson steps
+capped at 100 iterations). Its 16 weights include an intercept plus
+metadata-only features: smoothed archive, author, source and effective-tag
+approval evidence centered on 0.5, the heuristic probability, questionable and
+explicit rating flags, the `ai_generated` tag, media count, video presence,
+total bytes, still-image dimensions and aspect ratio, and title/description
+presence. Training rows use walk-forward features from verdicts strictly earlier
+in the training prefix. Every validation row's features and the heuristic
+baseline are computed from the feature history frozen at the end of the training
+prefix, so no validation or holdout labels (nor own or later verdicts) enter
+validation features, fitted weights or the heuristic baseline. When a promoted
+model scores posts, its smoothed evidence comes from the deduplicated latest
+explicit (`manual`/`backfill`) verdicts with the scored post's own verdict
+excluded (`FeatureHistory::from_labeled_posts`), matching training semantics.
+The heuristic fallback path is unchanged and still uses raw decision-log
+statistics (`db::review_decisions::load_stats`, including reversals and the
+post's own record) with its 10-decision cold-start minimum. No image pixels,
+embeddings or external services are used. On the validation rows the trained
+candidate and the frozen-history heuristic baseline are compared with log
+loss, AUC and Brier score.
+A candidate is promoted only when its holdout log loss is strictly lower than
+the heuristic's and its AUC is no worse. A candidate that fails the comparison
+or whose fit fails is rejected; unmet overall minimums, or a split or holdout
+without a class, produce an insufficient-history decision. Each attempt's
+stored status is `promoted`, `fallback` (rejected candidates and split-invalid
+attempts) or `insufficient_history` (unmet overall minimums). In every
+non-promoted case the previous promoted model stays active, and a cold start
+keeps the heuristic. Brier is stored as a calibration-sensitive metric and does
+not decide promotion by itself.
+
+`approval_models` persists each evaluated training attempt with its feature version,
+version string (`lr-v1-<first 12 hex of blake3 data fingerprint>`), weights,
+labeled/training/validation class counts, model and heuristic metrics, decision
+and fallback reason, full data fingerprint and timestamp, and marks the latest
+promoted row active. `db::approval_models::model_status` and `retrain` back the
+owner-only `GET /api/v1/approval/model` and `POST /api/v1/approval/retrain`
+(Settings → Approval model). Retraining is synchronous and explicit; it reports
+promoted, rejected, insufficient_history or unchanged. Every non-unchanged call
+appends an attempt row; only a promoted candidate deactivates the previously
+active row. A retrain whose current full dataset fingerprint and feature version
+match the latest attempt reports unchanged without writing a new row or
+changing the active model or heuristic fallback. This shortcut applies to any
+latest attempt, including `insufficient_history`; a promoted latest attempt
+also needs a usable active model. A first insufficient-history attempt is
+recorded, while repeating it unchanged writes no row. Candidate attempts whose
+dataset fingerprint differs, or a promoted attempt with a missing or invalid
+active model, run and append a row. A learned score uses the active model's persisted
+training-plus-validation labeled-post count as `sample_size`; the heuristic
+keeps the decision-log event count. Both paths send `score`, `sample_size`,
+`source` (`heuristic`/`learned`) and `model_version` (`null` or the promoted
+version), and neither approves, rejects, queues or publishes a post.
 
 `post_rating_suggestions` caches at most one advisory result per post, keyed by
 the post's content/source fingerprint and model. The optional
@@ -202,7 +268,9 @@ token rather than one global value. A named bearer token has no stored session
 and uses a deterministic CSRF derived from its token hash. `web/access.rs`
 holds an explicit route-permission map enforced after authentication for every
 admin API, action and page; owner-only management routes are
-`GET`/`POST /api/v1/access` and `/api/v1/users`. Telegram bot roles and Mini
+`GET`/`POST /api/v1/access`, `GET`/`POST /api/v1/users`,
+`GET`/`POST /api/v1/settings/config`, `GET /api/v1/approval/model` and
+`POST /api/v1/approval/retrain`. Telegram bot roles and Mini
 App sessions keep their existing access rules and are unaffected by named
 desktop admins.
 
@@ -468,6 +536,8 @@ POST /api/v1/posts/{id}/media            → reorder artwork, merge or compress 
 GET /api/v1/embeddings/search?q=…        → local semantic search over saved posts
 GET /api/v1/posts/{id}/similar           → locally similar saved posts
 GET/POST /api/v1/access                  → owner-only named admin management
+GET /api/v1/approval/model               → owner-only approval-model status and thresholds
+POST /api/v1/approval/retrain            → owner-only synchronous retrain (CSRF, no job)
 ```
 
 Job submissions return 202 with job IDs. Publish, storage drain, and import retry
@@ -493,6 +563,14 @@ writes `config.toml` atomically with mode 0600 through `toml_edit`, preserving
 comments and unknown keys. The running `AppState` keeps its startup `Config`;
 the UI and API response tell the operator to restart before changes apply.
 
+The owner-only **Settings → Approval model** panel reads
+`GET /api/v1/approval/model` and submits `POST /api/v1/approval/retrain` with
+CSRF. The action runs synchronously (`job_ids: []`, `location: "/settings"`)
+and returns `changed`, `status` (`promoted`, `rejected`, `unchanged` or
+`insufficient_history`) and the updated status object. Neither endpoint is
+available to named admins even with the `settings` permission, and retraining
+never changes post state.
+
 The grid (`db::posts::card_select`) is one projection with three shared rules: nsfw
 (`Rating::nsfw_sql`), delivered (`db::queue::DELIVERED_STATES`) and how a submitter is named
 (`submitter_sql` → `@handle`, first name, else the ID). `/posts` hides sent and rejected
@@ -501,12 +579,30 @@ only, and `?state=all` to include rejected posts. The CLI lists all states unles
 filtered. React appends batches from `/api/v1/posts/cards` with an import-time and
 ID cursor. The card badge identifies Telegram submissions from guests.
 
-Post cards and the post detail response include an optional `approval` likelihood.
-The backend loads `db::review_decisions::load_stats` once per request and calls
-the pure `approval::score` with the post's author, source, effective tags and
-rating/AI signals. Below 10 manual decisions the field is `null`; the React
-`ApprovalMeter` hides on cards and shows "Not enough history yet" on detail. The
-meter is informational only and never approves, rejects or queues a post.
+`GET /api/v1/posts` and `/api/v1/posts/cards` accept `sort=recommended`, which
+forces state `new`, preserves the other active filters, and ranks the full
+candidate set server-side (`db::posts::cards_all`) by raw unrounded predicted
+approval probability descending, then `imported_at DESC, id DESC`. With no
+estimate yet (cold start below 10 decisions) candidates fall back to
+newest-first order; without a probability, unestimated candidates follow the
+scored ones newest-first. The ranked cards response returns a deterministic opaque
+cursor; page links preserve `sort=recommended`. An omitted or empty `sort`
+keeps the default SQL newest-first order and unchanged responses, and any other
+value is a `400`.
+
+Post cards and the post detail response include an optional `approval`
+likelihood: `{ score, sample_size, source, model_version }` or `null` when no
+estimate exists (below 10 logged decisions with no active model). The backend
+uses `db::approval_models::score_posts` (and its `score_post` wrapper for one
+post), which returns the active promoted model's learned estimate and otherwise the heuristic from
+`db::review_decisions::load_stats` and `approval::score`. Learned estimates
+carry the model's training-plus-validation labeled-post count and version;
+their feature history uses the deduplicated latest explicit verdicts with the
+scored post's own verdict excluded. Heuristic fallback estimates keep the raw
+decision-log count and `model_version: null`.
+The React `ApprovalMeter` hides on cards when null, shows "Not enough history
+yet" on detail, and names the learned model and version when active. Scoring is
+informational only and never approves, rejects, queues or publishes a post.
 
 ### Curation and gallery edits
 
@@ -734,10 +830,10 @@ decides from the Bot API message, `is_retryable` drives the retry policy.
 | `tests/flow.rs` | import → queue → publish, incl. idempotency, partial delivery, `publish_item`, balanced selection and auto cover ordering |
 | `src/db/live_tests.rs` + `tests/live_flows.rs` | live PostgreSQL/MySQL schema upgrades, migration replay and locking, and import → queue → publish when the test database URLs are set (CI matrix) |
 | `tests/bot.rs` | roles, commands, discovery, t.me ingest, quotas, forwarding |
-| `tests/web.rs` | session/CSRF, named admin tokens/sessions/permission map, channel automation switches, approval payloads, rating suggestions, semantic search/similar posts, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, artist profiles/shared tags/watch suggestions, watches, duplicate review, Mini App admin/guest sign-in, guest-scoped dashboard, media tickets and job pagination |
+| `tests/web.rs` | session/CSRF, named admin tokens/sessions/permission map, channel automation switches, approval model status/retrain and payloads, Recommended ordering, rating suggestions, semantic search/similar posts, `/api/status`, `/api/v1/*` admin actions and jobs, gallery edits, artist profiles/shared tags/watch suggestions, watches, duplicate review, Mini App admin/guest sign-in, guest-scoped dashboard, media tickets and job pagination |
 | `tests/webhook.rs` | Telegram webhook authentication and update delivery |
 | `tests/storage.rs` | sinks vs. a real WebDAV server, proxy routing, backfill, failures |
 | `tests/captions.rs` + `tests/snapshots/` | the exact caption text per channel configuration |
-| `webui/tests/admin.spec.ts` | React workflows, channel switches, approval meter, rating suggestions, semantic search and similar posts, owner access management and limited-admin UI, queue updates, gallery edits, full-resolution images and cached grid thumbnails, and responsive layout |
+| `webui/tests/admin.spec.ts` | React workflows, channel switches, heuristic and learned approval meter, Recommended sort, owner approval-model Settings panel, rating suggestions, semantic search and similar posts, owner access management and limited-admin UI, queue updates, gallery edits, full-resolution images and cached grid thumbnails, and responsive layout |
 | `webui/tests/app.spec.ts` | mobile app admin/guest sign-in, long-press bulk review, queues, import, jobs pagination, guest rating/rank privacy and mobile layout |
 | `contrib/embedder/test_embedder.py`, `contrib/rating-detector/test_rating_detector.py` | sidecar HTTP contracts, input limits, error handling and label/vector validation (model-less unit tests) |

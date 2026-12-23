@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import type { Card, Job, Media, PostDetailPage, SettingsPage, StorageUsage } from '../src/api'
+import type {
+  ApprovalLikelihood, ApprovalModel, Card, Job, Media, ModelStatus, PostDetailPage, PostsPage, SettingsPage, StorageUsage,
+} from '../src/api'
 
 const token = 'local-browser-test-token'
 const binary = resolve(process.env.NUJIJUSHI_TEST_BIN || '../target/debug/nujijushi')
@@ -247,6 +249,7 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     await expect(card.locator('[data-approval-meter]')).toHaveCount(0)
     await page.goto(url + '/posts/' + id)
     await expect(page.locator('.post-heading .approval-meter')).toHaveText('Not enough history yet')
+    await expect(page.locator('.post-heading .approval-meter')).toHaveAttribute('data-approval-source', 'heuristic')
 
     const db = new DatabaseSync(dbPath)
     try {
@@ -266,6 +269,7 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     const meter = page.locator('.post-heading .approval-meter')
     await expect(meter)
       .toHaveText('Approval likelihood 50% · based on 10 decisions')
+    await expect(meter).toHaveAttribute('data-approval-source', 'heuristic')
     const meterStyle = (locator: Locator) => locator.evaluate((element) => {
       const fill = element.querySelector('.approval-meter-fill')!.getBoundingClientRect().width
       const track = element.querySelector('.approval-meter-track')!.getBoundingClientRect().width
@@ -285,6 +289,7 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     await page.goto(url + '/posts?state=all&search=Approval+history')
     const cardMeter = page.locator(`[data-post-card="${id}"] .approval-meter`)
     await expect(cardMeter).toHaveText('Approval likelihood 50% · based on 10 decisions')
+    await expect(cardMeter).toHaveAttribute('data-approval-source', 'heuristic')
     await expect(cardMeter.locator('.approval-meter-track')).toBeVisible()
     expect(await meterStyle(cardMeter)).toMatchObject({ hue: 42, fill: '50%' })
 
@@ -316,6 +321,305 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     expect(high.hue).toBeGreaterThan(42)
     expect(high.accent).not.toBe(low.accent)
     expect(high.fill).toBe((await meter.getAttribute('data-approval-meter')) + '%')
+  } finally {
+    await stopServer(child)
+  }
+})
+
+test('learned approval meter names its model version and keeps the colored scale', async ({ page }) => {
+  const learned: ApprovalLikelihood = {
+    score: 82, sample_size: 70, source: 'learned', model_version: 'approval-v7',
+  }
+  await page.route(/\/api\/v1\/posts\/\d+$/, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue()
+    const response = await route.fetch()
+    const detail = await response.json()
+    return route.fulfill({ response, json: { ...detail, approval: learned } })
+  })
+  await page.route(/\/api\/v1\/posts(?:\?.*)?$/, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue()
+    const response = await route.fetch()
+    const data = await response.json()
+    const cards = (data.cards ?? []).map((card: Card, index: number) =>
+      index === 0 ? { ...card, approval: learned } : card)
+    return route.fulfill({ response, json: { ...data, cards } })
+  })
+  await signIn(page, '/posts/1')
+  const meter = page.locator('.post-heading .approval-meter')
+  await expect(meter)
+    .toHaveText('Approval likelihood 82% · learned model approval-v7 · based on 70 decisions')
+  await expect(meter).toHaveAttribute('data-approval-source', 'learned')
+  await expect(meter).toHaveAttribute('data-approval-meter', '82')
+  await expect(meter).toHaveAttribute('data-model-version', 'approval-v7')
+  const meterStyle = (locator: Locator) => locator.evaluate((element) => {
+    const fill = element.querySelector('.approval-meter-fill')!.getBoundingClientRect().width
+    const track = element.querySelector('.approval-meter-track')!.getBoundingClientRect().width
+    const style = getComputedStyle(element)
+    return {
+      hue: Number(style.getPropertyValue('--approval-hue')),
+      fill: style.getPropertyValue('--approval-fill').trim(),
+      accent: style.borderLeftColor,
+      chip: getComputedStyle(element.querySelector('strong')!).color,
+      ratio: fill / track,
+    }
+  })
+  const style = await meterStyle(meter)
+  expect(style).toMatchObject({ hue: 109, fill: '82%' })
+  expect(style.accent).toBe(style.chip)
+  expect(style.ratio).toBeCloseTo(0.82, 1)
+
+  await page.goto(base + '/posts?state=all')
+  const cardMeter = page.locator('[data-post-card] .approval-meter').first()
+  await expect(cardMeter)
+    .toHaveText('Approval likelihood 82% · learned model approval-v7 · based on 70 decisions')
+  await expect(cardMeter).toHaveAttribute('data-approval-source', 'learned')
+  await expect(cardMeter.locator('.approval-meter-track')).toBeVisible()
+  expect(await meterStyle(cardMeter)).toMatchObject({ hue: 109, fill: '82%' })
+})
+
+test('Recommended sort control preserves filters and pagination without changing default order', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 520 })
+  const cards = Array.from({ length: 24 }, (_, index) => mockCard(400 + index, 'Ordered card ' + (index + 1)))
+  const recommendedCards = [...cards].reverse()
+  const appended = mockCard(500, 'More recommended card')
+  const requests: URL[] = []
+  const listRequests = () => requests.filter((url) => url.pathname.endsWith('/posts'))
+  await page.route(/\/api\/v1\/posts\/new(?:\?.*)?$/, (route) => route.fulfill({ json: { count: 0 } }))
+  await page.route(/\/api\/v1\/posts\/cards(?:\?.*)?$/, (route) => {
+    const url = new URL(route.request().url())
+    requests.push(url)
+    return route.fulfill({
+      json: { cards: url.searchParams.get('cursor') === 'mock-cursor' ? [appended] : [], next_cursor: null },
+    })
+  })
+  await page.route(/\/api\/v1\/posts(?:\?.*)?$/, (route) => {
+    const url = new URL(route.request().url())
+    requests.push(url)
+    const recommended = url.searchParams.get('sort') === 'recommended'
+    return route.fulfill({
+      json: postsFixture(recommended ? recommendedCards : cards, {
+        next_cursor: 'mock-cursor', page_count: 2,
+        next_page: '/posts?page=2&sort=' + (url.searchParams.get('sort') ?? ''),
+      }),
+    })
+  })
+
+  await signIn(page, '/posts?search=Ordered')
+  const gridCards = page.locator('[data-post-card]')
+  const titles = () => gridCards.locator('.post-card-title').allTextContents()
+  await expect(gridCards).toHaveCount(24)
+  await expect.poll(titles).toEqual(cards.map((card) => card.title))
+  expect(listRequests().at(-1)?.searchParams.get('sort')).toBeNull()
+  expect(listRequests().at(-1)?.searchParams.get('search')).toBe('Ordered')
+  const toggle = page.getByRole('button', { name: 'Recommended', exact: true })
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('[data-recommended-hint]')).toHaveCount(0)
+
+  await toggle.click()
+  await expect(page).toHaveURL(/\/posts\?.*sort=recommended/)
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(() => listRequests().at(-1)?.searchParams.get('sort')).toBe('recommended')
+  expect(listRequests().at(-1)?.searchParams.get('search')).toBe('Ordered')
+  await expect(gridCards).toHaveCount(24)
+  await expect.poll(titles).toEqual(recommendedCards.map((card) => card.title))
+  const hint = page.locator('[data-recommended-hint]')
+  await expect(hint).toBeVisible()
+  await expect(hint).toContainText('ranks only unreviewed (New) posts by predicted approval likelihood, highest first')
+  await expect(hint).toContainText('Your other filters still apply.')
+  await expect(hint).toContainText('It is advisory only: nothing is approved, rejected or queued.')
+
+  await page.locator('[data-posts-more] button').dispatchEvent('click')
+  await expect(gridCards).toHaveCount(25)
+  await expect(gridCards.last()).toContainText('More recommended card')
+  const moreRequest = requests.find((url) => url.pathname.endsWith('/posts/cards'))
+  expect(moreRequest?.searchParams.get('sort')).toBe('recommended')
+  expect(moreRequest?.searchParams.get('search')).toBe('Ordered')
+  expect(moreRequest?.searchParams.get('cursor')).toBe('mock-cursor')
+
+  await page.getByRole('button', { name: /Filters/ }).click()
+  await page.getByRole('combobox', { name: 'Source' }).selectOption('local')
+  await expect(page).toHaveURL(/source=local/)
+  await expect(page).toHaveURL(/sort=recommended/)
+  await expect(page).toHaveURL(/search=Ordered/)
+  await expect.poll(() => listRequests().at(-1)?.searchParams.get('source')).toBe('local')
+  expect(listRequests().at(-1)?.searchParams.get('sort')).toBe('recommended')
+  await expect(hint).toBeVisible()
+  await expect(gridCards).toHaveCount(24)
+
+  await page.getByRole('textbox', { name: 'Search posts' }).fill('Ordered revised')
+  await expect(page).toHaveURL(/search=Ordered\+revised/)
+  await expect(page).toHaveURL(/sort=recommended/)
+  await expect(page).toHaveURL(/source=local/)
+  await expect.poll(() => listRequests().at(-1)?.searchParams.get('search')).toBe('Ordered revised')
+  expect(listRequests().at(-1)?.searchParams.get('sort')).toBe('recommended')
+
+  await toggle.click()
+  await expect(page).not.toHaveURL(/sort=recommended/)
+  await expect(page).toHaveURL(/search=Ordered\+revised/)
+  await expect(page).toHaveURL(/source=local/)
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await expect(hint).toHaveCount(0)
+  await expect.poll(() => listRequests().at(-1)?.searchParams.has('sort')).toBe(false)
+  await expect(gridCards).toHaveCount(24)
+  await expect.poll(titles).toEqual(cards.map((card) => card.title))
+})
+
+test('approval model retrains from Settings and ranks Recommended posts', async ({ page }) => {
+  const home = join(directory, 'approval-model-admin')
+  const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
+  const run = (...args: string[]) => execFileSync(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  run('init')
+  const fixtureDir = join(directory, 'approval-model-fixtures')
+  await mkdir(fixtureDir)
+  const titles: string[] = []
+  const add = async (title: string, landscape: boolean, color: number) => {
+    const stem = 'piece-' + String(titles.length).padStart(3, '0')
+    await writeFile(join(fixtureDir, stem + '.png'), landscape ? png(12, color, 32) : png(32, color, 12))
+    await writeFile(join(fixtureDir, stem + '.png.json'), JSON.stringify({ id: stem, title }))
+    titles.push(title)
+  }
+  for (let index = 0; index < 35; index++) {
+    await add('Learned high ' + index, true, 20 + index)
+    await add('Learned low ' + index, false, 70 + index)
+  }
+  await add('Unreviewed landscape A', true, 120)
+  await add('Unreviewed landscape B', true, 121)
+  await add('Unreviewed portrait A', false, 122)
+  await add('Unreviewed portrait B', false, 123)
+  run('import', fixtureDir)
+
+  const dbPath = join(home, 'nujijushi.sqlite3')
+  const db = new DatabaseSync(dbPath)
+  const ids = new Map<string, number>()
+  try {
+    db.exec('PRAGMA busy_timeout=5000')
+    const rows = db.prepare('SELECT id, title FROM posts').all() as { id: number; title: string }[]
+    for (const row of rows) if (row.title) ids.set(row.title, Number(row.id))
+    for (const title of titles) expect(ids.has(title), 'imported ' + title).toBe(true)
+    const insert = db.prepare(
+      "INSERT INTO post_review_decisions (post_id, decision, actor, origin, created_at) VALUES (?, ?, 'browser-test', 'manual', ?)",
+    )
+    const setState = db.prepare('UPDATE posts SET state = ? WHERE id = ?')
+    for (let index = 0; index < 70; index++) {
+      const approved = index % 2 === 0
+      const title = (approved ? 'Learned high ' : 'Learned low ') + Math.floor(index / 2)
+      const id = ids.get(title)!
+      insert.run(id, approved ? 'approved' : 'rejected', new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString())
+      setState.run(approved ? 'approved' : 'rejected', id)
+    }
+    // Operator imports start approved; Recommended only lists unreviewed posts,
+    // so these four fixtures are explicitly put back into the new state.
+    for (const title of ['Unreviewed landscape A', 'Unreviewed landscape B',
+      'Unreviewed portrait A', 'Unreviewed portrait B']) {
+      setState.run('new', ids.get(title)!)
+    }
+  } finally {
+    db.close()
+  }
+
+  const { child, url } = await startServer('', env)
+  try {
+    await signIn(page, '/settings', url)
+    const section = page.locator('#approval-model')
+    await expect(section.getByRole('heading', { name: 'Approval model', exact: true })).toBeVisible()
+    await expect(page.getByRole('navigation', { name: 'Settings sections' })
+      .getByRole('link', { name: 'Approval model' })).toHaveAttribute('href', '#approval-model')
+    await expect(section.locator('[data-approval-active-source]')).toHaveText('Heuristic fallback')
+    await expect(section).toContainText('70 labeled posts')
+    await expect(section).toContainText('35 approved · 35 rejected')
+    await expect(section).toContainText('Ready to train')
+
+    await section.getByRole('button', { name: 'Retrain approval model' }).click()
+    await expect(section.locator('.approval-retrain button[type=submit]'))
+      .toBeEnabled({ timeout: 30000 })
+    await expect(section.locator('[data-approval-active-source]')).toHaveText(/^Learned model /)
+    await expect(section.locator('[data-approval-feedback]')).toHaveAttribute('data-approval-feedback', 'success')
+    await expect(section.locator('[data-approval-attempt]')).toHaveAttribute('data-approval-attempt', 'promoted')
+    const modelCard = section.locator('.approval-model-card').first()
+    await expect(modelCard.locator('.approval-metrics tbody tr')).toHaveCount(3)
+    await expect(modelCard).toContainText('Training split: 28 approved · 28 rejected')
+    await expect(modelCard).toContainText('Validation split: 7 approved · 7 rejected')
+
+    const status = await (await page.request.get(url + '/api/v1/approval/model')).json() as ModelStatus
+    expect(status.active_source).toBe('learned')
+    expect(status.active_model?.version).toBeTruthy()
+    expect(status.current_labeled_approved).toBe(35)
+    expect(status.current_labeled_rejected).toBe(35)
+    const version = status.active_model!.version
+
+    const highId = ids.get('Unreviewed landscape A')!
+    await page.goto(url + '/posts/' + highId)
+    const meter = page.locator('.post-heading .approval-meter')
+    await expect(meter).toHaveAttribute('data-approval-source', 'learned')
+    await expect(meter).toHaveAttribute('data-model-version', version)
+    await expect(meter).toContainText('learned model ' + version)
+    await expect(meter).toContainText('based on 70 decisions')
+    const style = await meter.evaluate((element) => {
+      const computed = getComputedStyle(element)
+      return {
+        accent: computed.borderLeftColor,
+        chip: getComputedStyle(element.querySelector('strong')!).color,
+        fill: computed.getPropertyValue('--approval-fill').trim(),
+      }
+    })
+    expect(style.accent).toBe(style.chip)
+    expect(style.fill).toBe((await meter.getAttribute('data-approval-meter')) + '%')
+
+    await page.goto(url + '/posts?state=all&search=' + encodeURIComponent('Unreviewed landscape A'))
+    const cardMeter = page.locator(`[data-post-card="${highId}"] .approval-meter`)
+    await expect(cardMeter).toHaveAttribute('data-approval-source', 'learned')
+    await expect(cardMeter).toContainText('learned model ' + version)
+
+    await page.goto(url + '/posts?search=' + encodeURIComponent('Unreviewed') + '&source=local')
+    const grid = page.locator('[data-post-card]')
+    await expect(grid).toHaveCount(4)
+    const defaultResponse = await page.request.get(url + '/api/v1/posts?search=Unreviewed&source=local')
+    expect(defaultResponse.ok()).toBe(true)
+    const defaultPage = await defaultResponse.json() as PostsPage
+    await expect.poll(() => grid.locator('.post-card-title').allTextContents())
+      .toEqual(defaultPage.cards.map((card) => card.title || 'Post #' + card.id))
+    const toggle = page.getByRole('button', { name: 'Recommended', exact: true })
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.locator('[data-recommended-hint]')).toHaveCount(0)
+    await toggle.click()
+    await expect(page).toHaveURL(/sort=recommended/)
+    await expect(page).toHaveURL(/search=Unreviewed/)
+    await expect(page).toHaveURL(/source=local/)
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    const hint = page.locator('[data-recommended-hint]')
+    await expect(hint).toBeVisible()
+    await expect(hint).toContainText('It is advisory only')
+    const rankedResponse = await page.request.get(url + '/api/v1/posts?search=Unreviewed&source=local&sort=recommended')
+    expect(rankedResponse.ok()).toBe(true)
+    const ranked = await rankedResponse.json() as PostsPage
+    expect(ranked.cards).toHaveLength(4)
+    expect(ranked.cards.every((card) => card.state === 'new')).toBe(true)
+    const scores = ranked.cards.map((card) => card.approval?.score ?? -1)
+    expect(scores.every((score) => score >= 0)).toBe(true)
+    expect(ranked.cards.every((card) => card.approval?.source === 'learned')).toBe(true)
+    expect(scores).toEqual([...scores].sort((a, b) => b - a))
+    await expect(grid).toHaveCount(4)
+    await expect.poll(() => grid.locator('.post-card-title').allTextContents())
+      .toEqual(ranked.cards.map((card) => card.title || 'Post #' + card.id))
+    expect(ranked.cards[0].title).toMatch(/landscape/)
+    expect(ranked.cards[ranked.cards.length - 1].title).toMatch(/portrait/)
+
+    await page.getByRole('textbox', { name: 'Search posts' }).fill('Unreviewed landscape')
+    await expect(page).toHaveURL(/sort=recommended/)
+    await expect(page).toHaveURL(/source=local/)
+    await expect(page).toHaveURL(/search=Unreviewed\+landscape/)
+    await expect(grid).toHaveCount(2)
+    await expect(hint).toBeVisible()
+    await toggle.click()
+    await expect(page).not.toHaveURL(/sort=recommended/)
+    await expect(page).toHaveURL(/source=local/)
+    await expect(page).toHaveURL(/search=Unreviewed\+landscape/)
+    await expect(page.locator('[data-recommended-hint]')).toHaveCount(0)
+    const defaultLandscape = await page.request.get(url + '/api/v1/posts?search=Unreviewed%20landscape&source=local')
+    expect(defaultLandscape.ok()).toBe(true)
+    const defaultLandscapePage = await defaultLandscape.json() as PostsPage
+    await expect.poll(() => grid.locator('.post-card-title').allTextContents())
+      .toEqual(defaultLandscapePage.cards.map((card) => card.title || 'Post #' + card.id))
   } finally {
     await stopServer(child)
   }
@@ -1378,11 +1682,15 @@ test('queue on page 3 and return from a post in the same browser document', asyn
 test('settings groups its sections and jumps between them', async ({ page }) => {
   await signIn(page, '/settings')
   const nav = page.getByRole('navigation', { name: 'Settings sections' })
-  await expect(nav.getByRole('link')).toHaveCount(6)
+  await expect(nav.getByRole('link')).toHaveCount(7)
   await expect(nav.getByRole('link', { name: 'Defaults' })).toBeVisible()
   await expect(nav.getByRole('link', { name: 'Configuration' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Approval model' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Defaults', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'This browser', exact: true })).toBeVisible()
+  await nav.getByRole('link', { name: 'Approval model' }).click()
+  await expect(page).toHaveURL(/#approval-model$/)
+  await expect(page.getByRole('heading', { name: 'Approval model', exact: true })).toBeInViewport()
   await nav.getByRole('link', { name: 'Storage usage' }).click()
   await expect(page).toHaveURL(/#storage$/)
   await expect(page.getByRole('heading', { name: 'Storage usage' })).toBeInViewport()
@@ -1397,6 +1705,144 @@ test('settings groups its sections and jumps between them', async ({ page }) => 
   await nav.getByRole('link', { name: 'System' }).click()
   await expect(page).toHaveURL(/#system$/)
   await expect(page.getByRole('heading', { name: 'System', exact: true })).toBeInViewport()
+})
+
+test('owner retrains the approval model and handles promoted, unchanged, fallback and error responses', async ({ page }) => {
+  const learnedModel = approvalModelFixture()
+  const learnedStatus = modelStatusFixture({
+    active_source: 'learned',
+    active_model: learnedModel,
+    current_labeled_approved: 48,
+    current_labeled_rejected: 48,
+    latest_attempt: {
+      id: 2, attempted_at: '2026-06-01T10:00:00Z', status: 'promoted', decision: 'promoted',
+      version: 'approval-v1-20260601', fallback_reason: null, labeled_approved: 48, labeled_rejected: 48,
+    },
+  })
+  const initialStatus = modelStatusFixture({
+    current_labeled_approved: 12,
+    current_labeled_rejected: 8,
+    training_ready: false,
+    ready_reason: 'not_enough_labeled_posts',
+    latest_attempt: {
+      id: 1, attempted_at: '2026-05-31T09:30:00Z', status: 'insufficient_history', decision: 'insufficient_history',
+      fallback_reason: 'not_enough_labeled_posts', labeled_approved: 12, labeled_rejected: 8,
+    },
+  })
+  let releaseFirst!: () => void
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+  const retrainBodies: URLSearchParams[] = []
+  const replies: { wait?: boolean; status?: number; json: unknown }[] = []
+  await page.route('**/api/v1/approval/model', (route) => route.fulfill({ json: initialStatus }))
+  await page.route('**/api/v1/approval/retrain', async (route) => {
+    retrainBodies.push(new URLSearchParams(route.request().postData() ?? ''))
+    const reply = replies.shift()
+    if (!reply) return route.fulfill({ status: 500, json: { error: 'No scripted response' } })
+    if (reply.wait) await firstGate
+    return route.fulfill({ status: reply.status ?? 200, json: reply.json })
+  })
+
+  await signIn(page, '/settings')
+  const section = page.locator('#approval-model')
+  await expect(section.getByRole('heading', { name: 'Approval model', exact: true })).toBeVisible()
+  await expect(section.locator('[data-approval-active-source]')).toHaveText('Heuristic fallback')
+  await expect(section).toContainText('20 labeled posts')
+  await expect(section).toContainText('12 approved · 8 rejected')
+  await expect(section).toContainText('Minimum 60 labeled posts with at least 10 approved and 10 rejected')
+  await expect(section).toContainText('Validation holdout: 20%')
+  await expect(section).toContainText('Not ready to train')
+  await expect(section.locator('.approval-model-facts')).toContainText('Needs at least 60 labeled posts.')
+  const attempt = section.locator('[data-approval-attempt]')
+  await expect(attempt).toHaveAttribute('data-approval-attempt', 'insufficient_history')
+  await expect(attempt).toContainText('Not enough history')
+  await expect(attempt).toContainText('Insufficient review history')
+  await expect(attempt.locator('.approval-fallback')).toContainText('Needs at least 60 labeled posts.')
+  await expect(attempt.locator('[data-fallback-reason]')).toHaveAttribute('data-fallback-reason', 'not_enough_labeled_posts')
+  const button = () => section.locator('.approval-retrain button[type=submit]')
+  await expect(button()).toBeEnabled()
+
+  replies.push({
+    wait: true,
+    json: {
+      message: 'Approval model retrained and promoted.', location: '/settings', job_ids: [],
+      changed: true, status: 'promoted', model: learnedStatus,
+    },
+  })
+  await button().click()
+  await expect(button()).toBeDisabled()
+  await expect(button()).toHaveText('Retraining…')
+  releaseFirst()
+  const feedback = section.locator('[data-approval-feedback]')
+  await expect(feedback).toHaveAttribute('data-approval-feedback', 'success')
+  await expect(feedback).toContainText('Approval model retrained and promoted.')
+  await expect(button()).toBeEnabled()
+  await expect(button()).toHaveText('Retrain approval model')
+  await expect(section.locator('[data-approval-active-source]')).toHaveText('Learned model approval-v1-20260601')
+  await expect(section.locator('.approval-model-facts')).toContainText('96 labeled posts · 48 approved · 48 rejected')
+  const modelCard = section.locator('.approval-model-card').first()
+  await expect(modelCard).toContainText('approval-v1-20260601')
+  await expect(modelCard).toContainText('Training split: 40 approved · 40 rejected')
+  await expect(modelCard).toContainText('Validation split: 8 approved · 8 rejected')
+  const metricRows = section.locator('.approval-metrics tbody tr')
+  await expect(metricRows).toHaveCount(3)
+  await expect(metricRows.nth(0)).toContainText('Log loss')
+  await expect(metricRows.nth(0)).toContainText('0.3210')
+  await expect(metricRows.nth(0)).toContainText('0.5500')
+  await expect(metricRows.nth(1)).toContainText('AUC')
+  await expect(metricRows.nth(1)).toContainText('0.8400')
+  await expect(metricRows.nth(1)).toContainText('0.7000')
+  await expect(metricRows.nth(2)).toContainText('Brier score')
+  await expect(metricRows.nth(2)).toContainText('0.2100')
+  await expect(metricRows.nth(2)).toContainText('0.2400')
+  await expect(section.locator('[data-approval-attempt]')).toHaveAttribute('data-approval-attempt', 'promoted')
+  await expect(section.locator('[data-approval-attempt]')).toContainText('Promoted learned model')
+  expect(retrainBodies).toHaveLength(1)
+  expect([...retrainBodies[0].keys()]).toEqual(['csrf'])
+  expect(retrainBodies[0].get('csrf')).toBeTruthy()
+
+  replies.push({
+    json: {
+      message: 'No new review labels; model unchanged.', location: '/settings', job_ids: [],
+      changed: false, status: 'unchanged', model: learnedStatus,
+    },
+  })
+  await button().click()
+  await expect(feedback).toHaveAttribute('data-approval-feedback', 'info')
+  await expect(feedback).toContainText('No new review labels; model unchanged.')
+  await expect(section.locator('[data-approval-active-source]')).toHaveText('Learned model approval-v1-20260601')
+
+  const fallbackStatus = modelStatusFixture({
+    active_source: 'heuristic',
+    active_model: null,
+    current_labeled_approved: 60,
+    current_labeled_rejected: 60,
+    latest_attempt: {
+      id: 3, attempted_at: '2026-06-02T10:00:00Z', status: 'fallback', decision: 'rejected',
+      fallback_reason: 'worse_log_loss',
+      labeled_approved: 60, labeled_rejected: 60,
+    },
+  })
+  replies.push({
+    json: {
+      message: 'Candidate rejected; heuristic fallback retained.', location: '/settings', job_ids: [],
+      changed: false, status: 'rejected', model: fallbackStatus,
+    },
+  })
+  await button().click()
+  await expect(feedback).toHaveAttribute('data-approval-feedback', 'warning')
+  await expect(feedback).toContainText('Candidate rejected; heuristic fallback retained.')
+  await expect(section.locator('[data-approval-active-source]')).toHaveText('Heuristic fallback')
+  await expect(section.locator('.approval-fallback'))
+    .toContainText('Candidate holdout log loss was not lower than the heuristic baseline.')
+  await expect(modelCard).toContainText('No learned model is active yet; approval estimates use the heuristic fallback.')
+
+  replies.push({ status: 503, json: { error: 'Approval retraining is temporarily unavailable.' } })
+  await button().click()
+  await expect(feedback).toHaveAttribute('data-approval-feedback', 'error')
+  await expect(feedback).toContainText('Approval retraining is temporarily unavailable.')
+  await expect(feedback).toHaveAttribute('role', 'alert')
+  await expect(button()).toBeEnabled()
+  expect(retrainBodies).toHaveLength(4)
 })
 
 test('settings edits config.toml for the owner and shows the restart notice', async ({ page }) => {
@@ -3574,6 +4020,46 @@ function settingsFixture(overrides: Partial<SettingsPage['system']> = {}): Setti
   }
 }
 
+function approvalModelFixture(overrides: Partial<ApprovalModel> = {}): ApprovalModel {
+  return {
+    version: 'approval-v1-20260601', trained_at: '2026-06-01T10:00:00Z',
+    training_approved: 40, training_rejected: 40, validation_approved: 8, validation_rejected: 8,
+    model_metrics: { log_loss: 0.321, auc: 0.84, brier: 0.21 },
+    heuristic_metrics: { log_loss: 0.55, auc: 0.7, brier: 0.24 },
+    ...overrides,
+  }
+}
+
+function modelStatusFixture(overrides: Partial<ModelStatus> = {}): ModelStatus {
+  return {
+    active_source: 'heuristic', active_model: null, latest_attempt: null,
+    current_labeled_approved: 48, current_labeled_rejected: 48,
+    minimum_labeled_posts: 60, minimum_class_posts: 10, validation_fraction_percent: 20,
+    training_ready: true, ready_reason: null, ...overrides,
+  }
+}
+
+function mockCard(id: number, title: string, approval: ApprovalLikelihood | null = null): Card {
+  return {
+    id, source: 'local', title, rating: 'sfw', state: 'new', artist: null, artist_id: null,
+    submitter: null, submitter_guest: false, media_count: 1, thumb: null, nsfw: false, snippet: null,
+    pushed: 0, delivered: 0, ai_generated: false, queue_badges: [], tags: [], approval,
+    imported: '2026-06-01T00:00:00Z', imported_at: '2026-06-01T00:00:00Z',
+  }
+}
+
+function postsFixture(cards: Card[], overrides: Partial<PostsPage> = {}): PostsPage {
+  return {
+    cards, next_cursor: null, total: cards.length, page_number: 1, page_count: 1,
+    per_page: 24, page_sizes: [24, 48, 96], default_channel: null, grid_url: '/posts',
+    previous_page: null, next_page: null,
+    filters: { state: null, source: null, tag: null, nsfw: null, sent: null, search: null, ai: null },
+    sources: ['local'], top_tags: [], clear_tag_url: '/posts', channels: [],
+    states: ['new', 'approved', 'rejected', 'archived'], setup: false, embeddings_enabled: false,
+    ...overrides,
+  }
+}
+
 test('import feedback follows job state and celebrates observed success once', async ({ page }) => {
   const jobs = new Map([
     [100001, browserJob(100001)],
@@ -4249,8 +4735,12 @@ test('owner creates named admins and limited admins only see allowed screens and
 
     await curator.goto(base + '/settings')
     await expect(curator.locator('#configuration')).toHaveCount(0)
+    await expect(curator.locator('#approval-model')).toHaveCount(0)
     await expect(curator.getByRole('navigation', { name: 'Settings sections' })
       .getByRole('link', { name: 'Configuration' })).toHaveCount(0)
+    await expect(curator.getByRole('navigation', { name: 'Settings sections' })
+      .getByRole('link', { name: 'Approval model' })).toHaveCount(0)
+    await expect(curator.getByRole('button', { name: 'Retrain approval model' })).toHaveCount(0)
     await expect(curator.getByRole('button', { name: 'Save defaults' })).toBeDisabled()
     await expect(curator.getByRole('button', { name: 'Preview reclamation' })).toBeDisabled()
     await expect(curator.getByRole('button', { name: 'Reindex visual checks' })).toBeEnabled()

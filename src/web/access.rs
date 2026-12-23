@@ -336,6 +336,9 @@ pub(super) const ROUTES: &[Rule] = &[
     rule("GET", "/api/v1/settings/storage", VIEW),
     rule("GET", "/api/v1/settings/config", Access::Owner),
     rule("POST", "/api/v1/settings/config", Access::Owner),
+    // Approval model status and explicit retraining are owner-only.
+    rule("GET", "/api/v1/approval/model", Access::Owner),
+    rule("POST", "/api/v1/approval/retrain", Access::Owner),
     // Guest/app endpoints when reached without a sealed app token.
     rule("GET", "/api/v1/app/me", VIEW),
     rule("GET", "/api/v1/app/browse", VIEW),
@@ -653,6 +656,8 @@ mod tests {
             (Method::POST, "/api/v1/users", Access::Owner),
             (Method::GET, "/api/v1/access", Access::Owner),
             (Method::POST, "/api/v1/access", Access::Owner),
+            (Method::GET, "/api/v1/approval/model", Access::Owner),
+            (Method::POST, "/api/v1/approval/retrain", Access::Owner),
             (Method::GET, "/users", Access::Owner),
             (Method::GET, "/access", Access::Owner),
             (
@@ -805,6 +810,8 @@ mod tests {
             (Method::GET, "/api/v1/import"),
             (Method::GET, "/api/v1/settings"),
             (Method::GET, "/api/v1/settings/storage"),
+            (Method::GET, "/api/v1/approval/model"),
+            (Method::POST, "/api/v1/approval/retrain"),
             (Method::GET, "/api/v1/app/me"),
             (Method::GET, "/api/v1/app/browse"),
             (Method::GET, "/api/v1/app/browse/channels"),
@@ -886,6 +893,22 @@ mod tests {
         assert!(!allows(
             requirement(&Method::POST, "/api/v1/users"),
             &curator
+        ));
+        assert!(!allows(
+            requirement(&Method::GET, "/api/v1/approval/model"),
+            &curator
+        ));
+        assert!(!allows(
+            requirement(&Method::POST, "/api/v1/approval/retrain"),
+            &curator
+        ));
+        assert!(allows(
+            requirement(&Method::GET, "/api/v1/approval/model"),
+            &owner
+        ));
+        assert!(allows(
+            requirement(&Method::POST, "/api/v1/approval/retrain"),
+            &owner
         ));
         assert!(allows(
             requirement(&Method::GET, "/api/v1/session"),

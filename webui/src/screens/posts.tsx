@@ -24,6 +24,7 @@ const NO_SELECTION: Set<number> = new Set()
 
 const filterNames = ['search', 'state', 'source', 'nsfw', 'ai', 'sent', 'tag'] as const
 type FilterName = typeof filterNames[number]
+type PostSort = 'newest' | 'recommended'
 const sensitivityOptions = [
   { value: '', label: 'All' }, { value: 'no', label: 'SFW' }, { value: 'yes', label: 'NSFW' },
 ]
@@ -36,11 +37,28 @@ function filtersAt(path: string) {
   return Object.fromEntries(filterNames.map((name) => [name, search.get(name) ?? ''])) as Record<FilterName, string>
 }
 
+function sortAt(path: string): PostSort {
+  return new URL(path, location.origin).searchParams.get('sort') === 'recommended' ? 'recommended' : 'newest'
+}
+
+function postsUrl(next: Record<FilterName, string>, sort: PostSort, setup: boolean) {
+  const params = new URLSearchParams()
+  for (const name of filterNames) {
+    const value = next[name].trim()
+    if (value) params.set(name, value)
+  }
+  if (sort === 'recommended') params.set('sort', 'recommended')
+  if (setup) params.set('setup', 'true')
+  const query = params.toString()
+  return '/posts' + (query ? '?' + query : '')
+}
+
 export function Posts({ path, snapshots }: { path: string; snapshots: Map<string, GridSnapshot> }) {
   const page = useActions()
   const canCurate = useCan('curate')
   const desktopMotion = useDesktopMotion()
   const [filter, setFilter] = useState(() => filtersAt(path))
+  const [sort, setSort] = useState<PostSort>(() => sortAt(path))
   const [grid, setGrid] = useState(() => snapshots.get(path))
   const [selection, setSelection] = useState<{ path: string; ids: Set<number> }>(
     () => ({ path, ids: new Set() }),
@@ -91,6 +109,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   useEffect(() => {
     window.clearTimeout(searchTimer.current)
     setFilter(filtersAt(path))
+    setSort(sortAt(path))
     return () => window.clearTimeout(searchTimer.current)
   }, [path])
 
@@ -202,16 +221,16 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     return () => observer.disconnect()
   }, [grid, loadedPath, batch, loading])
 
-  function apply(next: Record<FilterName, string>, replace = false) {
+  function apply(next: Record<FilterName, string>, replace = false, nextSort: PostSort = sort) {
     window.clearTimeout(searchTimer.current)
-    const params = new URLSearchParams()
-    for (const name of filterNames) {
-      const value = next[name].trim()
-      if (value) params.set(name, value)
-    }
-    if (new URL(path, location.origin).searchParams.get('setup') === 'true') params.set('setup', 'true')
-    const query = params.toString()
-    page.navigate('/posts' + (query ? '?' + query : ''), replace)
+    const setupParam = new URL(path, location.origin).searchParams.get('setup') === 'true'
+    page.navigate(postsUrl(next, nextSort, setupParam), replace)
+  }
+
+  function toggleRecommended() {
+    const nextSort: PostSort = sort === 'recommended' ? 'newest' : 'recommended'
+    setSort(nextSort)
+    apply(filter, false, nextSort)
   }
 
   function edit(name: FilterName, value: string, immediately = false) {
@@ -245,12 +264,13 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   const setup = data?.setup ?? false
   const topId = data?.cards[0]?.id
   const firstPage = data?.page_number === 1
+  const recommended = sort === 'recommended'
 
   // Light probe so an import from the bot, a watch, or another tab is visible.
   // Never prepend automatically: it would move cards under the pointer.
   useEffect(() => {
     setNewCount(0)
-    if (!topId || !firstPage || setup) return
+    if (!topId || !firstPage || setup || recommended) return
     const params = new URL(path, location.origin).searchParams
     for (const key of ['page', 'cursor', 'flash']) params.delete(key)
     params.set('after', String(topId))
@@ -278,7 +298,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
     }
-  }, [path, topId, firstPage, setup])
+  }, [path, topId, firstPage, setup, recommended])
 
   function showNewPosts() {
     const params = new URL(path, location.origin).searchParams
@@ -319,7 +339,8 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         <button type="button" className="small ghost" onClick={() => setNewCount(0)}>Dismiss</button>
       </span>
     </div>}
-    <form className="post-toolbar" data-post-filters="" onSubmit={(event) => { event.preventDefault(); apply(filter) }}>
+    <form className="post-toolbar" data-post-filters="" data-post-sort={recommended ? 'recommended' : 'newest'}
+      onSubmit={(event) => { event.preventDefault(); apply(filter) }}>
       <input ref={searchInput} className="post-search-input" name="search" aria-label="Search posts"
         placeholder="title, description or id"
         value={filter.search} onChange={(event) => edit('search', event.target.value)} />
@@ -340,11 +361,19 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         aria-controls="post-filters" onClick={() => setFiltersOpen((open) => !open)}>
         Filters{activeFilters > 0 ? ' · ' + activeFilters : ''}
       </button>
+      <button type="button" className="filter-toggle post-sort-toggle" aria-pressed={recommended}
+        data-post-sort-toggle="" title={recommended ? 'Switch back to newest first' : 'Rank unreviewed posts by predicted approval likelihood'}
+        onClick={toggleRecommended}>Recommended</button>
       {data && !semanticActive && <span className="hint">{plural(data.total, 'post')}</span>}
       {canCurate && cards.length > 0 && !setup && !semanticActive && selected.size === 0 && <button type="button" className="small ghost"
         onClick={() => setSelected(new Set(cards.map((card) => card.id)))}>Select all loaded</button>}
       <PageLink className="hint post-duplicates-link" href="/duplicates">Review duplicates</PageLink>
     </form>
+    {recommended && !semanticActive && <p className="recommended-hint" role="note" data-recommended-hint="">
+      <strong>Recommended</strong> ranks only unreviewed (New) posts by predicted approval likelihood,
+      highest first. Your other filters still apply. It is advisory only: nothing is approved, rejected
+      or queued.
+    </p>}
     {!setup && <SemanticSearch key={path} enabled={Boolean(data?.embeddings_enabled)}
       onActiveChange={setSemanticActive}
       renderCards={(resultCards) => <div className="grid semantic-grid">
@@ -353,7 +382,8 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     {filtersOpen && <div className="post-filter-panel" id="post-filters">
       <div className="post-filter-grid">
         <label>State
-          <select name="state" aria-label="Post state" value={filter.state} onChange={(event) => edit('state', event.target.value, true)}>
+          <select name="state" aria-label="Post state" value={recommended ? 'new' : filter.state}
+            onChange={(event) => edit('state', event.target.value, true)}>
             <option value="">Not rejected</option><option value="all">Any state</option>
             {data?.states.map((state) => <option key={state} value={state}>{postStateLabel(state)}</option>)}
           </select>
@@ -438,7 +468,8 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           else next.add(card.id)
           setSelected(next)
         }} />)}
-      </div> : <p className="hint">Nothing here. <PageLink href="/import">Import some artwork</PageLink>.</p>}
+      </div> : <p className="hint">{recommended ? 'No unreviewed posts match these filters.'
+        : <>Nothing here. <PageLink href="/import">Import some artwork</PageLink>.</>}</p>}
     </ActionForm>}
     {!semanticActive && grid?.cursor && <div ref={sentinel} data-posts-more="" className="pager">
       <button type="button" disabled={batch === 'loading'} onClick={() => void more()}>Load more</button>

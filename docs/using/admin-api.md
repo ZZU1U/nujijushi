@@ -46,7 +46,7 @@ Permissions are checked centrally after authentication for every admin page and 
 | `storage` | `POST /api/v1/storage/drain`, `POST /api/v1/storage/cleanup`, `POST /api/v1/storage/prune`, `POST /api/v1/storage/rejected-media` |
 | `settings` | `POST /api/v1/settings` (default queue channel; the configuration editor below is owner-only) |
 
-Owner-only routes are `GET`/`POST /api/v1/access`, `GET`/`POST /api/v1/users`, `GET`/`POST /api/v1/settings/config`, and the `/users`, `/access` and `/settings` pages. The semantic search read routes, `GET /api/v1/embeddings/search` and `GET /api/v1/posts/{id}/similar`, require `view`. Unknown admin API routes are denied for named admins. Login, health, metrics, static assets and the Telegram webhook remain public, and `/healthz` reports only build/liveness metadata.
+Owner-only routes are `GET`/`POST /api/v1/access`, `GET`/`POST /api/v1/users`, `GET`/`POST /api/v1/settings/config`, `GET /api/v1/approval/model`, `POST /api/v1/approval/retrain`, and the `/users` and `/access` pages. The `/settings` page itself requires `view`, but its Configuration and Approval model sections are owner-only. The semantic search read routes, `GET /api/v1/embeddings/search` and `GET /api/v1/posts/{id}/similar`, require `view`. Post reads with an `approval` estimate and the Recommended ordering below also require only `view`; model status and retraining are never available to named admins, even with every permission. Unknown admin API routes are denied for named admins. Login, health, metrics, static assets and the Telegram webhook remain public, and `/healthz` reports only build/liveness metadata.
 
 The desktop admin mirrors this permission map: it hides unavailable navigation entries, guards restricted screens with an **Access denied** explanation, and renders action controls read-only with disabled buttons when the signed-in named admin lacks the required permission. The server still enforces every rule. The Telegram bot and Mini App roles are separate and unchanged, and the phone-first app keeps its existing navigation and controls; see [Admin UI](admin-ui.md#admin-access-and-permissions) and [Admin access](../operating/access.md).
 
@@ -90,7 +90,79 @@ The saved post response lists ZIP attachments in `gallery_archives` (`id`, `name
 
 `GET /api/v1/posts?ai=yes` lists AI-generated posts; `ai=no` excludes them. Cards and post details expose `ai_generated`. For an identified artist, a post's `artist_tags` lists the shared tags, and tag provenance includes an `artist` flag. `POST /api/v1/posts/{post_id}/tags` with `csrf`, `action=replace_artist_tags`, and a comma-separated `tags` field replaces the artist's list. Submit an empty `tags` field to clear it.
 
-Post cards (`GET /api/v1/posts` and `GET /api/v1/posts/cards`, including an artist's saved cards) and the post detail response (`GET /api/v1/posts/{id}`) include `approval`: `null` until at least 10 manual review decisions are recorded, then `{ "score": 0–100, "sample_size": number }`. The estimate is computed from the decision log's archive-wide, author, source and effective-tag approval rates and is informational only; it never changes post state. Manual approve/reject transitions from the web, bot and CLI are recorded with their actor and the `manual` origin; unchanged verdicts and automatic hard-block rejections add no entry. No separate approval route is needed.
+### Approval likelihood
+
+Post cards (`GET /api/v1/posts` and `GET /api/v1/posts/cards`, including an artist's saved cards) and the post detail response (`GET /api/v1/posts/{id}`) include `approval`: `null` when no estimate exists yet (a cold start with fewer than 10 logged review decisions), otherwise:
+
+```json
+{ "score": 74, "sample_size": 32, "source": "learned", "model_version": "lr-v1-a1b2c3d4e5f6" }
+```
+
+* `score` is the rounded, clamped estimate in `0–100`: the predicted approval probability for a learned model, or the smoothed approval rate for the heuristic.
+* `source` is `heuristic` or `learned`. `learned` appears only while a promoted, validated model is active; a cold start or a rejected candidate with no previously promoted model leaves `heuristic`.
+* `model_version` is `null` for the heuristic and the promoted model version (for example `lr-v1-a1b2c3d4e5f6`, derived from the data fingerprint) for `learned`.
+* `sample_size` is the number of recorded decision-log events behind a heuristic estimate. For a learned estimate it is the number of deduplicated labeled posts in the active model's training and validation dataset (training plus validation counts), not the raw log row count.
+
+Estimates are advisory only and never approve, reject, queue or publish a post. Training labels are the latest explicit approve/reject verdict per post from `manual` and `backfill` origins; web (including bulk actions), bot and CLI verdicts carry the acting principal and `manual`, while the one-time seed of older verdicts uses `backfill`. Superseded verdicts, unchanged verdicts and automatic hard-block rejections add no label. The learned model is a local, metadata-only L2-regularized logistic regression (smoothed archive/author/source/effective-tag evidence, rating, the `ai_generated` tag, media count, video presence, total bytes, image dimensions and aspect ratio, and title/description presence), trained without images, embeddings or external services. It uses a chronological 80/20 holdout: training rows use only verdicts strictly earlier in the training prefix, and every validation row's features and the heuristic baseline come from the feature history frozen at the end of the training prefix, so no validation or holdout labels enter validation features, fitted weights or the baseline. A candidate is promoted only when its holdout log loss is strictly lower than the heuristic's and its AUC is no worse; otherwise the previous validated model or the heuristic remains active. Learned serving features use the deduplicated latest explicit verdicts with the scored post's own verdict excluded, matching training semantics; the heuristic fallback keeps using raw decision-log statistics (including reversals and the post's own record) and its unchanged 10-decision cold start. See the [Admin UI approval-likelihood section](admin-ui.md#approval-likelihood) for the heuristic weights and full holdout rules. All scoring is deterministic, and tag or metadata edits change later estimates without rewriting any post state.
+
+### Recommended order
+
+`GET /api/v1/posts` and `GET /api/v1/posts/cards` accept an optional `sort` query parameter:
+
+* Omitted or empty keeps the default newest-imported order; default responses and pagination are unchanged.
+* `recommended` requests the server-ranked Recommended view. It forces the post state to `new` (any `state` parameter is ignored or replaced), returning only unreviewed posts while preserving the `source`, `tag`, `nsfw`, `ai`, `sent` and `search` filters. The response's `filters.state` reports `new`, and page/tag links keep `sort=recommended`.
+
+Candidates with an estimate are ordered by their raw, unrounded predicted approval probability descending; ties sort by newest `imported_at`, then higher post `id`. Candidates without an estimate follow the scored ones, newest first; at a cold start with no estimates at all (fewer than 10 decisions), the whole list falls back to newest-first ordering. `/api/v1/posts/cards` returns a deterministic opaque cursor in `next_cursor`; pass it back as `cursor` with the same filters and `sort=recommended` for the next batch. `/api/v1/posts` keeps its `page`/`per_page` parameters and preserves `sort=recommended` in its page links. Ranking is deterministic and changes no post state.
+
+Any other non-empty `sort` value returns `400` with `{"error":"Unknown posts sort. Use sort=recommended or leave it empty."}`. Both routes still require only `view`.
+
+### Approval model
+
+Approval-model status and retraining are owner-only. Named admins receive `403` with `{"error":"Only the owner can use this action"}` even when they hold every permission, and unauthenticated calls return `401`. Retraining is synchronous — it creates no background job — and `POST` requires the owner's `csrf` token from `GET /api/v1/session`.
+
+`GET /api/v1/approval/model` takes no CSRF token and returns the current source and attempt history:
+
+```json
+{
+  "active_source": "heuristic",
+  "active_model": null,
+  "latest_attempt": null,
+  "current_labeled_approved": 0,
+  "current_labeled_rejected": 0,
+  "minimum_labeled_posts": 60,
+  "minimum_class_posts": 10,
+  "validation_fraction_percent": 20,
+  "training_ready": false,
+  "ready_reason": "not_enough_labeled_posts"
+}
+```
+
+* `active_source` is `heuristic` or `learned`; it is `learned` only while a promoted, validated model is active. A later rejected candidate leaves the previously promoted model active, or the heuristic when no model was ever promoted.
+* `active_model` is `null` until a model is promoted. Otherwise it carries `version`, `trained_at`, `training_approved`, `training_rejected`, `validation_approved`, `validation_rejected`, `model_metrics` and `heuristic_metrics`, where each metrics object has `log_loss`, `auc` and `brier` measured on the chronological holdout.
+* `latest_attempt` is `null` before the first training attempt. Otherwise it has `id`, `version`, `attempted_at`, `status` (`promoted`, `fallback` or `insufficient_history`), `decision` (`promoted`, `rejected` or `insufficient_history`), `fallback_reason`, `labeled_approved`, `labeled_rejected`, `training_approved`, `training_rejected`, `validation_approved`, `validation_rejected`, `model_metrics` and `heuristic_metrics`; the metrics objects are `null` when the attempt produced no evaluation.
+* `fallback_reason` is `null` only for a promoted attempt. Non-null codes are `not_enough_labeled_posts`, `not_enough_approved_examples`, `not_enough_rejected_examples`, `holdout_too_small`, `training_missing_approved`, `training_missing_rejected`, `holdout_missing_approved`, `holdout_missing_rejected`, `worse_log_loss`, `worse_auc`, `worse_log_loss_and_auc` and `training_failed`.
+* Stored attempt pairs are: `promoted`/`promoted` for a promoted model; `fallback`/`rejected` for a candidate that failed the holdout comparison or training; `insufficient_history`/`insufficient_history` when the overall labeled or per-class minimums are unmet; and `fallback`/`insufficient_history` when a split lacks a class or the holdout is invalid.
+* `current_labeled_approved` and `current_labeled_rejected` count the latest explicit verdict per post among `manual` and `backfill` origins. `minimum_labeled_posts` is 60, `minimum_class_posts` is 10 and `validation_fraction_percent` is 20. `training_ready` is false when a minimum is unmet, with `ready_reason` set to `not_enough_labeled_posts`, `not_enough_approved_examples` or `not_enough_rejected_examples`; it is `null` when ready.
+
+`POST /api/v1/approval/retrain` requires `csrf` and returns `200` for every normal outcome with:
+
+```json
+{
+  "message": "…",
+  "location": "/settings",
+  "job_ids": [],
+  "changed": false,
+  "status": "unchanged",
+  "model": { "…": "same ModelStatus shape as GET /api/v1/approval/model" }
+}
+```
+
+* `promoted`: the candidate's holdout log loss was strictly lower than the heuristic baseline and its AUC was no worse. `changed` is true, `status` is `promoted`, and `model.active_source` becomes or stays `learned` with the new model active.
+* `rejected`: a candidate was trained but failed the holdout comparison (`worse_log_loss`, `worse_auc` or `worse_log_loss_and_auc`), or training/evaluation failed (`training_failed`). `changed` is false, `status` is `rejected`, and the latest attempt records `fallback`/`rejected` with its reason. The previously promoted model remains active, or the heuristic stays active when none was promoted.
+* `insufficient_history`: fewer than 60 labeled posts, fewer than 10 approved or 10 rejected (including an all-approved or all-rejected history), a split that lacks either class, or a holdout that cannot be formed. No model is promoted, `changed` is false, and any previously promoted model or the heuristic remains active. The first attempt with these labels records `fallback_reason` and `decision: "insufficient_history"`; its `status` is `insufficient_history` when the overall minimums are unmet and `fallback` when only a split or holdout is missing a class. Repeating the same dataset without changes reports `unchanged` instead.
+* `unchanged`: the current full dataset fingerprint and feature version match the latest attempt — promoted, rejected or `insufficient_history` — so no new attempt row is written and the active source and model, or the heuristic fallback, stay as they were. A latest promoted attempt also needs a usable active model for this shortcut. `changed` is false and `status` is `unchanged`; a first retrain that misses the minimums reports `insufficient_history`, and repeating it unchanged reports `unchanged`. A candidate whose dataset or feature version differs still runs and appends an attempt row.
+
+Missing or wrong `csrf` returns `400` with `{"error":"invalid form token (stale page?)"}`. Messages are plain sentences explaining the outcome; clients should use `status`, `changed`, `model` and the latest attempt's `fallback_reason` rather than parsing the message. Retraining reads stored metadata and review verdicts only; it never changes post state, queues or deliveries, and it uses no embeddings or external services. The owner workflow is described under [Settings → Approval model](admin-ui.md#settings).
 
 ### Rating suggestions
 

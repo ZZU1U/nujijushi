@@ -1,0 +1,27 @@
+-- Safe to retry after a committed DDL: the table is created only if missing.
+CREATE TABLE IF NOT EXISTS approval_models (
+    id                  BIGINT NOT NULL AUTO_INCREMENT,
+    version             VARCHAR(64) NOT NULL,
+    active              TINYINT NOT NULL DEFAULT 0,
+    status              VARCHAR(32) NOT NULL,
+    decision            VARCHAR(32) NOT NULL,
+    fallback_reason     VARCHAR(64),
+    trained_at          VARCHAR(64) NOT NULL,
+    feature_version     VARCHAR(16) NOT NULL,
+    fingerprint         VARCHAR(64) NOT NULL,
+    weights             MEDIUMTEXT NOT NULL,
+    labeled_approved    BIGINT NOT NULL DEFAULT 0,
+    labeled_rejected    BIGINT NOT NULL DEFAULT 0,
+    training_approved   BIGINT NOT NULL DEFAULT 0,
+    training_rejected   BIGINT NOT NULL DEFAULT 0,
+    validation_approved BIGINT NOT NULL DEFAULT 0,
+    validation_rejected BIGINT NOT NULL DEFAULT 0,
+    model_log_loss      DOUBLE,
+    model_auc           DOUBLE,
+    model_brier         DOUBLE,
+    heuristic_log_loss  DOUBLE,
+    heuristic_auc       DOUBLE,
+    heuristic_brier     DOUBLE,
+    PRIMARY KEY (id),
+    KEY idx_approval_models_active (active, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

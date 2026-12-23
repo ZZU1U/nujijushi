@@ -5,6 +5,7 @@
 //! this crate for the live dialect. SQLite-only features (schema migrations,
 //! `merge`, tests that inspect the file) use [`Db::with_sqlite`].
 
+pub mod approval_models;
 pub mod archive;
 pub(crate) mod artists;
 pub(crate) mod browse;

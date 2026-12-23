@@ -755,6 +755,59 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   max-inline-size: 100%;
 }
 
+.settings-section.settings-approval { border-top: 1px solid var(--line); padding-top: .75rem; }
+.approval-model-facts {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  gap: .25rem .75rem; margin: .55rem 0 .75rem;
+}
+.approval-model-facts dt { color: var(--muted); }
+.approval-model-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.approval-model-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: .7rem; margin: .65rem 0;
+}
+.approval-model-card {
+  min-width: 0; padding: .65rem .75rem;
+  border: 1px solid var(--line); border-radius: 2px;
+  background: color-mix(in srgb, var(--panel-2) 45%, var(--panel));
+}
+.approval-model-card h3 {
+  margin: 0 0 .35rem; color: var(--muted); font-size: .75rem; font-weight: 650;
+  letter-spacing: .07em; text-transform: uppercase;
+}
+.approval-model-card h4 { margin: .65rem 0 .15rem; font-size: .82rem; font-weight: 600; }
+.approval-model-card p { margin: .2rem 0; }
+.approval-metrics-scroll { overflow-x: auto; }
+.approval-metrics {
+  inline-size: 100%; border-collapse: collapse; margin-top: .35rem;
+  font-size: .85rem; font-variant-numeric: tabular-nums;
+}
+.approval-metrics th, .approval-metrics td {
+  padding: .26rem .45rem; border-top: 1px solid var(--line);
+  text-align: right; white-space: nowrap;
+}
+.approval-metrics thead th { border-top: 0; color: var(--muted); font-weight: 600; }
+.approval-metrics th:first-child { text-align: left; }
+.approval-metrics tbody th { color: var(--text); font-weight: 500; }
+.approval-attempt { margin-top: .15rem; }
+.approval-fallback {
+  margin: .4rem 0 0; padding: .4rem .55rem;
+  border-left: 3px solid var(--amber); border-radius: 2px;
+  background: color-mix(in srgb, var(--amber) 8%, transparent);
+  overflow-wrap: anywhere;
+}
+.approval-retrain {
+  margin-top: .75rem; padding-top: .7rem; border-top: 1px solid var(--line);
+}
+.approval-retrain .settings-control-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .55rem .75rem;
+}
+.approval-feedback { margin: .5rem 0 0; }
+.approval-feedback.success { color: var(--ok); }
+.approval-feedback.warning { color: var(--amber); }
+.approval-feedback.info { color: var(--muted); }
+.approval-feedback.error { color: var(--err); }
+
 @media (max-width: 640px) {
   /* The shared theme right-aligns every tip on narrow screens. A tip after a
      left-aligned section heading then grows leftwards off-screen; grow it to
@@ -912,6 +965,17 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   font: 600 .8rem var(--font-sans); cursor: pointer;
 }
 .filter-toggle[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.post-sort-toggle[aria-pressed="true"] {
+  border-color: var(--accent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
+}
+.post-sort-toggle[aria-pressed="true"]:hover { filter: none; background: color-mix(in srgb, var(--accent) 18%, var(--panel-2)); }
+.recommended-hint {
+  margin: -.1rem 0 .65rem; padding: .45rem .65rem;
+  border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius);
+  background: var(--panel); color: var(--muted); font-size: .82rem; line-height: 1.45;
+}
+.recommended-hint strong { color: var(--text); }
 .post-filter-panel {
   display: grid; gap: .55rem; margin-bottom: .7rem; padding: .7rem;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);

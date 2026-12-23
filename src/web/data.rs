@@ -370,15 +370,42 @@ pub(super) struct WatchView {
 pub(super) struct ApprovalView {
     pub score: u8,
     pub sample_size: u64,
+    pub source: &'static str,
+    pub model_version: Option<String>,
 }
 
-impl From<crate::approval::ApprovalLikelihood> for ApprovalView {
-    fn from(value: crate::approval::ApprovalLikelihood) -> Self {
+impl From<crate::approval::ApprovalEstimate> for ApprovalView {
+    fn from(value: crate::approval::ApprovalEstimate) -> Self {
         Self {
             score: value.score,
             sample_size: value.sample_size,
+            source: value.source.as_str(),
+            model_version: value.model_version,
         }
     }
+}
+
+impl From<&crate::approval::ApprovalEstimate> for ApprovalView {
+    fn from(value: &crate::approval::ApprovalEstimate) -> Self {
+        Self {
+            score: value.score,
+            sample_size: value.sample_size,
+            source: value.source.as_str(),
+            model_version: value.model_version.clone(),
+        }
+    }
+}
+
+/// Synchronous retrain result. The model is returned in full so Settings can
+/// refresh without a second request; `status` mirrors the outcome decision.
+#[derive(Serialize)]
+pub(super) struct ApprovalRetrainView {
+    pub message: String,
+    pub location: &'static str,
+    pub job_ids: Vec<i64>,
+    pub changed: bool,
+    pub status: &'static str,
+    pub model: crate::db::approval_models::ModelStatus,
 }
 
 #[derive(Serialize)]

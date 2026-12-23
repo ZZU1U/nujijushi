@@ -15,6 +15,7 @@ import { jobStateLabel } from '../labels'
 import { formatDateTime, formatShortDateTime } from '../time'
 import { SettingsStorage } from './settings_storage'
 import { ConfigEditorPanel } from './settings_config'
+import { SettingsApproval } from './settings_approval'
 
 const archiveBytes = new Intl.NumberFormat(undefined, { notation: 'compact', style: 'unit', unit: 'byte' })
 const thumbnailPreference = 'Use thumbnails for media previews'
@@ -33,7 +34,12 @@ export function Settings({ data }: { data: SettingsPage }) {
   const [gridDensity, setGridDensity] = useGridDensity()
   const isOwner = useIsOwner()
   const sections = isOwner
-    ? [...baseSections.slice(0, 2), ['configuration', 'Configuration'], ...baseSections.slice(2)]
+    ? [
+        ...baseSections.slice(0, 2),
+        ['configuration', 'Configuration'],
+        ['approval-model', 'Approval model'],
+        ...baseSections.slice(2),
+      ]
     : baseSections
   return <>
     <div className="settings-toolbar">
@@ -89,6 +95,7 @@ export function Settings({ data }: { data: SettingsPage }) {
     </div>
 
     <ConfigEditorPanel />
+    {isOwner && <SettingsApproval />}
     <SettingsStorage />
     <Maintenance data={data} />
     <SystemPanel system={system} />

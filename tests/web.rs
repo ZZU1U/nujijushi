@@ -1737,7 +1737,12 @@ async fn approval_likelihood_is_exposed_on_post_cards_and_detail() {
         })
         .unwrap();
 
-    let expected = serde_json::json!({ "score": 50, "sample_size": 10 });
+    let expected = serde_json::json!({
+        "score": 50,
+        "sample_size": 10,
+        "source": "heuristic",
+        "model_version": null,
+    });
     let detail = h.page(&format!("/posts/{post}")).await;
     assert_eq!(detail["approval"], expected);
     let page = h.page("/posts?state=all").await;
@@ -12397,4 +12402,1002 @@ async fn embedding_endpoints_report_disabled_unreachable_and_check_view_permissi
         .unwrap();
     assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
     server.abort();
+}
+
+// ------------------------------------------------- learned approval model
+
+use nujijushi::db::review_decisions::ReviewDecision;
+
+struct CatalogSeed {
+    source: String,
+    source_id: String,
+    author: Option<String>,
+    title: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
+    rating: Rating,
+    imported_at: Option<chrono::DateTime<chrono::Utc>>,
+    decision: Option<(ReviewDecision, chrono::DateTime<chrono::Utc>)>,
+}
+
+impl CatalogSeed {
+    fn new(source: &str, source_id: impl Into<String>) -> Self {
+        Self {
+            source: source.to_string(),
+            source_id: source_id.into(),
+            author: None,
+            title: None,
+            description: None,
+            tags: Vec::new(),
+            rating: Rating::Sfw,
+            imported_at: None,
+            decision: None,
+        }
+    }
+
+    fn author(mut self, author: &str) -> Self {
+        self.author = Some(author.to_string());
+        self
+    }
+
+    fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    fn tags(mut self, tags: &[&str]) -> Self {
+        self.tags = tags.iter().map(|tag| (*tag).to_string()).collect();
+        self
+    }
+
+    fn rating(mut self, rating: Rating) -> Self {
+        self.rating = rating;
+        self
+    }
+
+    fn imported_at(mut self, imported_at: chrono::DateTime<chrono::Utc>) -> Self {
+        self.imported_at = Some(imported_at);
+        self
+    }
+
+    fn decision(
+        mut self,
+        decision: ReviewDecision,
+        decided_at: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        self.decision = Some((decision, decided_at));
+        self
+    }
+}
+
+async fn seed_catalog(h: &Harness, seeds: Vec<CatalogSeed>) -> Vec<i64> {
+    h.state
+        .db
+        .call(move |conn| -> nujijushi::error::Result<Vec<i64>> {
+            let mut ids = Vec::with_capacity(seeds.len());
+            for seed in seeds {
+                let mut post = NormalizedPost::new(seed.source, seed.source_id);
+                post.title = seed.title;
+                post.description = seed.description;
+                post.tags = seed.tags;
+                post.rating = seed.rating;
+                if let Some(author) = seed.author {
+                    post.author = Some(PostAuthor {
+                        source_id: author.clone(),
+                        name: Some(format!("Artist {author}")),
+                        handle: Some(author),
+                        url: None,
+                    });
+                }
+                let (id, _) = nujijushi::db::posts::upsert(conn, &post, &[])?;
+                if let Some(imported_at) = seed.imported_at {
+                    conn.execute(
+                        "UPDATE posts SET imported_at = ?1, updated_at = ?1 WHERE id = ?2",
+                        nujijushi::params![imported_at.to_rfc3339(), id],
+                    )?;
+                }
+                if let Some((decision, decided_at)) = seed.decision {
+                    nujijushi::db::review_decisions::record_decision(
+                        conn,
+                        id,
+                        decision,
+                        Some("fixture"),
+                        nujijushi::db::review_decisions::ORIGIN_MANUAL,
+                    )?;
+                    nujijushi::db::posts::set_state(conn, id, decision.post_state())?;
+                    conn.execute(
+                        "UPDATE post_review_decisions SET created_at = ?1 WHERE post_id = ?2",
+                        nujijushi::params![decided_at.to_rfc3339(), id],
+                    )?;
+                }
+                ids.push(id);
+            }
+            Ok(ids)
+        })
+        .await
+        .unwrap()
+}
+
+async fn seed_heuristic_history(h: &Harness, approved: usize, rejected: usize) -> Vec<i64> {
+    let base = chrono::Utc::now() - chrono::Duration::days(2);
+    let mut seeds = Vec::new();
+    for index in 0..approved {
+        seeds.push(
+            CatalogSeed::new("pixiv", format!("history-approved-{index}"))
+                .author("popular")
+                .imported_at(base + chrono::Duration::seconds(index as i64))
+                .decision(
+                    ReviewDecision::Approved,
+                    base + chrono::Duration::seconds(index as i64),
+                ),
+        );
+    }
+    for index in 0..rejected {
+        seeds.push(
+            CatalogSeed::new("pixiv", format!("history-rejected-{index}"))
+                .author("unpopular")
+                .imported_at(base + chrono::Duration::seconds((approved + index) as i64))
+                .decision(
+                    ReviewDecision::Rejected,
+                    base + chrono::Duration::seconds((approved + index) as i64),
+                ),
+        );
+    }
+    seed_catalog(h, seeds).await
+}
+
+fn alternating_seeds(prefix: &str, count: usize) -> Vec<CatalogSeed> {
+    let base = chrono::Utc::now() - chrono::Duration::days(2);
+    (0..count)
+        .map(|index| {
+            let approved = index % 2 == 0;
+            let at = base + chrono::Duration::seconds(index as i64);
+            let mut seed = CatalogSeed::new("pixiv", format!("{prefix}-{index}"))
+                .imported_at(at)
+                .decision(
+                    if approved {
+                        ReviewDecision::Approved
+                    } else {
+                        ReviewDecision::Rejected
+                    },
+                    at,
+                );
+            if approved {
+                seed = seed.title(format!("Approved artwork {index}"));
+            }
+            seed
+        })
+        .collect()
+}
+
+fn drifting_seeds(prefix: &str, count: usize) -> Vec<CatalogSeed> {
+    let base = chrono::Utc::now() - chrono::Duration::days(2);
+    (0..count)
+        .map(|index| {
+            let approved = (index * 37 + 11) % 101 < 50;
+            let has_title = if index < 80 { approved } else { !approved };
+            let at = base + chrono::Duration::seconds(index as i64);
+            let mut seed = CatalogSeed::new("pixiv", format!("{prefix}-{index}"))
+                .imported_at(at)
+                .decision(
+                    if approved {
+                        ReviewDecision::Approved
+                    } else {
+                        ReviewDecision::Rejected
+                    },
+                    at,
+                );
+            if has_title {
+                seed = seed.title(format!("Signal title {index}"));
+            }
+            seed
+        })
+        .collect()
+}
+
+fn class_seeds(prefix: &str, approved: usize, rejected: usize) -> Vec<CatalogSeed> {
+    let base = chrono::Utc::now() - chrono::Duration::days(2);
+    let mut seeds = Vec::new();
+    for index in 0..approved {
+        seeds.push(
+            CatalogSeed::new("pixiv", format!("{prefix}-approved-{index}"))
+                .imported_at(base + chrono::Duration::seconds(index as i64))
+                .decision(
+                    ReviewDecision::Approved,
+                    base + chrono::Duration::seconds(index as i64),
+                ),
+        );
+    }
+    for index in 0..rejected {
+        seeds.push(
+            CatalogSeed::new("pixiv", format!("{prefix}-rejected-{index}"))
+                .imported_at(base + chrono::Duration::seconds((approved + index) as i64))
+                .decision(
+                    ReviewDecision::Rejected,
+                    base + chrono::Duration::seconds((approved + index) as i64),
+                ),
+        );
+    }
+    seeds
+}
+
+async fn post_states(h: &Harness) -> Vec<(i64, String)> {
+    h.state
+        .db
+        .call(|conn| {
+            let mut stmt = conn.prepare("SELECT id, state FROM posts ORDER BY id")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<nujijushi::error::Result<Vec<_>>>()
+        })
+        .await
+        .unwrap()
+}
+
+async fn approval_model_rows(h: &Harness) -> i64 {
+    h.state
+        .db
+        .call(|conn| {
+            let count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM approval_models", [], |row| row.get(0))?;
+            Ok(count)
+        })
+        .await
+        .unwrap()
+}
+
+fn url_with_cursor(path: &str, params: &[(&str, &str)], cursor: &str) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in params {
+        query.append_pair(key, value);
+    }
+    query.append_pair("cursor", cursor);
+    format!("{path}?{}", query.finish())
+}
+
+async fn recommended_ids(h: &Harness, filters: &str) -> Vec<i64> {
+    let path = if filters.is_empty() {
+        "/posts?sort=recommended".to_string()
+    } else {
+        format!("/posts?sort=recommended&{filters}")
+    };
+    let page = h.page(&path).await;
+    assert_eq!(page["filters"]["state"], "new", "{path}");
+    let cards = page["cards"].as_array().unwrap();
+    assert_eq!(
+        page["total"].as_u64().unwrap() as usize,
+        cards.len(),
+        "{path}"
+    );
+    for card in cards {
+        assert_eq!(card["state"], "new", "{path}");
+    }
+    ids(&page["cards"])
+}
+
+#[tokio::test]
+async fn approval_model_status_and_retrain_are_owner_only_and_csrf_checked() {
+    let h = harness();
+    let status = h.page("/approval/model").await;
+    assert_eq!(status["active_source"], "heuristic");
+    assert!(status["active_model"].is_null());
+    assert!(status["latest_attempt"].is_null());
+    assert_eq!(status["current_labeled_approved"], 0);
+    assert_eq!(status["current_labeled_rejected"], 0);
+    assert_eq!(status["minimum_labeled_posts"], 60);
+    assert_eq!(status["minimum_class_posts"], 10);
+    assert_eq!(status["validation_fraction_percent"], 20);
+    assert_eq!(status["training_ready"], false);
+    assert_eq!(status["ready_reason"], "not_enough_labeled_posts");
+
+    // Named admins with every permission still cannot read or retrain the model.
+    let all = Permission::ALL
+        .iter()
+        .map(|permission| permission.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let (_, token) = h.create_admin("Everything", &all).await;
+    let cookie = h.login(&token).await;
+    let denied = h.send(h.get_as("/approval/model", &cookie)).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        Harness::message(&denied),
+        "Only the owner can use this action"
+    );
+    let csrf = h.session_json(&cookie).await["csrf"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let denied_post = h
+        .send(h.post_as("/approval/retrain", &cookie, &format!("csrf={csrf}")))
+        .await;
+    assert_eq!(denied_post.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        Harness::message(&denied_post),
+        "Only the owner can use this action"
+    );
+
+    // Anonymous requests are rejected by authentication.
+    let anonymous = Request::get(api_path("/approval/model"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
+    let anonymous = Request::post(api_path("/approval/retrain"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
+
+    // Missing and wrong CSRF tokens are rejected before touching the model.
+    for body in ["", "csrf=wrong"] {
+        let response = h.send(h.post("/approval/retrain", body)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            Harness::message(&response),
+            "invalid form token (stale page?)"
+        );
+    }
+    assert!(h.page("/approval/model").await["latest_attempt"].is_null());
+    assert_eq!(approval_model_rows(&h).await, 0);
+
+    // Owner retrain with no history is synchronous and clearly explains why.
+    let response = h
+        .send(h.post("/approval/retrain", &format!("csrf={}", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = Harness::json(&response).clone();
+    assert_eq!(body["location"], "/settings");
+    assert_eq!(body["job_ids"], serde_json::json!([]));
+    assert_eq!(body["changed"], false);
+    assert_eq!(body["status"], "insufficient_history");
+    assert_eq!(body["model"]["active_source"], "heuristic");
+    assert!(body["model"]["active_model"].is_null());
+    assert_eq!(body["model"]["training_ready"], false);
+    assert_eq!(body["model"]["ready_reason"], "not_enough_labeled_posts");
+    assert_eq!(
+        body["model"]["latest_attempt"]["status"],
+        "insufficient_history"
+    );
+    assert_eq!(
+        body["model"]["latest_attempt"]["decision"],
+        "insufficient_history"
+    );
+    assert_eq!(
+        body["model"]["latest_attempt"]["fallback_reason"],
+        "not_enough_labeled_posts"
+    );
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("Not enough labeled posts"), "{message}");
+    assert!(
+        message.contains("currently 0 labeled: 0 approved, 0 rejected"),
+        "{message}"
+    );
+    assert!(h.jobs().await.is_empty(), "retrain must not queue jobs");
+
+    let status = h.page("/approval/model").await;
+    assert_eq!(status["active_source"], "heuristic");
+    assert_eq!(status["latest_attempt"]["status"], "insufficient_history");
+    assert_eq!(approval_model_rows(&h).await, 1);
+}
+
+#[tokio::test]
+async fn retrain_reports_zero_class_and_class_balance() {
+    let h = harness();
+    seed_catalog(&h, class_seeds("zero-class", 60, 0)).await;
+    let response = h
+        .send(h.post("/approval/retrain", &format!("csrf={}", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = Harness::json(&response).clone();
+    assert_eq!(body["changed"], false);
+    assert_eq!(body["status"], "insufficient_history");
+    assert_eq!(body["model"]["active_source"], "heuristic");
+    assert!(body["model"]["active_model"].is_null());
+    assert_eq!(body["model"]["current_labeled_approved"], 60);
+    assert_eq!(body["model"]["current_labeled_rejected"], 0);
+    assert_eq!(body["model"]["training_ready"], false);
+    assert_eq!(
+        body["model"]["ready_reason"],
+        "not_enough_rejected_examples"
+    );
+    assert_eq!(
+        body["model"]["latest_attempt"]["fallback_reason"],
+        "not_enough_rejected_examples"
+    );
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.contains("Not enough rejected examples"),
+        "{message}"
+    );
+    assert!(
+        message.contains("currently 60 approved, 0 rejected"),
+        "{message}"
+    );
+
+    let h = harness();
+    seed_catalog(&h, class_seeds("class-balance", 55, 5)).await;
+    let response = h
+        .send(h.post("/approval/retrain", &format!("csrf={}", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = Harness::json(&response).clone();
+    assert_eq!(body["changed"], false);
+    assert_eq!(body["status"], "insufficient_history");
+    assert_eq!(body["model"]["active_source"], "heuristic");
+    assert_eq!(body["model"]["current_labeled_approved"], 55);
+    assert_eq!(body["model"]["current_labeled_rejected"], 5);
+    assert_eq!(body["model"]["training_ready"], false);
+    assert_eq!(
+        body["model"]["ready_reason"],
+        "not_enough_rejected_examples"
+    );
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.contains("Not enough rejected examples"),
+        "{message}"
+    );
+    assert!(
+        message.contains("currently 55 approved, 5 rejected"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn retrain_promotes_learned_model_exposes_estimates_and_reports_unchanged() {
+    let h = harness();
+    seed_catalog(&h, alternating_seeds("promoted", 100)).await;
+    let states_before_retrain = post_states(&h).await;
+
+    let initial = h.page("/approval/model").await;
+    assert_eq!(initial["active_source"], "heuristic");
+    assert_eq!(initial["current_labeled_approved"], 50);
+    assert_eq!(initial["current_labeled_rejected"], 50);
+    assert_eq!(initial["training_ready"], true);
+    assert!(initial["ready_reason"].is_null());
+
+    let response = h
+        .send(h.post("/approval/retrain", &format!("csrf={}", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = Harness::json(&response).clone();
+    assert_eq!(body["changed"], true);
+    assert_eq!(body["status"], "promoted");
+    assert_eq!(body["location"], "/settings");
+    assert_eq!(body["job_ids"], serde_json::json!([]));
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Promoted approval model lr-v1-"),
+        "{message}"
+    );
+    let model = &body["model"];
+    assert_eq!(model["active_source"], "learned");
+    assert_eq!(model["training_ready"], true);
+    let active = &model["active_model"];
+    let version = active["version"].as_str().unwrap().to_string();
+    assert!(version.starts_with("lr-v1-"), "{version}");
+    assert!(active["trained_at"].as_str().is_some());
+    assert_eq!(
+        active["training_approved"].as_u64().unwrap()
+            + active["training_rejected"].as_u64().unwrap(),
+        80
+    );
+    assert_eq!(
+        active["validation_approved"].as_u64().unwrap()
+            + active["validation_rejected"].as_u64().unwrap(),
+        20
+    );
+    let model_loss = active["model_metrics"]["log_loss"].as_f64().unwrap();
+    let heuristic_loss = active["heuristic_metrics"]["log_loss"].as_f64().unwrap();
+    assert!(
+        model_loss < heuristic_loss,
+        "{model_loss} vs {heuristic_loss}"
+    );
+    assert!(
+        active["model_metrics"]["auc"].as_f64().unwrap()
+            >= active["heuristic_metrics"]["auc"].as_f64().unwrap()
+    );
+    assert!(active["model_metrics"]["brier"].as_f64().is_some());
+    let attempt = &model["latest_attempt"];
+    assert_eq!(attempt["status"], "promoted");
+    assert_eq!(attempt["decision"], "promoted");
+    assert!(attempt["fallback_reason"].is_null());
+    assert_eq!(attempt["version"], version);
+    assert_eq!(attempt["labeled_approved"], 50);
+    assert_eq!(attempt["labeled_rejected"], 50);
+    assert_eq!(post_states(&h).await, states_before_retrain);
+    assert!(h.jobs().await.is_empty());
+    assert_eq!(approval_model_rows(&h).await, 1);
+
+    // Identical labels make the second retrain a no-op instead of a new attempt.
+    let response = h
+        .send(h.post("/approval/retrain", &format!("csrf={}", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let again = Harness::json(&response).clone();
+    assert_eq!(again["changed"], false);
+    assert_eq!(again["status"], "unchanged");
+    assert!(
+        again["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Approval model unchanged")
+    );
+    assert_eq!(again["model"]["active_source"], "learned");
+    assert_eq!(again["model"]["active_model"]["version"], version);
+    assert_eq!(again["model"]["latest_attempt"]["status"], "promoted");
+    assert_eq!(approval_model_rows(&h).await, 1);
+
+    // Learned estimates carry the model version on cards and detail.
+    let base = chrono::Utc::now() - chrono::Duration::days(1);
+    let unreviewed = seed_catalog(
+        &h,
+        vec![
+            CatalogSeed::new("pixiv", "learned-titled")
+                .author("artist-a")
+                .title("Titled new artwork")
+                .imported_at(base),
+            CatalogSeed::new("pixiv", "learned-untitled")
+                .author("artist-a")
+                .imported_at(base + chrono::Duration::seconds(1)),
+        ],
+    )
+    .await;
+    let titled = unreviewed[0];
+    let untitled = unreviewed[1];
+    let states_before_views = post_states(&h).await;
+
+    let detail = h.page(&format!("/posts/{titled}")).await;
+    let approval = detail["approval"].clone();
+    assert_eq!(approval["source"], "learned");
+    assert_eq!(approval["model_version"], version.as_str());
+    assert_eq!(approval["sample_size"], 100);
+    let high = approval["score"].as_u64().unwrap();
+    let untitled_detail = h.page(&format!("/posts/{untitled}")).await;
+    let low = untitled_detail["approval"]["score"].as_u64().unwrap();
+    assert!(high > low, "{high} <= {low}");
+    assert_eq!(untitled_detail["approval"]["source"], "learned");
+    assert_eq!(
+        untitled_detail["approval"]["model_version"],
+        version.as_str()
+    );
+
+    let page = h.page("/posts?state=all&per_page=96").await;
+    let card = row(&page["cards"], titled);
+    assert_eq!(card["approval"], approval);
+    assert_eq!(card["approval"]["source"], "learned");
+    assert_eq!(card["approval"]["model_version"], version.as_str());
+    // Default order stays newest-first; Recommended puts the higher likelihood first.
+    assert_eq!(
+        ids(&page["cards"])
+            .iter()
+            .take(2)
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![untitled, titled]
+    );
+    let recommended = h.page("/posts?sort=recommended").await;
+    assert_eq!(ids(&recommended["cards"]), vec![titled, untitled]);
+    assert_eq!(row(&recommended["cards"], titled)["approval"], approval);
+    assert_eq!(post_states(&h).await, states_before_views);
+}
+
+#[tokio::test]
+async fn retrain_rejects_drifting_candidate_and_keeps_heuristic_fallback() {
+    let h = harness();
+    seed_catalog(&h, drifting_seeds("drift", 100)).await;
+    let states_before = post_states(&h).await;
+
+    let response = h
+        .send(h.post("/approval/retrain", &format!("csrf={}", h.ws.csrf)))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = Harness::json(&response).clone();
+    assert_eq!(body["changed"], false);
+    assert_eq!(body["status"], "rejected");
+    assert_eq!(body["location"], "/settings");
+    assert_eq!(body["job_ids"], serde_json::json!([]));
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.contains("Candidate approval model rejected"),
+        "{message}"
+    );
+    assert!(message.contains("using heuristic fallback"), "{message}");
+    let model = &body["model"];
+    assert_eq!(model["active_source"], "heuristic");
+    assert!(model["active_model"].is_null());
+    assert_eq!(model["training_ready"], true);
+    assert!(model["ready_reason"].is_null());
+    let attempt = &model["latest_attempt"];
+    assert_eq!(attempt["status"], "fallback");
+    assert_eq!(attempt["decision"], "rejected");
+    let reason = attempt["fallback_reason"].as_str().unwrap();
+    assert!(reason.starts_with("worse_"), "{reason}");
+    assert_eq!(
+        attempt["labeled_approved"].as_u64().unwrap()
+            + attempt["labeled_rejected"].as_u64().unwrap(),
+        100
+    );
+    assert!(
+        attempt["model_metrics"]["log_loss"].as_f64().unwrap()
+            >= attempt["heuristic_metrics"]["log_loss"].as_f64().unwrap()
+    );
+    assert_eq!(post_states(&h).await, states_before);
+    assert!(h.jobs().await.is_empty());
+    assert_eq!(approval_model_rows(&h).await, 1);
+
+    // A rejected candidate never displaces heuristic scoring.
+    let posts = seed_catalog(
+        &h,
+        vec![CatalogSeed::new("pixiv", "after-reject").title("Titled")],
+    )
+    .await;
+    let detail = h.page(&format!("/posts/{}", posts[0])).await;
+    assert_eq!(detail["approval"]["source"], "heuristic");
+    assert!(detail["approval"]["model_version"].is_null());
+    assert_eq!(detail["approval"]["sample_size"], 100);
+}
+
+#[tokio::test]
+async fn recommended_ranks_unreviewed_posts_by_likelihood_and_tie_breakers() {
+    let h = harness();
+    seed_heuristic_history(&h, 5, 5).await;
+    let base = chrono::Utc::now() - chrono::Duration::days(1);
+    let seeds = vec![
+        CatalogSeed::new("pixiv", "pop-old")
+            .author("popular")
+            .imported_at(base - chrono::Duration::minutes(10)),
+        CatalogSeed::new("pixiv", "pop-new")
+            .author("popular")
+            .imported_at(base - chrono::Duration::minutes(5)),
+        CatalogSeed::new("pixiv", "unpop-newest")
+            .author("unpopular")
+            .imported_at(base),
+        CatalogSeed::new("pixiv", "tie-a")
+            .author("popular")
+            .imported_at(base - chrono::Duration::minutes(1)),
+        CatalogSeed::new("pixiv", "tie-b")
+            .author("popular")
+            .imported_at(base - chrono::Duration::minutes(1)),
+        CatalogSeed::new("pixiv", "already-approved")
+            .author("popular")
+            .imported_at(base - chrono::Duration::minutes(20))
+            .decision(ReviewDecision::Approved, base - chrono::Duration::hours(1)),
+    ];
+    let seeded = seed_catalog(&h, seeds).await;
+    let pop_old = seeded[0];
+    let pop_new = seeded[1];
+    let unpop_newest = seeded[2];
+    let tie_a = seeded[3];
+    let tie_b = seeded[4];
+    let approved = seeded[5];
+    let states_before = post_states(&h).await;
+
+    let expected = vec![tie_b, tie_a, pop_new, pop_old, unpop_newest];
+    let page = h.page("/posts?sort=recommended").await;
+    assert_eq!(page["filters"]["state"], "new");
+    assert_eq!(page["total"], 5);
+    assert_eq!(ids(&page["cards"]), expected);
+    for query in ["state=all", "state=approved", "state=rejected", "state="] {
+        let forced = h.page(&format!("/posts?sort=recommended&{query}")).await;
+        assert_eq!(forced["filters"]["state"], "new", "{query}");
+        assert_eq!(ids(&forced["cards"]), expected, "{query}");
+        assert!(!ids(&forced["cards"]).contains(&approved), "{query}");
+    }
+
+    let cards = page["cards"].as_array().unwrap();
+    let pop_card = cards.iter().find(|card| card["id"] == pop_new).unwrap();
+    let unpop_card = cards
+        .iter()
+        .find(|card| card["id"] == unpop_newest)
+        .unwrap();
+    assert_eq!(pop_card["approval"]["source"], "heuristic");
+    assert!(pop_card["approval"]["model_version"].is_null());
+    // Ten seeded history verdicts plus the approved fixture's verdict.
+    assert_eq!(pop_card["approval"]["sample_size"], 11);
+    assert!(
+        pop_card["approval"]["score"].as_u64().unwrap()
+            > unpop_card["approval"]["score"].as_u64().unwrap()
+    );
+    for id in [tie_a, tie_b, pop_old] {
+        let card = cards.iter().find(|card| card["id"] == id).unwrap();
+        assert_eq!(card["approval"]["score"], pop_card["approval"]["score"]);
+    }
+
+    // The default order is still newest-first and includes approved posts.
+    let default = h.page("/posts").await;
+    assert_eq!(ids(&default["cards"])[0], unpop_newest);
+    assert!(ids(&default["cards"]).contains(&approved));
+    assert_ne!(ids(&default["cards"]), expected);
+    assert_eq!(post_states(&h).await, states_before);
+}
+
+#[tokio::test]
+async fn recommended_cursor_pagination_is_deterministic_and_checks_permissions() {
+    let h = harness();
+    seed_heuristic_history(&h, 5, 5).await;
+    let base = chrono::Utc::now() - chrono::Duration::days(1);
+    let mut seeds = Vec::new();
+    for index in 0..26 {
+        seeds.push(
+            CatalogSeed::new("pixiv", format!("rank-popular-{index}"))
+                .author("popular")
+                .imported_at(base - chrono::Duration::minutes(index)),
+        );
+    }
+    for index in 0..4 {
+        seeds.push(
+            CatalogSeed::new("twitter", format!("rank-unpopular-{index}"))
+                .author("unpopular")
+                .imported_at(base - chrono::Duration::minutes(index)),
+        );
+    }
+    let seeded = seed_catalog(&h, seeds).await;
+    let popular: Vec<i64> = seeded[..26].to_vec();
+    let unpopular: Vec<i64> = seeded[26..].to_vec();
+    let mut expected = popular.clone();
+    expected.extend(unpopular.iter().copied());
+    let states_before = post_states(&h).await;
+
+    let first = h.page("/posts?sort=recommended&per_page=24").await;
+    assert_eq!(first["total"], 30);
+    assert_eq!(first["page_number"], 1);
+    assert_eq!(first["page_count"], 2);
+    assert_eq!(ids(&first["cards"]), expected[..24].to_vec());
+    let cursor = first["next_cursor"]
+        .as_str()
+        .expect("recommended next cursor")
+        .to_string();
+    assert!(cursor.contains('|'), "{cursor}");
+
+    let second = h
+        .page(&url_with_cursor(
+            "/posts/cards",
+            &[("sort", "recommended")],
+            &cursor,
+        ))
+        .await;
+    assert_eq!(ids(&second["cards"]), expected[24..].to_vec());
+    assert!(second["next_cursor"].is_null());
+
+    let page_two = h.page("/posts?sort=recommended&per_page=24&page=2").await;
+    assert_eq!(ids(&page_two["cards"]), expected[24..].to_vec());
+    assert!(page_two["next_cursor"].is_null());
+    assert!(page_two["next_page"].is_null());
+    assert!(!page_two["previous_page"].is_null());
+
+    let all = h.page("/posts?sort=recommended&per_page=96").await;
+    assert_eq!(ids(&all["cards"]), expected);
+
+    // Filters survive the ranked cursor: only the 26 pixiv posts match.
+    let filtered_first = h
+        .page("/posts?sort=recommended&source=pixiv&per_page=24")
+        .await;
+    assert_eq!(filtered_first["total"], 26);
+    assert_eq!(ids(&filtered_first["cards"]), popular[..24].to_vec());
+    let filtered_cursor = filtered_first["next_cursor"].as_str().unwrap().to_string();
+    let filtered_more = h
+        .page(&url_with_cursor(
+            "/posts/cards",
+            &[("sort", "recommended"), ("source", "pixiv")],
+            &filtered_cursor,
+        ))
+        .await;
+    assert_eq!(ids(&filtered_more["cards"]), popular[24..].to_vec());
+    assert!(filtered_more["next_cursor"].is_null());
+
+    // Default ordering is unchanged and differs from the ranked order.
+    let default = h.page("/posts?state=new&per_page=96").await;
+    assert_eq!(default["cards"].as_array().unwrap().len(), 30);
+    assert_eq!(ids(&default["cards"])[0], unpopular[0]);
+    assert_ne!(ids(&default["cards"]), expected);
+    let empty_sort = h.page("/posts?sort=&state=new&per_page=96").await;
+    assert_eq!(ids(&empty_sort["cards"]), ids(&default["cards"]));
+
+    for path in ["/posts?sort=oldest", "/posts/cards?sort=oldest&cursor=x"] {
+        let response = h.send(h.get(path)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            Harness::message(&response),
+            "Unknown posts sort. Use sort=recommended or leave it empty.",
+            "{path}"
+        );
+    }
+    for cursor in [
+        "not-a-cursor",
+        "2026-01-01T00:00:00Z|1",
+        "zzzzzzzzzzzzzzzz|2026-01-01T00:00:00Z|1",
+    ] {
+        let path = url_with_cursor("/posts/cards", &[("sort", "recommended")], cursor);
+        let response = h.send(h.get(&path)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            Harness::message(&response),
+            "Invalid posts cursor. Reload Posts and try again.",
+            "{path}"
+        );
+    }
+
+    // Viewers may read both Recommended surfaces; accounts without view cannot.
+    let (_, viewer_token) = h.create_admin("Post viewer", "view").await;
+    let viewer = h.login(&viewer_token).await;
+    assert_eq!(
+        h.send(h.get_as("/posts?sort=recommended", &viewer))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let viewer_more = h
+        .send(h.get_as(
+            &url_with_cursor("/posts/cards", &[("sort", "recommended")], &cursor),
+            &viewer,
+        ))
+        .await;
+    assert_eq!(viewer_more.status(), StatusCode::OK);
+    assert_eq!(
+        ids(&Harness::json(&viewer_more)["cards"]),
+        expected[24..].to_vec()
+    );
+
+    let (_, none_token) = h.create_admin("No permissions", "").await;
+    let none = h.login(&none_token).await;
+    for path in [
+        "/posts?sort=recommended".to_string(),
+        url_with_cursor("/posts/cards", &[("sort", "recommended")], &cursor),
+    ] {
+        let response = h.send(h.get_as(&path, &none)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    let anonymous = Request::get(api_path("/posts?sort=recommended"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(h.send(anonymous).await.status(), StatusCode::UNAUTHORIZED);
+
+    assert_eq!(
+        post_states(&h).await,
+        states_before,
+        "ranking and cursor paging never change post states"
+    );
+}
+
+#[tokio::test]
+async fn recommended_preserves_filters_and_never_changes_post_state() {
+    let h = harness();
+    let channel = h.add_channel().await;
+    seed_heuristic_history(&h, 5, 5).await;
+    let base = chrono::Utc::now() - chrono::Duration::days(1);
+    let seeds = vec![
+        CatalogSeed::new("pixiv", "filter-pixiv-sky")
+            .author("popular")
+            .tags(&["sky"])
+            .title("Alpha card")
+            .description("needle in description")
+            .imported_at(base),
+        CatalogSeed::new("twitter", "filter-twitter")
+            .author("popular")
+            .title("Twitter card")
+            .imported_at(base - chrono::Duration::minutes(1)),
+        CatalogSeed::new("pixiv", "filter-explicit")
+            .author("popular")
+            .rating(Rating::Explicit)
+            .title("Explicit card")
+            .imported_at(base - chrono::Duration::minutes(2)),
+        CatalogSeed::new("pixiv", "filter-ai")
+            .author("popular")
+            .tags(&["ai_generated"])
+            .title("AI card")
+            .imported_at(base - chrono::Duration::minutes(3)),
+        CatalogSeed::new("pixiv", "filter-sent")
+            .author("popular")
+            .title("Sent card")
+            .imported_at(base - chrono::Duration::minutes(4)),
+        CatalogSeed::new("pixiv", "filter-approved")
+            .author("popular")
+            .title("Approved card")
+            .decision(ReviewDecision::Approved, base - chrono::Duration::hours(2)),
+        CatalogSeed::new("pixiv", "filter-rejected")
+            .author("popular")
+            .title("Rejected card")
+            .decision(ReviewDecision::Rejected, base - chrono::Duration::hours(1)),
+    ];
+    let seeded = seed_catalog(&h, seeds).await;
+    let pixiv_sky = seeded[0];
+    let twitter = seeded[1];
+    let explicit = seeded[2];
+    let ai = seeded[3];
+    let sent = seeded[4];
+    let approved = seeded[5];
+    let rejected = seeded[6];
+    let channel_id = channel.id;
+    let queue_id = h
+        .state
+        .db
+        .call(move |conn| {
+            Ok::<_, nujijushi::error::Error>(
+                nujijushi::db::queue::enqueue_new(conn, sent, channel_id, 0)?
+                    .expect("enqueued sent fixture"),
+            )
+        })
+        .await
+        .unwrap();
+    h.state
+        .db
+        .call(move |conn| {
+            nujijushi::db::queue::mark_sent(conn, queue_id, "7", chrono::Utc::now())?;
+            Ok::<_, nujijushi::error::Error>(())
+        })
+        .await
+        .unwrap();
+    let states_before = post_states(&h).await;
+
+    let baseline = recommended_ids(&h, "").await;
+    assert_eq!(baseline.len(), 4);
+    for id in [pixiv_sky, twitter, explicit, ai] {
+        assert!(baseline.contains(&id));
+    }
+    for excluded in [sent, approved, rejected] {
+        assert!(!baseline.contains(&excluded));
+    }
+    assert_eq!(recommended_ids(&h, "source=twitter").await, vec![twitter]);
+    assert_eq!(recommended_ids(&h, "tag=sky").await, vec![pixiv_sky]);
+    assert_eq!(recommended_ids(&h, "nsfw=yes").await, vec![explicit]);
+    let sfw = recommended_ids(&h, "nsfw=no").await;
+    assert!(!sfw.contains(&explicit));
+    assert!(sfw.contains(&pixiv_sky) && sfw.contains(&twitter) && sfw.contains(&ai));
+    assert_eq!(recommended_ids(&h, "ai=yes").await, vec![ai]);
+    let not_ai = recommended_ids(&h, "ai=no").await;
+    assert!(!not_ai.contains(&ai));
+    assert!(not_ai.contains(&pixiv_sky) && not_ai.contains(&twitter) && not_ai.contains(&explicit));
+    assert_eq!(recommended_ids(&h, "search=needle").await, vec![pixiv_sky]);
+    let with_sent = recommended_ids(&h, "sent=all").await;
+    assert_eq!(with_sent.len(), 5);
+    assert!(with_sent.contains(&sent));
+    assert_eq!(recommended_ids(&h, "sent=yes").await, vec![sent]);
+    let not_sent = recommended_ids(&h, "sent=not_queued").await;
+    assert!(!not_sent.contains(&sent));
+    assert_eq!(not_sent.len(), 4);
+    for filters in ["state=approved", "state=rejected", "state=all"] {
+        let forced = recommended_ids(&h, filters).await;
+        assert_eq!(forced.len(), 4, "{filters}");
+        assert!(
+            !forced.contains(&approved) && !forced.contains(&rejected),
+            "{filters}"
+        );
+    }
+    assert_eq!(
+        recommended_ids(&h, "source=pixiv&tag=sky&nsfw=no&search=needle").await,
+        vec![pixiv_sky]
+    );
+
+    let page = h.page("/posts?sort=recommended").await;
+    for card in page["cards"].as_array().unwrap() {
+        assert_eq!(card["state"], "new");
+        assert_eq!(card["approval"]["source"], "heuristic");
+        assert!(card["approval"]["model_version"].is_null());
+    }
+    let default_all = h.page("/posts?state=all").await;
+    assert!(ids(&default_all["cards"]).contains(&approved));
+
+    assert_eq!(
+        post_states(&h).await,
+        states_before,
+        "Recommended filters and scoring never change post states"
+    );
+    let queue_state: String = h
+        .state
+        .db
+        .call(move |conn| {
+            let state: String =
+                conn.query_row("SELECT state FROM queue WHERE id = ?1", [queue_id], |row| {
+                    row.get(0)
+                })?;
+            Ok(state)
+        })
+        .await
+        .unwrap();
+    assert_eq!(queue_state, "sent");
 }

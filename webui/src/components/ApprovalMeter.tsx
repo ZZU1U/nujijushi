@@ -22,17 +22,26 @@ export function ApprovalMeter({ approval, compact = false }: {
 }) {
   if (!approval) {
     if (compact) return null
-    return <p className="approval-meter approval-empty" data-approval-meter="empty">Not enough history yet</p>
+    return <p className="approval-meter approval-empty" data-approval-meter="empty"
+      data-approval-source="heuristic">Not enough history yet</p>
   }
-  const label = `Approval likelihood ${approval.score}% · based on ${plural(approval.sample_size, 'decision')}`
+  const source = approval.source === 'learned' ? 'learned' : 'heuristic'
+  const learned = source === 'learned'
+  const model = approval.model_version ? ' ' + approval.model_version : ''
+  const history = 'based on ' + plural(approval.sample_size, 'decision')
+  const label = learned
+    ? `Approval likelihood ${approval.score}% · learned model${model} · ${history}`
+    : `Approval likelihood ${approval.score}% · ${history}`
   const style = {
     '--approval-hue': approvalHue(approval.score),
     '--approval-fill': approval.score + '%',
   } as CSSProperties
-  return <p className={'approval-meter' + (compact ? ' compact' : '')} data-approval-meter={approval.score}
-    title={label} style={style}>
+  return <p className={'approval-meter' + (compact ? ' compact' : '') + (learned ? ' learned' : '')}
+    data-approval-meter={approval.score} data-approval-source={source}
+    data-model-version={approval.model_version ?? undefined} title={label} style={style}>
     <span className="approval-meter-copy">
-      Approval likelihood <strong>{approval.score}%</strong> · based on {plural(approval.sample_size, 'decision')}
+      Approval likelihood <strong>{approval.score}%</strong>
+      {learned ? <> · learned model{model}</> : null} · {history}
     </span>
     <span className="approval-meter-track" aria-hidden="true"><span className="approval-meter-fill" /></span>
   </p>

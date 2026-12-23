@@ -872,6 +872,26 @@ pub fn cards_before(
     select_cards(conn, where_sql, values, cursor, limit, filter.offset.max(0))
 }
 
+/// Every post card matching `filter`, in the default newest-first order,
+/// ignoring `limit` and `offset`.
+///
+/// The Recommended grid scores the full unreviewed candidate set in memory
+/// before slicing one ranked page, so it cannot apply a SQL row limit first.
+pub fn cards_all(conn: &Connection, filter: &PostFilter) -> Result<Vec<PostCard>> {
+    let (where_sql, values) = filter_sql(conn.dialect(), filter);
+    let sql = format!(
+        "{}{where_sql} ORDER BY p.imported_at DESC, p.id DESC",
+        card_select(conn.dialect())
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(values), card_from_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
 pub(super) fn cards_before_for_authors(
     conn: &Connection,
     author_ids: &[i64],

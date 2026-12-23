@@ -47,6 +47,10 @@ pub struct PostFilter {
     pub sent: Option<String>,
     #[serde(default)]
     pub search: Option<String>,
+    /// `recommended` ranks unreviewed posts server-side; omitted/empty keeps
+    /// the default newest-first grid.
+    #[serde(default)]
+    pub sort: Option<String>,
     #[serde(default)]
     pub setup: bool,
     #[serde(default, deserialize_with = "empty_as_none")]
@@ -84,9 +88,32 @@ pub fn selected_tags(raw: Option<&str>) -> Vec<String> {
     tags
 }
 
+/// Ordering requested by the posts grid. The default keeps the historical
+/// newest-first order; `recommended` ranks unreviewed posts by predicted
+/// approval likelihood on the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PostSort {
+    #[default]
+    Newest,
+    Recommended,
+}
+
 impl PostFilter {
     pub fn selected_tags(&self) -> Vec<String> {
         selected_tags(self.tag.as_deref())
+    }
+
+    /// Validate the optional `sort` query parameter.
+    ///
+    /// Only `recommended` is accepted as a non-default order. An unknown value
+    /// is a request error rather than silently falling back to the default, so
+    /// a typo never looks like a successful Recommended view.
+    pub fn post_sort(&self) -> Result<PostSort, &'static str> {
+        match self.sort.as_deref().map(str::trim) {
+            None | Some("") => Ok(PostSort::Newest),
+            Some("recommended") => Ok(PostSort::Recommended),
+            Some(_) => Err("Unknown posts sort. Use sort=recommended or leave it empty."),
+        }
     }
 
     /// Toggle one tag, or clear all tags when `tag` is `None`.
@@ -120,6 +147,7 @@ impl PostFilter {
             ("nsfw", &self.nsfw),
             ("ai", &self.ai),
             ("sent", &self.sent),
+            ("sort", &self.sort),
         ] {
             if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
                 query.append_pair(key, value);
@@ -484,5 +512,30 @@ mod tests {
         .unwrap();
         assert!(!ChannelForm::flag(&off.balance_queue));
         assert!(!ChannelForm::flag(&off.auto_cover));
+    }
+
+    #[test]
+    fn posts_sort_accepts_only_recommended_and_preserves_it_in_urls() {
+        let default: PostFilter = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(default.post_sort(), Ok(PostSort::Newest));
+        assert_eq!(default.tag_url(Some("sky")), "/posts?tag=sky");
+
+        let empty: PostFilter = serde_json::from_value(serde_json::json!({ "sort": "" })).unwrap();
+        assert_eq!(empty.post_sort(), Ok(PostSort::Newest));
+
+        let recommended: PostFilter = serde_json::from_value(serde_json::json!({
+            "sort": "recommended",
+            "search": "cat",
+        }))
+        .unwrap();
+        assert_eq!(recommended.post_sort(), Ok(PostSort::Recommended));
+        let url = recommended.tag_url(Some("sky"));
+        assert!(url.contains("sort=recommended"), "{url}");
+        assert!(url.contains("search=cat"), "{url}");
+        assert!(url.contains("tag=sky"), "{url}");
+
+        let unknown: PostFilter =
+            serde_json::from_value(serde_json::json!({ "sort": "oldest" })).unwrap();
+        assert!(unknown.post_sort().is_err());
     }
 }

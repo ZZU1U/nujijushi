@@ -62,6 +62,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0046_rating_suggestions.sql"),
     include_str!("../../migrations/0047_embeddings.sql"),
     include_str!("../../migrations/0048_admin_access.sql"),
+    include_str!("../../migrations/0049_approval_models.sql"),
 ];
 
 /// Migrations that rebuild a referenced table to change a constraint. They run
@@ -90,6 +91,7 @@ const POSTGRES_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/postgres/0016_rating_suggestions.sql"),
     include_str!("../../migrations/postgres/0017_embeddings.sql"),
     include_str!("../../migrations/postgres/0018_admin_access.sql"),
+    include_str!("../../migrations/postgres/0019_approval_models.sql"),
 ];
 const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0001_baseline.sql"),
@@ -110,6 +112,7 @@ const MYSQL_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/mysql/0016_rating_suggestions.sql"),
     include_str!("../../migrations/mysql/0017_embeddings.sql"),
     include_str!("../../migrations/mysql/0018_admin_access.sql"),
+    include_str!("../../migrations/mysql/0019_approval_models.sql"),
 ];
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
@@ -388,6 +391,7 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             46 => has_table(conn, "post_rating_suggestions")?,
             47 => has_table(conn, "media_embeddings")? && has_table(conn, "embedding_failures")?,
             48 => has_table(conn, "admin_principals")? && has_table(conn, "admin_sessions")?,
+            49 => has_table(conn, "approval_models")?,
             _ => version <= current,
         };
         if installed && version <= current {
@@ -525,10 +529,11 @@ pub(super) mod tests {
         seed_phash_reindex(&backend.conn())?;
         seed_automation_upgrade(&backend.conn())?;
         let head = migrate_server(backend)?;
-        assert!(head >= 18, "server schema reached {head}");
+        assert!(head >= 19, "server schema reached {head}");
         assert_adaptive_default(&backend.conn())?;
         assert_automation_upgrade(&backend.conn())?;
         assert_phash_reindex(&backend.conn())?;
+        assert_approval_models_upgrade(&backend.conn())?;
         if backend.dialect() == Dialect::MySql && head == 9 {
             // Replay the profile migration after its tables and views committed,
             // but without the owner rows or the version row.
@@ -825,6 +830,47 @@ pub(super) mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(sessions, 0, "admin sessions cascade with their principal");
+        Ok(())
+    }
+
+    /// Exercise the server approval-model table with portable SQL on the live
+    /// backend: required columns, defaults, NULL metrics and id allocation.
+    fn assert_approval_models_upgrade(conn: &sql::Connection<'_>) -> Result<()> {
+        let id = conn.insert_returning_id(
+            "INSERT INTO approval_models
+                 (version, active, status, decision, fallback_reason, trained_at,
+                  feature_version, fingerprint, weights)
+             VALUES ('lr-v1-migration-test', 1, 'promoted', 'promoted', NULL,
+                     '2026-01-01T00:00:00Z', 'v1', 'migration-fingerprint', '[]')
+             RETURNING id",
+            [],
+        )?;
+        let (active, status, decision, weights): (i64, String, String, String) = conn.query_row(
+            "SELECT active, status, decision, weights FROM approval_models WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        assert_eq!(active, 1);
+        assert_eq!(status, "promoted");
+        assert_eq!(decision, "promoted");
+        assert_eq!(weights, "[]");
+        let (labeled_approved, labeled_rejected, validation_rejected, model_log_loss): (
+            i64,
+            i64,
+            i64,
+            Option<f64>,
+        ) = conn.query_row(
+            "SELECT labeled_approved, labeled_rejected, validation_rejected, model_log_loss
+             FROM approval_models WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        assert_eq!(
+            (labeled_approved, labeled_rejected, validation_rejected),
+            (0, 0, 0)
+        );
+        assert_eq!(model_log_loss, None);
+        conn.execute("DELETE FROM approval_models WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -2128,9 +2174,9 @@ pub(super) mod tests {
         )
         .unwrap();
 
-        assert_eq!(migrate(&mut conn).unwrap(), 48);
+        assert_eq!(migrate(&mut conn).unwrap(), 49);
         // A repeated migrate must not duplicate the one-time backfill.
-        assert_eq!(migrate(&mut conn).unwrap(), 48);
+        assert_eq!(migrate(&mut conn).unwrap(), 49);
 
         let decisions: Vec<(i64, String, Option<String>, String, String)> = conn
             .prepare(
@@ -2331,5 +2377,200 @@ pub(super) mod tests {
             check.query([]).unwrap().next().unwrap().is_none(),
             "no foreign key violations after upgrades and deletes"
         );
+    }
+
+    #[test]
+    fn approval_models_migration_upgrades_from_v48_and_replays_safely() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        for sql in &MIGRATIONS[..48] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 48).unwrap();
+        conn.execute_batch(
+            "INSERT INTO posts (id, source, source_id, state, imported_at, updated_at)
+                 VALUES (1, 'local', 'existing-v48', 'approved',
+                         '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO post_review_decisions (post_id, decision, actor, origin, created_at)
+                 VALUES (1, 'approved', NULL, 'manual', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+        assert!(!has_table(&conn, "approval_models").unwrap());
+
+        assert_eq!(migrate(&mut conn).unwrap(), 49);
+        assert_eq!(schema_version(&conn).unwrap(), 49);
+        assert!(has_table(&conn, "approval_models").unwrap());
+        // Existing review-log data is untouched by the additive migration.
+        let decisions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM post_review_decisions", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(decisions, 1);
+        let state: String = conn
+            .query_row("SELECT state FROM posts WHERE id = 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(state, "approved");
+
+        // Defaults: inactive, zero counts, NULL metrics/reason, JSON weights.
+        conn.execute(
+            "INSERT INTO approval_models
+                 (version, status, decision, trained_at, feature_version, fingerprint, weights)
+             VALUES ('lr-v1-test', 'insufficient_history', 'insufficient_history',
+                     '2026-01-01T00:00:00Z', 'v1', 'fingerprint', '[]')",
+            [],
+        )
+        .unwrap();
+        let (active, fallback_reason, labeled, training, validation, model_log_loss): (
+            i64,
+            Option<String>,
+            i64,
+            i64,
+            i64,
+            Option<f64>,
+        ) = conn
+            .query_row(
+                "SELECT active, fallback_reason, labeled_approved + labeled_rejected,
+                        training_approved + training_rejected,
+                        validation_approved + validation_rejected, model_log_loss
+                 FROM approval_models WHERE version = 'lr-v1-test'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!((active, labeled, training, validation), (0, 0, 0, 0));
+        assert_eq!(fallback_reason, None);
+        assert_eq!(model_log_loss, None);
+
+        // CHECK constraints guard the active flag and lifecycle labels.
+        assert!(
+            conn.execute(
+                "INSERT INTO approval_models
+                     (version, active, status, decision, trained_at, feature_version,
+                      fingerprint, weights)
+                 VALUES ('bad-active', 2, 'promoted', 'promoted',
+                         '2026-01-01T00:00:00Z', 'v1', 'fp', '[]')",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO approval_models
+                     (version, status, decision, trained_at, feature_version,
+                      fingerprint, weights)
+                 VALUES ('bad-status', 'unknown', 'promoted',
+                         '2026-01-01T00:00:00Z', 'v1', 'fp', '[]')",
+                [],
+            )
+            .is_err()
+        );
+        let index_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema
+                 WHERE type = 'index' AND name = 'idx_approval_models_active'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index_count, 1);
+
+        // Replaying migrate neither drops the table nor duplicates rows.
+        assert_eq!(migrate(&mut conn).unwrap(), 49);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM approval_models", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        let mut check = conn.prepare("PRAGMA foreign_key_check").unwrap();
+        assert!(check.query([]).unwrap().next().unwrap().is_none());
+
+        // The new table has no post FK: deleting a post leaves model history.
+        conn.execute("DELETE FROM posts WHERE id = 1", []).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM approval_models", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn preinstalled_approval_models_table_is_detected_at_v48() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..48] {
+            conn.execute_batch(sql).unwrap();
+        }
+        // Simulate a development archive that already created the table (and
+        // index) under the next version number without bumping user_version.
+        conn.execute_batch(MIGRATIONS[48]).unwrap();
+        conn.pragma_update(None, "user_version", 48).unwrap();
+        conn.execute(
+            "INSERT INTO approval_models
+                 (version, status, decision, trained_at, feature_version, fingerprint, weights)
+             VALUES ('preinstalled', 'fallback', 'rejected',
+                     '2026-01-01T00:00:00Z', 'v1', 'fp', '[]')",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), 49);
+        assert_eq!(schema_version(&conn).unwrap(), 49);
+        let version: String = conn
+            .query_row("SELECT version FROM approval_models", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, "preinstalled");
+        let index_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema
+                 WHERE type = 'index' AND name = 'idx_approval_models_active'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index_count, 1);
+    }
+
+    #[test]
+    fn server_migration_lists_include_approval_models() {
+        assert_eq!(MIGRATIONS.len(), 49);
+        assert_eq!(POSTGRES_MIGRATIONS.len(), 19);
+        assert_eq!(MYSQL_MIGRATIONS.len(), 19);
+        assert!(POSTGRES_MIGRATIONS[18].contains("CREATE TABLE approval_models"));
+        assert!(POSTGRES_MIGRATIONS[18].contains("idx_approval_models_active"));
+        assert!(MYSQL_MIGRATIONS[18].contains("CREATE TABLE IF NOT EXISTS approval_models"));
+        assert!(MYSQL_MIGRATIONS[18].contains("KEY idx_approval_models_active"));
+        for column in [
+            "weights",
+            "version",
+            "trained_at",
+            "labeled_approved",
+            "training_approved",
+            "validation_approved",
+            "model_log_loss",
+            "model_auc",
+            "model_brier",
+            "heuristic_log_loss",
+            "heuristic_auc",
+            "heuristic_brier",
+            "fallback_reason",
+            "decision",
+            "fingerprint",
+        ] {
+            assert!(
+                POSTGRES_MIGRATIONS[18].contains(column),
+                "postgres missing {column}"
+            );
+            assert!(
+                MYSQL_MIGRATIONS[18].contains(column),
+                "mysql missing {column}"
+            );
+        }
     }
 }

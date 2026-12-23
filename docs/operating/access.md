@@ -36,11 +36,11 @@ Permissions are independent; the owner has all of them. Every read screen and re
 | `publish` | Publish now (channel or queue item) and flush a channel queue. |
 | `channels` | Create, edit, preview-confirm, schedule, pause/resume or delete channels. |
 | `storage` | Upload pending mirrors and reclaim, clean up or clear rejected media. |
-| `settings` | Save archive defaults. Editing `config.toml` in Settings → Configuration is owner-only, not granted by this permission. |
+| `settings` | Save archive defaults. Editing `config.toml` in Settings → Configuration and reviewing or retraining the approval model in Settings → Approval model are owner-only, not granted by this permission. |
 
 The desktop admin mirrors these rules: navigation hides screens the account cannot use, owner-only **Access** and **Users** links are hidden from named admins, a route guard shows a clear message for a blocked screen, and action forms show a read-only note with disabled controls when the account lacks the required permission. The server enforces the same permissions and remains authoritative; a script or a hand-crafted request cannot bypass the UI.
 
-Owner-only actions are managing named admins (**Access**), Telegram bot users (**Users**), and editing `config.toml` (**Settings → Configuration**). All other named-admin accounts are limited to their selected permissions even if they have every listed permission.
+Owner-only actions are managing named admins (**Access**), Telegram bot users (**Users**), editing `config.toml` (**Settings → Configuration**), and viewing or retraining the approval model (**Settings → Approval model**). All other named-admin accounts are limited to their selected permissions even if they have every listed permission.
 
 ## Limits
 

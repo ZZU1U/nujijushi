@@ -49,8 +49,58 @@ export interface Job {
 
 export interface ChannelChoice { id: number; title: string }
 export interface CardTag { name: string; url: string }
-/** Deterministic estimate from recorded manual review decisions (0–100). */
-export interface ApprovalLikelihood { score: number; sample_size: number }
+export type ApprovalSource = 'heuristic' | 'learned'
+/** Advisory estimate from recorded manual review decisions or the learned model (0–100). */
+export interface ApprovalLikelihood {
+  score: number
+  sample_size: number
+  source: ApprovalSource
+  model_version: string | null
+}
+export interface ApprovalMetrics { log_loss: number; auc: number; brier: number }
+export interface ApprovalModel {
+  version: string
+  trained_at: string
+  training_approved: number
+  training_rejected: number
+  validation_approved: number
+  validation_rejected: number
+  model_metrics: ApprovalMetrics
+  heuristic_metrics: ApprovalMetrics
+}
+export interface ApprovalAttempt {
+  id: number
+  attempted_at: string
+  status: string
+  decision: string
+  fallback_reason: string | null
+  labeled_approved: number
+  labeled_rejected: number
+  version?: string | null
+  training_approved?: number
+  training_rejected?: number
+  validation_approved?: number
+  validation_rejected?: number
+  model_metrics?: ApprovalMetrics | null
+  heuristic_metrics?: ApprovalMetrics | null
+}
+export interface ModelStatus {
+  active_source: ApprovalSource
+  active_model: ApprovalModel | null
+  latest_attempt: ApprovalAttempt | null
+  current_labeled_approved: number
+  current_labeled_rejected: number
+  minimum_labeled_posts: number
+  minimum_class_posts: number
+  validation_fraction_percent: number
+  training_ready: boolean
+  ready_reason: string | null
+}
+export interface ApprovalRetrainResult extends ActionResult {
+  changed: boolean
+  status?: string
+  model: ModelStatus
+}
 export interface Card {
   id: number; source: string; title: string | null; rating: string; state: string; artist: string | null; artist_id?: number | null
   submitter: string | null; submitter_guest: boolean; media_count: number

@@ -224,6 +224,100 @@ pub struct ApprovalLikelihood {
     pub label: ApprovalLabel,
 }
 
+/// Where an approval estimate came from: the cold-start heuristic or a
+/// promoted, chronologically validated learned model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalSource {
+    Heuristic,
+    Learned,
+}
+
+impl ApprovalSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Heuristic => "heuristic",
+            Self::Learned => "learned",
+        }
+    }
+}
+
+impl fmt::Display for ApprovalSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The score payload used by API and UI consumers.
+///
+/// `probability` is the unrounded ranking value in `0..=1` (the learned
+/// sigmoid probability, or the raw heuristic rate). `score` is the rounded
+/// `0..=100` display value and `label` is derived from it. Learned estimates
+/// carry the promoted model version and use the model's persisted
+/// training-plus-validation example count as `sample_size`; heuristic estimates
+/// keep the existing decision-log sample size and have no model version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalEstimate {
+    pub score: u8,
+    pub probability: f64,
+    pub sample_size: u64,
+    pub label: ApprovalLabel,
+    pub source: ApprovalSource,
+    pub model_version: Option<String>,
+}
+
+impl ApprovalEstimate {
+    /// Build a heuristic estimate from the existing likelihood calculation.
+    pub fn heuristic(likelihood: ApprovalLikelihood, probability: f64) -> Self {
+        Self {
+            score: likelihood.score,
+            probability: clamp_probability(probability),
+            sample_size: likelihood.sample_size,
+            label: likelihood.label,
+            source: ApprovalSource::Heuristic,
+            model_version: None,
+        }
+    }
+
+    /// Build a learned estimate from a validated model prediction.
+    pub fn learned(probability: f64, sample_size: u64, model_version: String) -> Self {
+        let probability = clamp_probability(probability);
+        let score = score_from_probability(probability);
+        Self {
+            score,
+            probability,
+            sample_size,
+            label: ApprovalLabel::from_score(score),
+            source: ApprovalSource::Learned,
+            model_version: Some(model_version),
+        }
+    }
+}
+
+fn clamp_probability(probability: f64) -> f64 {
+    if probability.is_finite() {
+        probability.clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+/// Round a probability in `0..=1` to the display score in `0..=100`.
+pub fn score_from_probability(probability: f64) -> u8 {
+    let probability = clamp_probability(probability);
+    (probability * 100.0).round().clamp(0.0, 100.0) as u8
+}
+
+/// The individual smoothed rates behind one heuristic calculation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeuristicComponents {
+    pub base: f64,
+    pub author: f64,
+    pub source: f64,
+    pub tags: f64,
+    pub probability: f64,
+}
+
 /// Score a post from aggregate review history and its own signals.
 ///
 /// Returns `None` when the log has fewer than [`MIN_SAMPLE_SIZE`] decisions.
@@ -234,7 +328,25 @@ pub fn score(stats: &ApprovalStats, signals: &PostSignals<'_>) -> Option<Approva
     if sample_size < MIN_SAMPLE_SIZE {
         return None;
     }
+    let probability = heuristic_components(stats, signals).probability;
+    let score = score_from_probability(probability);
+    Some(ApprovalLikelihood {
+        score,
+        sample_size,
+        label: ApprovalLabel::from_score(score),
+    })
+}
 
+/// Compute the four smoothed evidence rates and final heuristic probability.
+///
+/// This is the same arithmetic as [`score`] without the minimum-history guard,
+/// exposed so the learned model can use the prior-only components as features
+/// and evaluate the heuristic baseline on the same examples. `probability`
+/// includes the optional rating/AI nudges and is clamped to `0..=1`.
+pub fn heuristic_components(
+    stats: &ApprovalStats,
+    signals: &PostSignals<'_>,
+) -> HeuristicComponents {
     let base = smoothed_rate(stats.overall, 0.5, GLOBAL_PRIOR_STRENGTH);
 
     let author_rate = signals
@@ -273,12 +385,13 @@ pub fn score(stats: &ApprovalStats, signals: &PostSignals<'_>) -> Option<Approva
         rate += AI_GENERATED_NUDGE;
     }
 
-    let score = (rate.clamp(0.0, 1.0) * 100.0).round().clamp(0.0, 100.0) as u8;
-    Some(ApprovalLikelihood {
-        score,
-        sample_size,
-        label: ApprovalLabel::from_score(score),
-    })
+    HeuristicComponents {
+        base,
+        author: author_rate,
+        source: source_rate,
+        tags: tags_rate,
+        probability: rate.clamp(0.0, 1.0),
+    }
 }
 
 /// Shrink `counts` toward `target` with `strength` pseudo-observations.

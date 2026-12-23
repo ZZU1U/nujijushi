@@ -2,6 +2,7 @@
 use crate::db::sql::{Connection, TransactionBehavior};
 
 use std::{
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
@@ -20,7 +21,8 @@ use super::data::*;
 use super::forms;
 use super::forms::{
     AppLoginForm, ChannelForm, FormMap, ImportForm, JobPageQuery, LoginForm, POST_PAGE_SIZES,
-    PostDelete, PostDetailQuery, PostEdit, PostFilter, PostTagAction, QueueAction, post_page_size,
+    PostDelete, PostDetailQuery, PostEdit, PostFilter, PostSort, PostTagAction, QueueAction,
+    post_page_size,
 };
 use crate::db::{
     artists as artist_db, channels as channel_db, jobs as job_db, mirrors as mirror_db,
@@ -172,6 +174,8 @@ pub fn router(ws: Arc<WebState>) -> Router {
             get(super::config::config_page).post(super::config::config_save),
         )
         .route("/settings/storage", get(storage_stats))
+        .route("/approval/model", get(approval_model))
+        .route("/approval/retrain", post(approval_retrain))
         .route("/logout", post(logout))
         .route("/session", get(session))
         .route("/login", get(login_challenge).post(login_submit))
@@ -224,6 +228,45 @@ pub(super) fn check_csrf(auth: &AdminAuth, provided: &str) -> WebResult<()> {
     } else {
         Err(WebError(Error::invalid("invalid form token (stale page?)")))
     }
+}
+
+// ------------------------------------------------------------ approval model
+
+/// Owner-only status of the approval-likelihood model. The central access map
+/// grants this route to the owner only.
+async fn approval_model(
+    State(ws): State<Arc<WebState>>,
+) -> WebResult<Json<crate::db::approval_models::ModelStatus>> {
+    let status = ws
+        .app
+        .db
+        .call(|conn| crate::db::approval_models::model_status(conn))
+        .await?;
+    Ok(Json(status))
+}
+
+/// Owner-only synchronous retrain. It only updates the approval model and its
+/// status; it never queues a job or changes a post state.
+async fn approval_retrain(
+    State(ws): State<Arc<WebState>>,
+    auth: AdminAuth,
+    Form(form): Form<FormMap>,
+) -> WebResult<Response> {
+    check_csrf(&auth, forms::field(&form, "csrf").unwrap_or_default())?;
+    let outcome = ws
+        .app
+        .db
+        .call(|conn| crate::db::approval_models::retrain(conn))
+        .await?;
+    Ok(Json(ApprovalRetrainView {
+        message: outcome.message,
+        location: "/settings",
+        job_ids: Vec::new(),
+        changed: outcome.changed,
+        status: outcome.decision.as_str(),
+        model: outcome.status,
+    })
+    .into_response())
 }
 
 // ---------------------------------------------------------------- auth
@@ -959,8 +1002,12 @@ struct NewPostsView {
 /// Cheap filter-aware probe for the posts grid's "new posts" bar.
 async fn posts_new(
     State(ws): State<Arc<WebState>>,
-    Query(query): Query<NewPostsQuery>,
+    Query(mut query): Query<NewPostsQuery>,
 ) -> WebResult<Json<NewPostsView>> {
+    let sort = query.filter.post_sort().map_err(Error::invalid)?;
+    if sort == PostSort::Recommended {
+        query.filter.state = Some(PostState::New.as_str().to_string());
+    }
     let filter = grid_filter(&query.filter, 1);
     let after = query.after;
     let count = ws
@@ -973,45 +1020,62 @@ async fn posts_new(
 
 async fn posts_page(
     State(ws): State<Arc<WebState>>,
-    Query(query): Query<PostFilter>,
+    Query(mut query): Query<PostFilter>,
 ) -> WebResult<Json<PostsPage>> {
     let app = &ws.app;
+    let sort = query.post_sort().map_err(Error::invalid)?;
     let per_page = query
         .per_page
         .as_deref()
         .and_then(post_page_size)
         .unwrap_or(POST_PAGE_SIZES[0]);
     let requested_page = query.page.unwrap_or(1);
+    if sort == PostSort::Recommended {
+        // Recommended only ever lists unreviewed posts: force `state=new`
+        // while preserving every other filter.
+        query.state = Some(PostState::New.as_str().to_string());
+    }
     let filter = grid_filter(&query, per_page);
-    let (cards, mut decorations, total, page, page_count, next_cursor, approval_stats) = app
+    let (cards, mut decorations, scores, total, page, page_count, next_cursor) = app
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
             let total = post_db::count_cards(&tx, &filter)?;
             let page_count = (total.saturating_add(per_page - 1) / per_page).max(1);
             let page = requested_page.clamp(1, page_count);
-            let filter = post_db::PostFilter {
-                offset: (page - 1) * per_page,
-                ..filter
+            let (cards, next, scores) = match sort {
+                PostSort::Newest => {
+                    let page_filter = post_db::PostFilter {
+                        offset: (page - 1) * per_page,
+                        ..filter
+                    };
+                    let cards = post_db::cards(&tx, &page_filter)?;
+                    let next = if page < page_count {
+                        next_card_cursor(&tx, &cards)?
+                    } else {
+                        None
+                    };
+                    let scores = score_cards(&tx, &cards)?;
+                    (cards, next, scores)
+                }
+                PostSort::Recommended => {
+                    let ranked = rank_recommended(&tx, &filter)?;
+                    let offset = ((page - 1) * per_page) as usize;
+                    let end = (offset + per_page as usize).min(ranked.len());
+                    let slice = ranked.get(offset..end).unwrap_or(&[]);
+                    let cards = slice.iter().map(|item| item.card.clone()).collect();
+                    let scores = slice_scores(slice);
+                    let next = if page < page_count {
+                        slice.last().map(recommended_cursor)
+                    } else {
+                        None
+                    };
+                    (cards, next, scores)
+                }
             };
-            let cards = post_db::cards(&tx, &filter)?;
             let decorations = grid_decorations(&tx, &cards)?;
-            let approval_stats = crate::db::review_decisions::load_stats(&tx)?;
-            let next = if page < page_count {
-                next_card_cursor(&tx, &cards)?
-            } else {
-                None
-            };
             tx.commit()?;
-            Ok((
-                cards,
-                decorations,
-                total,
-                page,
-                page_count,
-                next,
-                approval_stats,
-            ))
+            Ok((cards, decorations, scores, total, page, page_count, next))
         })
         .await?;
     let active_tags = query
@@ -1037,7 +1101,7 @@ async fn posts_page(
             }
         })
         .await?;
-    let cards = grid_card_views(cards, &mut decorations, &query, &approval_stats);
+    let cards = grid_card_views(cards, &mut decorations, &query, &scores);
 
     Ok(Json(PostsPage {
         cards,
@@ -1132,7 +1196,6 @@ fn next_card_cursor(
 #[derive(Default)]
 struct CardDecoration {
     tags: Vec<String>,
-    scoring_tags: Vec<String>,
     queue: Vec<CardBadge>,
 }
 
@@ -1153,9 +1216,6 @@ fn grid_decorations(
     for (post, tag) in tag_db::card_tags(conn, &ids)? {
         out.entry(post).or_default().tags.push(tag);
     }
-    for (post, tags) in tag_db::for_posts(conn, &ids)? {
-        out.entry(post).or_default().scoring_tags = tags;
-    }
     Ok(out)
 }
 
@@ -1163,7 +1223,7 @@ fn grid_card_views(
     cards: Vec<crate::model::PostCard>,
     decorations: &mut HashMap<i64, CardDecoration>,
     query: &PostFilter,
-    approval_stats: &crate::approval::ApprovalStats,
+    scores: &HashMap<i64, crate::approval::ApprovalEstimate>,
 ) -> Vec<PostCardView> {
     cards
         .into_iter()
@@ -1173,14 +1233,7 @@ fn grid_card_views(
                 .tags
                 .iter()
                 .any(|tag| tag == tag_db::AI_GENERATED);
-            let approval = crate::approval::score(
-                approval_stats,
-                &crate::approval::PostSignals::new(card.author_id, &card.source)
-                    .with_tags(&decoration.scoring_tags)
-                    .with_rating(Some(card.rating))
-                    .with_ai_generated(Some(ai_generated)),
-            )
-            .map(ApprovalView::from);
+            let approval = scores.get(&card.id).map(ApprovalView::from);
             PostCardView {
                 id: card.id,
                 source: card.source,
@@ -1231,47 +1284,76 @@ pub(super) fn card_views_for_posts(
         return Ok(Vec::new());
     }
     let mut decorations = grid_decorations(conn, &cards)?;
-    let approval_stats = crate::db::review_decisions::load_stats(conn)?;
-    Ok(grid_card_views(
-        cards,
-        &mut decorations,
-        query,
-        &approval_stats,
-    ))
+    let scores = score_cards(conn, &cards)?;
+    Ok(grid_card_views(cards, &mut decorations, query, &scores))
 }
 
 async fn posts_more(
     State(ws): State<Arc<WebState>>,
-    Query(query): Query<PostFilter>,
+    Query(mut query): Query<PostFilter>,
 ) -> WebResult<Json<CardsPage>> {
     const BATCH: usize = 24;
-    let cursor = query
-        .cursor
-        .as_deref()
-        .and_then(parse_card_cursor)
-        .ok_or_else(|| Error::invalid("Invalid posts cursor. Reload Posts and try again."))?;
+    let sort = query.post_sort().map_err(Error::invalid)?;
+    if sort == PostSort::Recommended {
+        query.state = Some(PostState::New.as_str().to_string());
+    }
     let filter = grid_filter(&query, (BATCH + 1) as i64);
-    let (cards, mut decorations, next_cursor, approval_stats) = ws
+    let raw_cursor = query.cursor.clone();
+    let (cards, mut decorations, scores, next_cursor) = ws
         .app
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
-            let mut cards = post_db::cards_before(&tx, &filter, Some(cursor))?;
-            let more = cards.len() > BATCH;
-            cards.truncate(BATCH);
-            let next = if more {
-                next_card_cursor(&tx, &cards)?
-            } else {
-                None
+            let (cards, next, scores) = match sort {
+                PostSort::Newest => {
+                    let cursor = raw_cursor
+                        .as_deref()
+                        .and_then(parse_card_cursor)
+                        .ok_or_else(|| {
+                            Error::invalid("Invalid posts cursor. Reload Posts and try again.")
+                        })?;
+                    let mut cards = post_db::cards_before(&tx, &filter, Some(cursor))?;
+                    let more = cards.len() > BATCH;
+                    cards.truncate(BATCH);
+                    let next = if more {
+                        next_card_cursor(&tx, &cards)?
+                    } else {
+                        None
+                    };
+                    let scores = score_cards(&tx, &cards)?;
+                    (cards, next, scores)
+                }
+                PostSort::Recommended => {
+                    let cursor = raw_cursor
+                        .as_deref()
+                        .and_then(parse_recommended_cursor)
+                        .ok_or_else(|| {
+                            Error::invalid("Invalid posts cursor. Reload Posts and try again.")
+                        })?;
+                    let ranked = rank_recommended(&tx, &filter)?;
+                    let mut after: Vec<_> = ranked
+                        .into_iter()
+                        .filter(|item| recommended_after(item, &cursor))
+                        .collect();
+                    let more = after.len() > BATCH;
+                    after.truncate(BATCH);
+                    let next = if more {
+                        after.last().map(recommended_cursor)
+                    } else {
+                        None
+                    };
+                    let scores = slice_scores(&after);
+                    let cards = after.into_iter().map(|item| item.card).collect();
+                    (cards, next, scores)
+                }
             };
             let decorations = grid_decorations(&tx, &cards)?;
-            let approval_stats = crate::db::review_decisions::load_stats(&tx)?;
             tx.commit()?;
-            Ok((cards, decorations, next, approval_stats))
+            Ok((cards, decorations, scores, next))
         })
         .await?;
     Ok(Json(CardsPage {
-        cards: grid_card_views(cards, &mut decorations, &query, &approval_stats),
+        cards: grid_card_views(cards, &mut decorations, &query, &scores),
         next_cursor,
     }))
 }
@@ -1280,6 +1362,144 @@ fn parse_card_cursor(cursor: &str) -> Option<(String, i64)> {
     let (time, id) = cursor.split_once('|')?;
     chrono::DateTime::parse_from_rfc3339(time).ok()?;
     Some((time.to_owned(), id.parse().ok()?))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RecommendedRank {
+    Probability(f64),
+    Unestimated,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RecommendedCursor {
+    rank: RecommendedRank,
+    imported_at: chrono::DateTime<chrono::Utc>,
+    id: i64,
+}
+
+struct RankedCard {
+    card: crate::model::PostCard,
+    estimate: Option<crate::approval::ApprovalEstimate>,
+}
+
+impl RankedCard {
+    fn rank(&self) -> RecommendedRank {
+        match &self.estimate {
+            Some(estimate) => RecommendedRank::Probability(estimate.probability),
+            None => RecommendedRank::Unestimated,
+        }
+    }
+}
+
+fn compare_rank(a: RecommendedRank, b: RecommendedRank) -> Ordering {
+    match (a, b) {
+        (RecommendedRank::Probability(a), RecommendedRank::Probability(b)) => a.total_cmp(&b),
+        (RecommendedRank::Probability(_), RecommendedRank::Unestimated) => Ordering::Greater,
+        (RecommendedRank::Unestimated, RecommendedRank::Probability(_)) => Ordering::Less,
+        (RecommendedRank::Unestimated, RecommendedRank::Unestimated) => Ordering::Equal,
+    }
+}
+
+fn score_cards(
+    conn: &Connection,
+    cards: &[crate::model::PostCard],
+) -> crate::error::Result<HashMap<i64, crate::approval::ApprovalEstimate>> {
+    if cards.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<i64> = cards.iter().map(|card| card.id).collect();
+    crate::db::approval_models::score_posts(conn, &ids)
+}
+
+fn slice_scores(cards: &[RankedCard]) -> HashMap<i64, crate::approval::ApprovalEstimate> {
+    cards
+        .iter()
+        .filter_map(|item| {
+            item.estimate
+                .clone()
+                .map(|estimate| (item.card.id, estimate))
+        })
+        .collect()
+}
+
+/// Rank every matching candidate for the Recommended view: highest predicted
+/// approval probability first, then newest import and highest id. Candidates
+/// without an estimate (cold start below the heuristic minimum) follow in the
+/// same newest-first order because there is no probability to rank them by.
+fn rank_recommended(
+    conn: &Connection,
+    filter: &post_db::PostFilter,
+) -> crate::error::Result<Vec<RankedCard>> {
+    let cards = post_db::cards_all(conn, filter)?;
+    if cards.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<i64> = cards.iter().map(|card| card.id).collect();
+    let mut estimates = crate::db::approval_models::score_posts(conn, &ids)?;
+    let mut ranked: Vec<RankedCard> = cards
+        .into_iter()
+        .map(|card| {
+            let estimate = estimates.remove(&card.id);
+            RankedCard { card, estimate }
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        compare_rank(b.rank(), a.rank())
+            .then_with(|| b.card.imported_at.cmp(&a.card.imported_at))
+            .then_with(|| b.card.id.cmp(&a.card.id))
+    });
+    Ok(ranked)
+}
+
+fn recommended_cursor(item: &RankedCard) -> String {
+    let rank = match item.rank() {
+        RecommendedRank::Probability(probability) => format!("{:016x}", probability.to_bits()),
+        RecommendedRank::Unestimated => "none".to_string(),
+    };
+    format!(
+        "{rank}|{}|{}",
+        item.card.imported_at.to_rfc3339(),
+        item.card.id
+    )
+}
+
+fn parse_recommended_cursor(cursor: &str) -> Option<RecommendedCursor> {
+    let mut parts = cursor.splitn(3, '|');
+    let rank = parts.next()?;
+    let imported_at = parts.next()?;
+    let id = parts.next()?.parse::<i64>().ok()?;
+    if id <= 0 {
+        return None;
+    }
+    let imported_at = chrono::DateTime::parse_from_rfc3339(imported_at)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let rank = if rank == "none" {
+        RecommendedRank::Unestimated
+    } else {
+        if rank.len() != 16 {
+            return None;
+        }
+        let bits = u64::from_str_radix(rank, 16).ok()?;
+        let probability = f64::from_bits(bits);
+        if !probability.is_finite() || !(0.0..=1.0).contains(&probability) {
+            return None;
+        }
+        RecommendedRank::Probability(probability)
+    };
+    Some(RecommendedCursor {
+        rank,
+        imported_at,
+        id,
+    })
+}
+
+fn recommended_after(item: &RankedCard, cursor: &RecommendedCursor) -> bool {
+    match compare_rank(item.rank(), cursor.rank) {
+        Ordering::Less => true,
+        Ordering::Greater => false,
+        Ordering::Equal => (item.card.imported_at, item.card.id) < (cursor.imported_at, cursor.id),
+    }
 }
 
 #[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
@@ -1505,13 +1725,9 @@ async fn artist_page(
                         None
                     };
                     let mut decorations = grid_decorations(&tx, &cards)?;
-                    let approval_stats = crate::db::review_decisions::load_stats(&tx)?;
-                    let cards = grid_card_views(
-                        cards,
-                        &mut decorations,
-                        &PostFilter::default(),
-                        &approval_stats,
-                    );
+                    let scores = score_cards(&tx, &cards)?;
+                    let cards =
+                        grid_card_views(cards, &mut decorations, &PostFilter::default(), &scores);
                     (cards, Vec::new(), next)
                 }
                 ArtistArchiveView::Sources => {
@@ -2720,12 +2936,8 @@ async fn post_page(
         .db
         .call(move |conn| {
             let post = post_db::get(conn, id)?;
-            let approval_stats = crate::db::review_decisions::load_stats(conn)?;
-            let approval = crate::approval::score(
-                &approval_stats,
-                &crate::approval::PostSignals::from_post(&post),
-            )
-            .map(ApprovalView::from);
+            let approval =
+                crate::db::approval_models::score_post(conn, id)?.map(ApprovalView::from);
             let tag_review = if suggestions_enabled {
                 crate::db::tag_suggestions::review(conn, &post)?
             } else {
