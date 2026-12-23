@@ -23,8 +23,8 @@
       if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
     } catch {}
   </script>
-  <link rel="stylesheet" href="./style.css?v=8">
-  <script defer src="./site.js?v=6"></script>
+  <link rel="stylesheet" href="./style.css?v=9">
+  <script defer src="./site.js?v=7"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -66,46 +66,81 @@
             </div>
             <div class="prints">
               <figure>
-                <a href="./screenshots/posts.png?v=3" aria-label="Open full-size screenshot: saved artwork gallery">
+                <a href="./screenshots/posts.png?v=3" target="_blank" rel="noopener"
+                  data-dark-href="./screenshots/light/posts.webp?v=4" data-light-href="./screenshots/posts.webp?v=4"
+                  aria-label="Open full-size screenshot of the saved artwork gallery in a new tab">
                   <picture>
-                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/posts.png?v=3">
-                    <img src="./screenshots/posts.png?v=3" width="2880" height="1800" fetchpriority="high" alt="The saved artwork gallery with search, filters and curation controls">
+                    <source media="(prefers-color-scheme: dark)" type="image/webp"
+                      srcset="./screenshots/light/posts-1440.webp?v=4 1440w, ./screenshots/light/posts.webp?v=4 2880w"
+                      sizes="(min-width: 60.0625rem) 85vw, 92vw">
+                    <img src="./screenshots/posts.png?v=3" width="2880" height="1800" fetchpriority="high"
+                      data-dark-srcset="./screenshots/light/posts-1440.webp?v=4 1440w, ./screenshots/light/posts.webp?v=4 2880w"
+                      data-light-srcset="./screenshots/posts-1440.webp?v=4 1440w, ./screenshots/posts.webp?v=4 2880w"
+                      alt="The saved artwork gallery with search, filters and curation controls">
                   </picture>
                 </a>
                 <figcaption><span>01 / 05</span> Saved artwork gallery</figcaption>
               </figure>
-              <figure>
-                <a href="./screenshots/channel.png?v=3" aria-label="Open full-size screenshot: channel settings and caption preview">
+              <figure hidden>
+                <a href="./screenshots/channel.png?v=3" target="_blank" rel="noopener"
+                  data-dark-href="./screenshots/light/channel.webp?v=4" data-light-href="./screenshots/channel.webp?v=4"
+                  aria-label="Open full-size screenshot of channel settings and caption preview in a new tab">
                   <picture>
-                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/channel.png?v=3">
-                    <img src="./screenshots/channel.png?v=3" width="2880" height="1800" loading="lazy" alt="Channel settings and live caption preview with posting schedule and queue controls">
+                    <source media="(prefers-color-scheme: dark)" type="image/webp"
+                      srcset="./screenshots/light/channel-1440.webp?v=4 1440w, ./screenshots/light/channel.webp?v=4 2880w"
+                      sizes="(min-width: 60.0625rem) 85vw, 92vw">
+                    <img src="./screenshots/channel.png?v=3" width="2880" height="1800" loading="lazy"
+                      data-dark-srcset="./screenshots/light/channel-1440.webp?v=4 1440w, ./screenshots/light/channel.webp?v=4 2880w"
+                      data-light-srcset="./screenshots/channel-1440.webp?v=4 1440w, ./screenshots/channel.webp?v=4 2880w"
+                      alt="Channel settings and live caption preview with posting schedule and queue controls">
                   </picture>
                 </a>
                 <figcaption><span>02 / 05</span> Channel settings and caption preview</figcaption>
               </figure>
-              <figure>
-                <a href="./screenshots/post.png?v=3" aria-label="Open full-size screenshot: post editor">
+              <figure hidden>
+                <a href="./screenshots/post.png?v=3" target="_blank" rel="noopener"
+                  data-dark-href="./screenshots/light/post.webp?v=4" data-light-href="./screenshots/post.webp?v=4"
+                  aria-label="Open full-size screenshot of the post editor in a new tab">
                   <picture>
-                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/post.png?v=3">
-                    <img src="./screenshots/post.png?v=3" width="2880" height="1800" loading="lazy" alt="Post editor showing artwork beside its source, notes and Telegram delivery choices">
+                    <source media="(prefers-color-scheme: dark)" type="image/webp"
+                      srcset="./screenshots/light/post-1440.webp?v=4 1440w, ./screenshots/light/post.webp?v=4 2880w"
+                      sizes="(min-width: 60.0625rem) 85vw, 92vw">
+                    <img src="./screenshots/post.png?v=3" width="2880" height="1800" loading="lazy"
+                      data-dark-srcset="./screenshots/light/post-1440.webp?v=4 1440w, ./screenshots/light/post.webp?v=4 2880w"
+                      data-light-srcset="./screenshots/post-1440.webp?v=4 1440w, ./screenshots/post.webp?v=4 2880w"
+                      alt="Post editor showing artwork beside its source, notes and Telegram delivery choices">
                   </picture>
                 </a>
                 <figcaption><span>03 / 05</span> Post editor and delivery</figcaption>
               </figure>
-              <figure>
-                <a href="./screenshots/dashboard.png?v=3" aria-label="Open full-size screenshot: dashboard">
+              <figure hidden>
+                <a href="./screenshots/dashboard.png?v=3" target="_blank" rel="noopener"
+                  data-dark-href="./screenshots/light/dashboard.webp?v=4" data-light-href="./screenshots/dashboard.webp?v=4"
+                  aria-label="Open full-size screenshot of the dashboard in a new tab">
                   <picture>
-                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/dashboard.png?v=3">
-                    <img src="./screenshots/dashboard.png?v=3" width="2880" height="1800" loading="lazy" alt="Dashboard with per-channel queues, next posting slots, recent sends and import jobs">
+                    <source media="(prefers-color-scheme: dark)" type="image/webp"
+                      srcset="./screenshots/light/dashboard-1440.webp?v=4 1440w, ./screenshots/light/dashboard.webp?v=4 2880w"
+                      sizes="(min-width: 60.0625rem) 85vw, 92vw">
+                    <img src="./screenshots/dashboard.png?v=3" width="2880" height="1800" loading="lazy"
+                      data-dark-srcset="./screenshots/light/dashboard-1440.webp?v=4 1440w, ./screenshots/light/dashboard.webp?v=4 2880w"
+                      data-light-srcset="./screenshots/dashboard-1440.webp?v=4 1440w, ./screenshots/dashboard.webp?v=4 2880w"
+                      alt="Dashboard with per-channel queues, next posting slots, recent sends and import jobs">
                   </picture>
                 </a>
                 <figcaption><span>04 / 05</span> Dashboard and recent sends</figcaption>
               </figure>
-              <figure>
-                <a href="./screenshots/artist.png?v=3" aria-label="Open full-size screenshot: artist archive">
+              <figure hidden>
+                <a href="./screenshots/artist.png?v=3" target="_blank" rel="noopener"
+                  data-dark-href="./screenshots/light/artist.webp?v=4" data-light-href="./screenshots/artist.webp?v=4"
+                  aria-label="Open full-size screenshot of the artist archive in a new tab">
                   <picture>
-                    <source media="(prefers-color-scheme: dark)" srcset="./screenshots/light/artist.png?v=3">
-                    <img src="./screenshots/artist.png?v=3" width="2880" height="1800" loading="lazy" alt="An artist’s archive with their saved artwork and original-source links">
+                    <source media="(prefers-color-scheme: dark)" type="image/webp"
+                      srcset="./screenshots/light/artist-1440.webp?v=4 1440w, ./screenshots/light/artist.webp?v=4 2880w"
+                      sizes="(min-width: 60.0625rem) 85vw, 92vw">
+                    <img src="./screenshots/artist.png?v=3" width="2880" height="1800" loading="lazy"
+                      data-dark-srcset="./screenshots/light/artist-1440.webp?v=4 1440w, ./screenshots/light/artist.webp?v=4 2880w"
+                      data-light-srcset="./screenshots/artist-1440.webp?v=4 1440w, ./screenshots/artist.webp?v=4 2880w"
+                      alt="An artist’s archive with their saved artwork and original-source links">
                   </picture>
                 </a>
                 <figcaption><span>05 / 05</span> Artist archive</figcaption>

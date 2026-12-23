@@ -81,18 +81,23 @@ const screenshots = [...document.querySelectorAll('.prints figure')].map(figure 
   return {
     source,
     link,
-    forDarkSite: source.getAttribute('srcset'),
-    forLightSite: image.getAttribute('src'),
+    image,
+    forDarkSite: image.dataset.darkSrcset || source.getAttribute('srcset'),
+    forLightSite: image.dataset.lightSrcset || image.getAttribute('src'),
+    linkDark: link.dataset.darkHref || link.getAttribute('href'),
+    linkLight: link.dataset.lightHref || link.getAttribute('href'),
   };
 }).filter(Boolean);
 
 function applyScreenshotTheme(theme) {
+  const dark = theme === 'dark';
   for (const shot of screenshots) {
-    const file = theme === 'dark' ? shot.forDarkSite : shot.forLightSite;
+    const file = dark ? shot.forDarkSite : shot.forLightSite;
+    const href = dark ? shot.linkDark : shot.linkLight;
     if (!file) continue;
     shot.source.media = 'all';
     if (shot.source.getAttribute('srcset') !== file) shot.source.setAttribute('srcset', file);
-    if (shot.link.getAttribute('href') !== file) shot.link.setAttribute('href', file);
+    if (href && shot.link.getAttribute('href') !== href) shot.link.setAttribute('href', href);
   }
 }
 
