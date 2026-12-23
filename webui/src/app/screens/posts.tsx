@@ -6,7 +6,6 @@ import {
   api, expired, friendly,
   type ActionFields, type Card, type CardsPage, type PostsPage,
 } from '../../api'
-import { ApprovalMeter } from '../../components/ApprovalMeter'
 import { Capsule } from '../../components/Capsule'
 import { ClearedArtwork } from '../../components/ClearedArtwork'
 import { ChannelSelect } from '../../components/ChannelSelect'
@@ -126,11 +125,20 @@ export function Posts() {
   const bulkFields: ActionFields = { back: '/posts' }
   for (const id of selected) bulkFields['sel_' + id] = 'on'
   if (queueChannel) bulkFields.channel = queueChannel
-  const activeCount = [applied.state, applied.nsfw, applied.ai, applied.sent, applied.search]
-    .filter(Boolean).length
+  const activeCount = [
+    applied.state !== 'all',
+    applied.nsfw !== '',
+    applied.ai !== '',
+    applied.sent !== 'all',
+    applied.search.trim() !== '',
+  ].filter(Boolean).length
+  function showAllPosts() {
+    apply({ search: '', state: 'all', nsfw: '', ai: '', sent: 'all' })
+  }
 
   return <Actions.Provider value={{ ...page, refresh }}>
     <div className="app-stack">
+      <h1 className="visually-hidden">Posts</h1>
       <form className="app-filters" onSubmit={(event) => { event.preventDefault(); apply(filters) }}>
         <input type="search" placeholder="Search title, tags, artist" value={filters.search}
           onChange={(event) => setFilters({ ...filters, search: event.target.value })} />
@@ -143,8 +151,12 @@ export function Posts() {
           Filters{activeCount > 0 ? ' · ' + activeCount : ''}
         </button>
         {activeCount > 0 && <button type="button" className="ghost small"
-          onClick={() => apply(initialFilters)}>Clear filters</button>}
-        <span className="hint">{data && !semanticActive ? `${data.total} post${data.total === 1 ? '' : 's'}` : ''}</span>
+          onClick={showAllPosts}>Clear filters</button>}
+        <span className="hint">{data && !semanticActive
+          ? data.archive_total === 0 || data.total === data.archive_total
+            ? `${data.total} post${data.total === 1 ? '' : 's'}`
+            : `${data.total} of ${data.archive_total} posts`
+          : ''}</span>
       </div>
 
       <SemanticSearch key={query(applied)} enabled={Boolean(data?.embeddings_enabled)}
@@ -159,6 +171,7 @@ export function Posts() {
           <strong>Filters</strong>
           <button type="button" className="ghost small" onClick={() => setSheetOpen(false)}>Close</button>
         </div>
+        <p className="hint">The default view hides sent and rejected posts. Clear filters shows the full archive.</p>
         <div className="app-chips" aria-label="Post state">
           <FilterChip active={!applied.state} onClick={() => apply({ ...filters, state: '' })}>Not rejected</FilterChip>
           <FilterChip active={applied.state === 'all'} onClick={() => apply({ ...filters, state: 'all' })}>Any</FilterChip>
@@ -213,7 +226,10 @@ export function Posts() {
 
       {!semanticActive && error && <div className="app-error" role="alert">{error} <button className="ghost small" onClick={refresh}>Retry</button></div>}
       {!semanticActive && (busy && cards.length === 0 ? <p className="hint">Loading…</p> : cards.length === 0 && !error
-        ? <Empty>No posts match these filters.</Empty>
+        ? <Empty>{data && data.archive_total > 0
+          ? <>No posts match these filters. <button type="button" className="ghost small"
+            onClick={showAllPosts}>Show all posts</button></>
+          : 'No posts yet.'}</Empty>
         : <div className="app-posts">
           {cards.map((card) => <PostCard key={card.id} card={card} selecting={selecting}
             selected={selected.has(card.id)}
@@ -314,7 +330,6 @@ export function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
         <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
       <div className="hint">{card.artist || card.source}</div>
-      <ApprovalMeter approval={card.approval} compact />
       <div className="app-snippet">{card.snippet}</div>
       <div className="hint">{formatShortDateTime(card.imported_at)}</div>
     </div>

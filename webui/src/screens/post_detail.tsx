@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ActionForm, CaptionPreview, PageLink, useCan } from '../ui'
 import { AiGeneratedBadge } from '../components/AiGenerated'
-import { ApprovalMeter } from '../components/ApprovalMeter'
+import { ApprovalSignal } from '../components/ApprovalMeter'
 import { Badge } from '../components/Badge'
 import { ChannelSelect } from '../components/ChannelSelect'
 import { CopyCaption } from '../components/CopyCaption'
@@ -9,6 +9,7 @@ import { MoreLikeThis } from '../components/MoreLikeThis'
 import { PostCard } from '../components/PostCard'
 import { PostSource } from '../components/PostSource'
 import { RatingSuggestion } from '../components/RatingSuggestion'
+import { StatusBadge } from '../components/StatusBadge'
 import type { PostDelivery, PostDetailPage } from '../api'
 import { formatChannelSlot, formatCountdown } from '../time'
 import { useNow } from '../use-now'
@@ -61,7 +62,7 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
           {post.ai_generated && <AiGeneratedBadge />}
         </div>
         <PostSource post={post} />
-        <ApprovalMeter approval={data.approval} />
+        <ApprovalSignal approval={data.approval} />
         <DeliverySummary queues={data.queues} />
       </div>
       <div className="post-heading-actions">
@@ -113,6 +114,25 @@ export function PostDetail({ data, reload }: { data: PostDetailPage; reload: (qu
         </section>
       </aside>
     </div>
+    {data.duplicates.length > 0 && <section className="panel post-duplicates"
+      aria-labelledby="post-duplicates-title">
+      <h2 id="post-duplicates-title">Possible duplicates</h2>
+      <p className="hint">Matching artwork also appears in these posts. Open one to compare or curate it;
+        dismiss pairs in <PageLink href="/duplicates">Duplicate artwork</PageLink>.</p>
+      <ul className="post-duplicate-list">
+        {data.duplicates.map((duplicate) => <li key={duplicate.id}>
+          <div className="post-duplicate-main">
+            <PageLink href={'/posts/' + duplicate.id}>
+              <strong>Post #{duplicate.id}</strong>{duplicate.title ? ' · ' + duplicate.title : ''}
+            </PageLink>
+            <span className="hint">{duplicate.artist} · {duplicate.exact ? 'Exact file' : 'Visually similar'}{duplicate.matches > 1 ? ` · ${duplicate.matches} matching pairs` : ''}</span>
+          </div>
+          <StatusBadge state={duplicate.state} />
+          <PageLink className="button small ghost" href={'/posts/' + duplicate.id}
+            aria-label={'Open matching post #' + duplicate.id}>Open</PageLink>
+        </li>)}
+      </ul>
+    </section>}
     <MoreLikeThis postId={post.id} enabled={Boolean(data.embeddings_enabled)}
       renderCards={(cards) => <div className="grid more-like-grid">
         {cards.map((card) => <PostCard key={card.id} card={card} selectable={false} />)}

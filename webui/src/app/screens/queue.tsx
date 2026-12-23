@@ -108,13 +108,12 @@ function LiveQueue({ data, reload }: {
       </ActionForm>
     </section>
 
-    {entries.length > 0 && <OperationResults title="Publishing activity" id="queue-publish-jobs"
-      headingLevel={2} entries={entries} />}
-
     {items.length === 0 ? <Empty>Empty. Queue posts from the posts screen.</Empty> : <div className="app-list">
       {items.map((item) => <QueueItem key={item.id} item={item} channel={channel} now={now} />)}
     </div>}
     {eta_hint && <p className="hint">{eta_hint}</p>}
+    {entries.length > 0 && <OperationResults title="Publishing activity" id="queue-publish-jobs"
+      headingLevel={2} entries={entries} />}
   </div>
 }
 

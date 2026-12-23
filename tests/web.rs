@@ -2216,13 +2216,43 @@ async fn the_grid_hides_rejected_posts_until_asked() {
     let page = h.page("/posts").await;
     assert_eq!(ids(&page["cards"]), vec![kept]);
     assert_eq!(page["total"], 1);
+    assert_eq!(page["archive_total"], 2);
     let all = h.page("/posts?state=all").await;
     assert!(ids(&all["cards"]).contains(&rejected));
     assert_eq!(all["total"], 2);
+    assert_eq!(all["archive_total"], 2);
     let only = h.page("/posts?state=rejected").await;
     assert_eq!(ids(&only["cards"]), vec![rejected]);
     assert_eq!(only["total"], 1);
     assert_eq!(only["filters"]["state"], "rejected");
+}
+
+#[tokio::test]
+async fn post_search_matches_internal_id_with_or_without_hash() {
+    let h = harness();
+    let first = h.post_only("first").await;
+    let second = h.post_only("second").await;
+    let found = h
+        .page(&format!("/posts?state=all&sent=all&search={second}"))
+        .await;
+    assert_eq!(ids(&found["cards"]), vec![second]);
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["archive_total"], 2);
+    let prefixed = h
+        .page(&format!("/posts?state=all&sent=all&search=%23{second}"))
+        .await;
+    assert_eq!(ids(&prefixed["cards"]), vec![second]);
+    assert_eq!(prefixed["total"], 1);
+    assert_eq!(first, second - 1);
+    let missing = h
+        .page(&format!(
+            "/posts?state=all&sent=all&search=%23{}",
+            second + 99
+        ))
+        .await;
+    assert!(ids(&missing["cards"]).is_empty());
+    assert_eq!(missing["total"], 0);
+    assert_eq!(missing["archive_total"], 2);
 }
 
 /// The post page says how much is stored for the post, not just how many files.
@@ -3867,7 +3897,7 @@ async fn sent_cleanup_keeps_batch_edits_hides_and_saved_tags_and_rechecks_the_pr
 
 #[tokio::test]
 async fn duplicate_review_finds_exact_same_source_copies_before_indexing() {
-    use nujijushi::db::duplicates;
+    use nujijushi::db::{duplicates, posts};
 
     let h = harness();
     let png = encode_image(artwork(), image::ImageFormat::Png);
@@ -3906,15 +3936,42 @@ async fn duplicate_review_finds_exact_same_source_copies_before_indexing() {
     assert!(evidence.iter().all(|item| item["exact"] == true));
     assert_eq!(evidence[2]["left"]["position"], 3);
     assert_eq!(evidence[2]["right"]["position"], 2);
+    let detail = h.page(&format!("/posts/{left}")).await;
+    assert_eq!(detail["duplicates"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["duplicates"][0]["id"], right);
+    assert_eq!(detail["duplicates"][0]["exact"], true);
+    assert_eq!(detail["duplicates"][0]["matches"], 3);
     h.state
         .db
         .with(|conn| {
+            posts::set_state(conn, right, PostState::Rejected)?;
+            assert!(
+                duplicates::pairs(conn, 0)?.is_empty(),
+                "rejecting either post resolves the pair in the inbox"
+            );
+            Ok(())
+        })
+        .unwrap();
+    let rejected = h.page(&format!("/posts/{left}")).await;
+    assert_eq!(
+        rejected["duplicates"][0]["state"], "rejected",
+        "the post page keeps showing the matching rejected post"
+    );
+    h.state
+        .db
+        .with(|conn| {
+            posts::set_state(conn, right, PostState::New)?;
             assert!(duplicates::evidence(conn, left, left)?.is_empty());
             assert!(duplicates::dismiss(conn, left, right)?);
             assert!(duplicates::pairs(conn, 0)?.is_empty());
             Ok(())
         })
         .unwrap();
+    let dismissed = h.page(&format!("/posts/{left}")).await;
+    assert!(
+        dismissed["duplicates"].as_array().unwrap().is_empty(),
+        "a dismissed inbox pair is also hidden on the post page"
+    );
 }
 
 #[tokio::test]

@@ -171,7 +171,7 @@ export interface PostFilters {
   sent: string | null; search: string | null; ai: string | null
 }
 export interface PostsPage extends CardsPage {
-  total: number; page_number: number; page_count: number; per_page: number; page_sizes: number[]
+  total: number; archive_total: number; page_number: number; page_count: number; per_page: number; page_sizes: number[]
   default_channel: number | null; grid_url: string; previous_page: string | null; next_page: string | null
   filters: PostFilters; sources: string[]; top_tags: { tag: string; count: number; url: string; active: boolean }[]
   clear_tag_url: string; channels: ChannelChoice[]; states: string[]; setup: boolean; embeddings_enabled: boolean
@@ -218,7 +218,8 @@ export interface PostDelivery {
   url: string | null
 }
 export interface PostDetailPage {
-  open_section: string | null; guest_review: boolean; approval: ApprovalLikelihood | null; post: Post
+  open_section: string | null; guest_review: boolean; approval: ApprovalLikelihood | null
+  duplicates: PostDuplicate[]; post: Post
   source_post_ids?: number[]
   submitter: { tg_id: number; label: string; admin: boolean } | null
   media_total: string; media: Media[]; can_merge: boolean; has_media_tools: boolean
@@ -382,6 +383,7 @@ export interface DuplicatePost {
   id: number; title: string | null; artist: string; source: string; url: string | null; state: string
   queues: { alias: string | null; state: string; channel_id: number }[]
 }
+export interface PostDuplicate extends DuplicatePost { exact: boolean; matches: number }
 export interface DuplicateImage { hash: string; position: number; thumb: boolean }
 export interface RecurringRule {
   blob_hash: string; author_id: number; author_name: string | null; created_at: string; thumb: boolean

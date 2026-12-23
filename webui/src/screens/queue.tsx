@@ -46,9 +46,9 @@ export function Queue({ data }: { data: QueuePage }) {
       data-confirm={`Publish all queued posts to ${channel.title} (${channel.tg_id}) now? This ignores the schedule and daily cap.`}>
       <button className="small" type="submit" disabled={activity.queued === 0 || flushing}>Flush queue</button>
     </ActionForm>
+    <QueueTable channel={channel} activity={activity} items={items} now={now} />
     {entries.length > 0 && <OperationResults title="Publishing activity" id="queue-publish-jobs"
       headingLevel={3} entries={entries} />}
-    <QueueTable channel={channel} activity={activity} items={items} now={now} />
     {items.length > 0 && <p className="hint">
       <b>Order</b> is the scheduler's projected pick order; <b>Est.</b> is when that post would
       go out if nobody interferes, in {channel.tz}. <b>Added</b> is your local time. The order can

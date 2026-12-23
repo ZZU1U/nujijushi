@@ -11,7 +11,7 @@ function details(post: DuplicatePost, label: string) {
   return <>
     <div>
       <p className="hint duplicate-side-label">{label}</p>
-      <h3><PageLink href={text("/posts/", post.id)}>#{post.id}{post.title ? <> · {post.title}</> : null}</PageLink></h3>
+      <h2><PageLink href={text("/posts/", post.id)}>#{post.id}{post.title ? <> · {post.title}</> : null}</PageLink></h2>
       <p>{post.artist} · {post.url ? <><a href={externalUrl(post.url)} target="_blank" rel="noopener noreferrer">{post.source}</a></> : <>{post.source}</>}</p>
       <p><StatusBadge state={post.state} />
         {post.queues.length ? post.queues.map((queue, index) => <Fragment key={listKey(queue, index)}><PageLink className="badge" href={text("/channels/", queue.channel_id, "/queue")}>{queue.alias} · {sentence(queue.state)}</PageLink></Fragment>) : <><span className="hint">No queue or delivery history</span></>}
@@ -71,7 +71,13 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
       </div>} />
     <section className="panel">
       <p className="hint" role="status">Visual checks · {pending} pending · {failed} failed{data.indexing ? ' · indexing now' : ''}</p>
-      {pairs.length === 0 ? <><p className="hint">No duplicate pairs right now.</p></> : null}
+      {failed > 0 && <p className="duplicate-warning" role="alert">
+        <strong>Visual checks are incomplete.</strong> {failed} failed. Exact file matches are complete,
+        but similar-artwork matches may be missing. Use Retry failed checks above.
+      </p>}
+      {pairs.length === 0 ? <p className="hint">
+        {failed > 0 ? 'No duplicate pairs were found among the completed checks yet.' : 'No duplicate pairs right now.'}
+      </p> : null}
       {pairs.map((pair, index, all) => <Fragment key={pair.left.id + ":" + pair.right.id}>
         <article className="panel inset">
           <div className="duplicate-columns">{details(pair.left, 'Post A')}{details(pair.right, 'Post B')}</div>
@@ -86,7 +92,9 @@ export function Duplicates({ data }: { data: DuplicatesPage }) {
             <TextField type="hidden" name="left" value={pair.left.id} />
             <TextField type="hidden" name="right" value={pair.right.id} />
             <button className="ghost" type="submit">Dismiss pair</button>
-            <p className="hint">Dismiss keeps both posts. Open either post to delete or merge it.</p>
+            <p className="hint">Dismiss hides this pair from the inbox and keeps both posts. Matching
+              artwork still counts toward artist-merge suggestions; mark the artists Not similar in
+              Similar artists to rule out a merge.</p>
           </ActionForm>
         </article>
       </Fragment>)}

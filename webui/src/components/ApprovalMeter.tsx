@@ -10,18 +10,25 @@ function approvalHue(score: number) {
     : 42 + (clamped - 50) * (104 / 50))
 }
 
+/** Quiet disclosure wrapper so the full meter is available without dominating the post page. */
+export function ApprovalSignal({ approval }: {
+  approval: ApprovalLikelihood | null | undefined
+}) {
+  if (!approval) return null
+  return <details className="approval-signal" data-approval-signal>
+    <summary>Review signal: <strong>{approval.score}%</strong> likely approved</summary>
+    <ApprovalMeter approval={approval} />
+  </details>
+}
+
 /**
  * Shows the approval-likelihood estimate from recorded manual review decisions.
  * It is informational only: it never changes a post's state or queues it.
- * Cards stay compact and hide the meter until there is enough review history;
- * the post page explains that more decisions are needed.
  */
-export function ApprovalMeter({ approval, compact = false }: {
+export function ApprovalMeter({ approval }: {
   approval: ApprovalLikelihood | null | undefined
-  compact?: boolean
 }) {
   if (!approval) {
-    if (compact) return null
     return <p className="approval-meter approval-empty" data-approval-meter="empty"
       data-approval-source="heuristic">Not enough history yet</p>
   }
@@ -36,7 +43,7 @@ export function ApprovalMeter({ approval, compact = false }: {
     '--approval-hue': approvalHue(approval.score),
     '--approval-fill': approval.score + '%',
   } as CSSProperties
-  return <p className={'approval-meter' + (compact ? ' compact' : '') + (learned ? ' learned' : '')}
+  return <p className={'approval-meter' + (learned ? ' learned' : '')}
     data-approval-meter={approval.score} data-approval-source={source}
     data-model-version={approval.model_version ?? undefined} title={label} style={style}>
     <span className="approval-meter-copy">

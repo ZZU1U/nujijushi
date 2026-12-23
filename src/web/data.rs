@@ -40,6 +40,7 @@ pub(super) struct DashboardPage {
 pub(super) struct PostsPage {
     pub cards: Vec<PostCardView>,
     pub total: i64,
+    pub archive_total: i64,
     pub page_number: i64,
     pub page_count: i64,
     pub per_page: i64,
@@ -64,6 +65,7 @@ pub(super) struct PostDetailPage {
     pub open_section: Option<String>,
     pub guest_review: bool,
     pub approval: Option<ApprovalView>,
+    pub duplicates: Vec<PostDuplicateView>,
     pub post: PostView,
     pub source_post_ids: Vec<i64>,
     pub submitter: Option<SubmitterView>,
@@ -853,4 +855,12 @@ pub(super) struct DuplicatePair {
     pub left: DuplicatePost,
     pub right: DuplicatePost,
     pub matches: Vec<DuplicateMatch>,
+}
+
+#[derive(Serialize)]
+pub(super) struct PostDuplicateView {
+    #[serde(flatten)]
+    pub post: DuplicatePost,
+    pub exact: bool,
+    pub matches: i64,
 }

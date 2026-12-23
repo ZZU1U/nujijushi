@@ -828,8 +828,20 @@ fn filter_sql(dialect: crate::db::sql::Dialect, filter: &PostFilter) -> (String,
     if let Some(search) = &filter.search
         && !search.trim().is_empty()
     {
+        let search = search.trim();
+        let post_id = search
+            .strip_prefix('#')
+            .unwrap_or(search)
+            .trim()
+            .parse::<i64>()
+            .ok();
+        let id_clause = if post_id.is_some() {
+            " OR p.id = ?"
+        } else {
+            ""
+        };
         clauses.push(format!(
-            "(p.title {like} ? {escape} OR p.description {like} ? {escape} OR p.source_id = ?
+            "(p.title {like} ? {escape} OR p.description {like} ? {escape} OR p.source_id = ?{id_clause}
               OR p.author_id IN (SELECT i.author_id FROM artist_identities i
                  JOIN authors rep ON rep.id = i.artist_id
                  LEFT JOIN artist_profiles ap ON ap.author_id = i.artist_id
@@ -839,10 +851,13 @@ fn filter_sql(dialect: crate::db::sql::Dialect, filter: &PostFilter) -> (String,
             like = dialect.like(),
             escape = dialect.like_escape()
         ));
-        let like = format!("%{}%", escape_like(search.trim()));
+        let like = format!("%{}%", escape_like(search));
         values.push(Value::Text(like.clone()));
         values.push(Value::Text(like.clone()));
-        values.push(Value::Text(search.trim().to_string()));
+        values.push(Value::Text(search.to_string()));
+        if let Some(post_id) = post_id {
+            values.push(Value::Integer(post_id));
+        }
         values.extend([
             Value::Text(like.clone()),
             Value::Text(like.clone()),
@@ -1546,6 +1561,46 @@ mod tests {
         let percent = find("50%");
         assert_eq!(percent.len(), 1, "percent is not a wildcard");
         assert_eq!(percent[0].source_id, "4");
+    }
+
+    #[test]
+    fn search_matches_internal_post_id_with_optional_hash_prefix() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.with(|conn| {
+            for (index, title) in ["Alpha", "Beta", "Gamma", "Delta"].into_iter().enumerate() {
+                let mut post = NormalizedPost::new("pixiv", format!("post-{index}"));
+                post.title = Some(title.into());
+                upsert(conn, &post, &[])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let find = |search: &str| {
+            let filter = PostFilter {
+                search: Some(search.into()),
+                ..Default::default()
+            };
+            db.with(|conn| cards(conn, &filter))
+                .unwrap()
+                .into_iter()
+                .map(|card| (card.id, card.title))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(find("2"), [(2, Some("Beta".into()))]);
+        assert_eq!(find("#2"), [(2, Some("Beta".into()))]);
+        assert_eq!(find(" #2 "), [(2, Some("Beta".into()))]);
+        assert!(find("#999").is_empty());
+
+        let (sql, values) = filter_sql(
+            crate::db::sql::Dialect::Sqlite,
+            &PostFilter {
+                search: Some("#42".into()),
+                ..Default::default()
+            },
+        );
+        assert!(sql.contains("p.id = ?"), "{sql}");
+        assert!(values.contains(&Value::Integer(42)));
     }
 
     /// The grid's "not rejected" default is one SQL clause, and an explicit state

@@ -233,6 +233,12 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     apply(filter, false, nextSort)
   }
 
+  function showAllPosts() {
+    window.clearTimeout(searchTimer.current)
+    setSort('newest')
+    apply({ search: '', state: 'all', source: '', nsfw: '', ai: '', sent: 'all', tag: '' }, false, 'newest')
+  }
+
   function edit(name: FilterName, value: string, immediately = false) {
     const next = { ...filter, [name]: value }
     setFilter(next)
@@ -260,11 +266,18 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
   const cards = grid ? [...grid.page.cards, ...grid.appended] : []
   const selected = selection.path === path ? selection.ids : NO_SELECTION
   const selectedTags = [...new Set(filter.tag.split(',').map((tag) => tag.trim()).filter(Boolean))].slice(0, 8)
-  const activeFilters = [filter.state, filter.source, filter.nsfw, filter.ai, filter.sent].filter(Boolean).length
+  const activeFilters = [
+    filter.state !== 'all',
+    filter.source !== '',
+    filter.nsfw !== '',
+    filter.ai !== '',
+    filter.sent !== 'all',
+  ].filter(Boolean).length
   const setup = data?.setup ?? false
   const topId = data?.cards[0]?.id
   const firstPage = data?.page_number === 1
   const recommended = sort === 'recommended'
+  const filtering = Boolean(data && data.total !== data.archive_total)
 
   // Light probe so an import from the bot, a watch, or another tab is visible.
   // Never prepend automatically: it would move cards under the pointer.
@@ -342,7 +355,7 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
     <form className="post-toolbar" data-post-filters="" data-post-sort={recommended ? 'recommended' : 'newest'}
       onSubmit={(event) => { event.preventDefault(); apply(filter) }}>
       <input ref={searchInput} className="post-search-input" name="search" aria-label="Search posts"
-        placeholder="title, description or id"
+        placeholder="title, description, artist or Post #"
         value={filter.search} onChange={(event) => edit('search', event.target.value)} />
       <div className="tag-filter">
         {selectedTags.map((tag) => <span className="tag-chip" key={tag}>
@@ -364,7 +377,9 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
       <button type="button" className="filter-toggle post-sort-toggle" aria-pressed={recommended}
         data-post-sort-toggle="" title={recommended ? 'Switch back to newest first' : 'Rank unreviewed posts by predicted approval likelihood'}
         onClick={toggleRecommended}>Recommended</button>
-      {data && !semanticActive && <span className="hint">{plural(data.total, 'post')}</span>}
+      {data && !semanticActive && <span className="hint" data-post-count="">{data.archive_total === 0 || data.total === data.archive_total
+        ? plural(data.total, 'post')
+        : `${data.total.toLocaleString()} of ${data.archive_total.toLocaleString()} posts`}</span>}
       {canCurate && cards.length > 0 && !setup && !semanticActive && selected.size === 0 && <button type="button" className="small ghost"
         onClick={() => setSelected(new Set(cards.map((card) => card.id)))}>Select all loaded</button>}
       <PageLink className="hint post-duplicates-link" href="/duplicates">Review duplicates</PageLink>
@@ -426,14 +441,14 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
         </label>
       </div>
       <div className="post-filter-actions">
-        <button type="button" className="small ghost" onClick={() => {
-          apply({ ...filter, state: '', source: '', nsfw: '', ai: '', sent: '' })
-        }}>Clear filters</button>
+        <button type="button" className="small ghost" onClick={showAllPosts}>Show all posts</button>
         <button type="button" className="small" onClick={() => setFiltersOpen(false)}>Done</button>
       </div>
     </div>}
     {data && data.top_tags.length > 0 && <details id="posts-tag-menu" className="panel" key={data.filters.tag ?? ''} open={Boolean(data.filters.tag)}>
       <summary>Tags{data.filters.tag && ' · #' + data.filters.tag}</summary>
+      {filtering && <p className="hint tagcloud-hint" role="note">Tag counts are archive-wide totals. Your current
+        search and filters still apply after you choose a tag.</p>}
       <div className="tagcloud">
         {data.top_tags.map((tag) => <PageLink key={tag.tag} href={tag.url} aria-current={tag.active || undefined} className={tag.active ? 'active' : ''}>
           #{tag.tag} <span className="hint">{tag.count}</span>
@@ -468,8 +483,10 @@ export function Posts({ path, snapshots }: { path: string; snapshots: Map<string
           else next.add(card.id)
           setSelected(next)
         }} />)}
-      </div> : <p className="hint">{recommended ? 'No unreviewed posts match these filters.'
-        : <>Nothing here. <PageLink href="/import">Import some artwork</PageLink>.</>}</p>}
+      </div> : data.archive_total === 0
+        ? <p className="hint">Nothing here. <PageLink href="/import">Import some artwork</PageLink>.</p>
+        : <p className="hint">{recommended ? 'No unreviewed posts match these filters.' : 'No posts match your current search and filters.'}
+          {' '}<button type="button" className="small ghost" onClick={showAllPosts}>Show all posts</button></p>}
     </ActionForm>}
     {!semanticActive && grid?.cursor && <div ref={sentinel} data-posts-more="" className="pager">
       <button type="button" disabled={batch === 'loading'} onClick={() => void more()}>Load more</button>

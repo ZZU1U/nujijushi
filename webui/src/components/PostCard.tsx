@@ -1,5 +1,4 @@
 import type { Card } from '../api'
-import { ApprovalMeter } from './ApprovalMeter'
 import { Capsule } from './Capsule'
 import { PageLink } from './PageLink'
 import { artistPath } from '../routes'
@@ -42,16 +41,15 @@ export function PostCard({ card, setup = false, selected = false, select, select
         <span className="post-card-id">Post / #{card.id}</span>
         <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
-      <h3 className="post-card-title">
+      <h2 className="post-card-title">
         <PageLink href={'/posts/' + card.id} aria-label={'Open post #' + card.id}>
           {card.title || 'Post #' + card.id}
         </PageLink>
-      </h3>
+      </h2>
       <div className="post-card-byline">
         {card.artist_id ? <PageLink href={artistPath(card.artist_id)}>{card.artist}</PageLink> : card.artist}
         <span>{card.artist ? '· ' : ''}{card.source}</span>
       </div>
-      <ApprovalMeter approval={card.approval} compact />
       {card.queue_badges.length > 0 && <div className="post-card-delivery">
         {card.queue_badges.map((badge) => <PageLink key={badge.channel_id}
           className={'post-link badge ' + (badge.class === 'sent' ? 'green' : badge.class === 'unknown' ? 'amber' : '')}

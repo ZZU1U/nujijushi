@@ -370,7 +370,7 @@ pub async fn reindex_duplicates(
     Ok(action_result("/settings", message))
 }
 
-fn post_side(
+pub(super) fn post_side(
     conn: &Connection,
     id: i64,
     channels: &[crate::model::Channel],

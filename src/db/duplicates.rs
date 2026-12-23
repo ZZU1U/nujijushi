@@ -378,8 +378,11 @@ pub fn pairs(conn: &Connection, offset: i64) -> Result<Vec<(i64, i64)>> {
              UNION ALL
              SELECT left_post_id, right_post_id, 0 FROM exact
          ) m
+         JOIN posts lp ON lp.id = m.left_post_id
+         JOIN posts rp ON rp.id = m.right_post_id
          WHERE NOT EXISTS (SELECT 1 FROM duplicate_dismissals d
                WHERE d.left_post_id = m.left_post_id AND d.right_post_id = m.right_post_id)
+           AND lp.state <> 'rejected' AND rp.state <> 'rejected'
          GROUP BY m.left_post_id, m.right_post_id
          ORDER BY MIN(m.distance), m.right_post_id DESC, m.left_post_id DESC
           LIMIT ?1 OFFSET ?2",
@@ -391,10 +394,55 @@ pub fn pairs(conn: &Connection, offset: i64) -> Result<Vec<(i64, i64)>> {
     .collect::<Result<_>>()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PostDuplicateGroup {
+    pub post_id: i64,
+    pub exact: bool,
+    pub matches: i64,
+}
+
+/// Matching posts for one post's detail view, including rejected peers so the
+/// page can show their state. Dismissed inbox pairs stay hidden here.
+pub(crate) fn for_post(conn: &Connection, post_id: i64) -> Result<Vec<PostDuplicateGroup>> {
+    let mut stmt = conn.prepare(&format!(
+        "{exact}
+         SELECT other_post_id, MAX(is_exact), COUNT(*)
+         FROM (
+             SELECT right_post_id AS other_post_id, 0 AS is_exact
+             FROM duplicate_matches WHERE left_post_id = ?1
+             UNION ALL
+             SELECT left_post_id AS other_post_id, 0 AS is_exact
+             FROM duplicate_matches WHERE right_post_id = ?1
+             UNION ALL
+             SELECT right_post_id AS other_post_id, 1 AS is_exact
+             FROM exact WHERE left_post_id = ?1
+             UNION ALL
+             SELECT left_post_id AS other_post_id, 1 AS is_exact
+             FROM exact WHERE right_post_id = ?1
+         ) raw
+         WHERE NOT EXISTS (
+             SELECT 1 FROM duplicate_dismissals d
+             WHERE (d.left_post_id = ?1 AND d.right_post_id = raw.other_post_id)
+                OR (d.left_post_id = raw.other_post_id AND d.right_post_id = ?1)
+         )
+         GROUP BY other_post_id
+         ORDER BY is_exact DESC, COUNT(*) DESC, other_post_id DESC",
+        exact = exact_matches(conn),
+    ))?;
+    let rows = stmt.query_map([post_id], |row| {
+        Ok(PostDuplicateGroup {
+            post_id: row.get(0)?,
+            exact: row.get::<_, i64>(1)? != 0,
+            matches: row.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// How many distinct matching post pairs connect each other artist to one of
-/// `account_ids`. Uses the same exact hashes, fingerprints and dismissals as
-/// duplicate review, so a dismissed match or a pair already in this group
-/// never proposes a merge.
+/// `account_ids`. Uses the same exact hashes and fingerprints as duplicate
+/// review. A duplicate-inbox dismissal does not erase this evidence; only an
+/// account already in this artist group is excluded.
 pub(crate) fn artist_match_counts(
     conn: &Connection,
     account_ids: &[i64],
@@ -416,10 +464,7 @@ pub(crate) fn artist_match_counts(
              ) m
              JOIN posts lp ON lp.id = m.left_post_id
              JOIN posts rp ON rp.id = m.right_post_id
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM duplicate_dismissals d
-                 WHERE d.left_post_id = m.left_post_id AND d.right_post_id = m.right_post_id
-             ) AND (
+             WHERE (
                  (lp.author_id IN {list} AND rp.author_id IS NOT NULL
                     AND rp.author_id NOT IN {list})
                  OR (rp.author_id IN {list} AND lp.author_id IS NOT NULL
@@ -444,7 +489,8 @@ pub(crate) fn artist_match_counts(
 
 /// All pairs of distinct artist representatives with live matching artwork,
 /// ordered as `(smaller_artist_id, larger_artist_id, matching_post_pairs)`.
-/// Uses the same exact hashes, fingerprints and dismissals as duplicate review.
+/// Uses the same exact hashes and fingerprints as duplicate review, including
+/// pairs dismissed from the duplicate inbox.
 pub(crate) fn artist_match_pairs(conn: &Connection) -> Result<Vec<(i64, i64, i64)>> {
     let sql = format!(
         "{exact}
@@ -466,10 +512,6 @@ pub(crate) fn artist_match_pairs(conn: &Connection) -> Result<Vec<(i64, i64, i64
              WHERE lp.author_id IS NOT NULL AND rp.author_id IS NOT NULL
                AND lp.author_id <> rp.author_id
                AND li.artist_id <> ri.artist_id
-               AND NOT EXISTS (
-                   SELECT 1 FROM duplicate_dismissals d
-                   WHERE d.left_post_id = m.left_post_id AND d.right_post_id = m.right_post_id
-               )
          ) pairs
          GROUP BY pair_left, pair_right
          ORDER BY pair_left, pair_right",
@@ -851,17 +893,84 @@ mod tests {
             // across the group boundary). Their shared image within the group
             // is ignored, and the fingerprint row repeats the exact match
             // between posts 1 and 3 without double counting it.
-            assert_eq!(artist_match_counts(conn, &[1, 2])?, [(3, 2)]);
+            let mut counts = artist_match_counts(conn, &[1, 2])?;
+            counts.sort_unstable();
+            assert_eq!(
+                counts,
+                [(3, 2), (4, 1)],
+                "dismissing the 6-7 pair hides it from the inbox, not from merge evidence"
+            );
             // From the solo artist's side the whole first group is one artist.
-            assert_eq!(artist_match_counts(conn, &[3])?, [(1, 2)]);
-            // No other artist shares anything with the unrelated or anonymous
-            // accounts, and a dismissed fingerprint pair stays dismissed.
-            assert!(artist_match_counts(conn, &[4])?.is_empty());
+            let mut counts = artist_match_counts(conn, &[3])?;
+            counts.sort_unstable();
+            assert_eq!(counts, [(1, 2)]);
+            // The dismissed pair 6-7 still links artist 4 to the first group.
+            let mut counts = artist_match_counts(conn, &[4])?;
+            counts.sort_unstable();
+            assert_eq!(counts, [(1, 1)]);
+            // No other artist shares anything with the unrelated account.
             assert!(artist_match_counts(conn, &[5])?.is_empty());
             assert!(artist_match_counts(conn, &[])?.is_empty());
             // An authorless post is never suggested as another artist.
             conn.execute("UPDATE posts SET author_id = NULL WHERE id = 3", [])?;
-            assert!(artist_match_counts(conn, &[1, 2])?.is_empty());
+            let mut counts = artist_match_counts(conn, &[1, 2])?;
+            counts.sort_unstable();
+            assert_eq!(counts, [(4, 1)]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn rejected_posts_leave_the_inbox_but_keep_matching_artwork_evidence() {
+        let db = fixture(
+            "INSERT INTO authors (id, source, source_id, created_at) VALUES
+                 (1, 'pixiv', 'a', ''), (2, 'twitter', 'b', '');
+             INSERT INTO posts (id, source, source_id, author_id, imported_at, updated_at) VALUES
+                 (1, 'pixiv', 'p1', 1, '', ''), (2, 'twitter', 'p2', 2, '', '');
+             INSERT INTO blobs (hash, ext, bytes, created_at) VALUES ('shared', 'png', 1, '');
+             INSERT INTO media (id, post_id, ordinal, blob_hash) VALUES
+                 (1, 1, 0, 'shared'), (2, 2, 0, 'shared');",
+        );
+        db.with(|conn| {
+            assert_eq!(pairs(conn, 0)?, [(1, 2)]);
+            assert_eq!(
+                for_post(conn, 1)?,
+                [PostDuplicateGroup {
+                    post_id: 2,
+                    exact: true,
+                    matches: 1,
+                }]
+            );
+            conn.execute("UPDATE posts SET state = 'rejected' WHERE id = 2", [])?;
+            assert!(
+                pairs(conn, 0)?.is_empty(),
+                "a rejected post resolves the pair in the duplicate inbox"
+            );
+            assert_eq!(
+                for_post(conn, 1)?[0].post_id,
+                2,
+                "the post page still shows the rejected duplicate for context"
+            );
+            let mut counts = artist_match_counts(conn, &[1])?;
+            counts.sort_unstable();
+            assert_eq!(
+                counts,
+                [(2, 1)],
+                "rejecting the duplicate does not erase matching-artwork merge evidence"
+            );
+            conn.execute(
+                "INSERT INTO duplicate_dismissals (left_post_id, right_post_id) VALUES (1, 2)",
+                [],
+            )?;
+            assert!(for_post(conn, 1)?.is_empty());
+            let mut counts = artist_match_counts(conn, &[1])?;
+            counts.sort_unstable();
+            assert_eq!(
+                counts,
+                [(2, 1)],
+                "dismissing the pair still leaves merge evidence intact"
+            );
             Ok(())
         })
         .unwrap();

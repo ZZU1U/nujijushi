@@ -1036,11 +1036,12 @@ async fn posts_page(
         query.state = Some(PostState::New.as_str().to_string());
     }
     let filter = grid_filter(&query, per_page);
-    let (cards, mut decorations, scores, total, page, page_count, next_cursor) = app
+    let (cards, mut decorations, scores, total, archive_total, page, page_count, next_cursor) = app
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
             let total = post_db::count_cards(&tx, &filter)?;
+            let archive_total = post_db::count(&tx, None)?;
             let page_count = (total.saturating_add(per_page - 1) / per_page).max(1);
             let page = requested_page.clamp(1, page_count);
             let (cards, next, scores) = match sort {
@@ -1075,7 +1076,16 @@ async fn posts_page(
             };
             let decorations = grid_decorations(&tx, &cards)?;
             tx.commit()?;
-            Ok((cards, decorations, scores, total, page, page_count, next))
+            Ok((
+                cards,
+                decorations,
+                scores,
+                total,
+                archive_total,
+                page,
+                page_count,
+                next,
+            ))
         })
         .await?;
     let active_tags = query
@@ -1106,6 +1116,7 @@ async fn posts_page(
     Ok(Json(PostsPage {
         cards,
         total,
+        archive_total,
         page_number: page,
         page_count,
         per_page,
@@ -2930,6 +2941,7 @@ async fn post_page(
         outgoing,
         source_post_ids,
         approval,
+        duplicates,
         rating_suggestion,
         rating_job,
     ) = app
@@ -2938,6 +2950,15 @@ async fn post_page(
             let post = post_db::get(conn, id)?;
             let approval =
                 crate::db::approval_models::score_post(conn, id)?.map(ApprovalView::from);
+            let duplicate_channels = channel_db::list(conn)?;
+            let mut duplicates = Vec::new();
+            for group in crate::db::duplicates::for_post(conn, id)? {
+                duplicates.push(PostDuplicateView {
+                    post: super::curation::post_side(conn, group.post_id, &duplicate_channels)?,
+                    exact: group.exact,
+                    matches: group.matches,
+                });
+            }
             let tag_review = if suggestions_enabled {
                 crate::db::tag_suggestions::review(conn, &post)?
             } else {
@@ -2976,6 +2997,7 @@ async fn post_page(
                 crate::db::media_merges::outgoing(conn, post.clone())?,
                 crate::db::source_posts::for_saved_post(conn, id)?,
                 approval,
+                duplicates,
                 rating_suggestion,
                 rating_job,
             ))
@@ -3211,6 +3233,7 @@ async fn post_page(
         open_section: query.section,
         guest_review,
         approval,
+        duplicates,
         source_post_ids,
         post: PostView {
             id: post.id,

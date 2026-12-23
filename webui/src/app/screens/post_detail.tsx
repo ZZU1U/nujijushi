@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api, friendly, type PostDeletePage, type PostDetailPage } from '../../api'
 import { AiGeneratedBadge, AiGeneratedControls } from '../../components/AiGenerated'
-import { ApprovalMeter } from '../../components/ApprovalMeter'
+import { ApprovalSignal } from '../../components/ApprovalMeter'
 import { ArtistTags } from '../../components/ArtistTags'
 import { Badge } from '../../components/Badge'
 import { ClearedArtwork } from '../../components/ClearedArtwork'
@@ -38,7 +38,7 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
         <span className="hint">#{post.id} · {post.source}</span>
       </div>
       <PostSource post={post} mobile />
-      <ApprovalMeter approval={data.approval} />
+      <ApprovalSignal approval={data.approval} />
       {data.guest_review && <p className="hint">Submitted through Telegram by a guest; review before queuing.</p>}
     </header>
 
@@ -104,6 +104,23 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
         })}
       </div>}
     </section>
+
+    {data.duplicates.length > 0 && <section className="app-panel" aria-labelledby="app-post-duplicates">
+      <h2 id="app-post-duplicates">Possible duplicates</h2>
+      <div className="app-list">
+        {data.duplicates.map((duplicate) => <AppLink key={duplicate.id}
+          className="app-duplicate" to={'/posts/' + duplicate.id}
+          aria-label={'Open matching post #' + duplicate.id}>
+          <div className="app-row">
+            <strong>Post #{duplicate.id}</strong>
+            <StatusBadge state={duplicate.state} />
+          </div>
+          {duplicate.title && <span>{duplicate.title}</span>}
+          <span className="hint">{duplicate.artist} · {duplicate.exact ? 'Exact file' : 'Visually similar'}{duplicate.matches > 1 ? ` · ${duplicate.matches} matching pairs` : ''}</span>
+        </AppLink>)}
+      </div>
+      <p className="hint">Review duplicate pairs in the desktop Duplicate artwork screen.</p>
+    </section>}
 
     <section className="app-panel">
       <h2>Details</h2>

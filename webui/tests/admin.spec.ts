@@ -248,8 +248,7 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     await expect(card).toBeVisible()
     await expect(card.locator('[data-approval-meter]')).toHaveCount(0)
     await page.goto(url + '/posts/' + id)
-    await expect(page.locator('.post-heading .approval-meter')).toHaveText('Not enough history yet')
-    await expect(page.locator('.post-heading .approval-meter')).toHaveAttribute('data-approval-source', 'heuristic')
+    await expect(page.locator('.post-heading .approval-signal')).toHaveCount(0)
 
     const db = new DatabaseSync(dbPath)
     try {
@@ -266,7 +265,10 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     }
 
     await page.reload()
-    const meter = page.locator('.post-heading .approval-meter')
+    const signal = page.locator('.post-heading .approval-signal')
+    await expect(signal.locator('summary')).toHaveText('Review signal: 50% likely approved')
+    await signal.locator('summary').click()
+    const meter = signal.locator('.approval-meter')
     await expect(meter)
       .toHaveText('Approval likelihood 50% · based on 10 decisions')
     await expect(meter).toHaveAttribute('data-approval-source', 'heuristic')
@@ -287,11 +289,8 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     expect(midpoint.ratio).toBeCloseTo(0.5, 1)
     expect(midpoint.accent).toBe(midpoint.chip)
     await page.goto(url + '/posts?state=all&search=Approval+history')
-    const cardMeter = page.locator(`[data-post-card="${id}"] .approval-meter`)
-    await expect(cardMeter).toHaveText('Approval likelihood 50% · based on 10 decisions')
-    await expect(cardMeter).toHaveAttribute('data-approval-source', 'heuristic')
-    await expect(cardMeter.locator('.approval-meter-track')).toBeVisible()
-    expect(await meterStyle(cardMeter)).toMatchObject({ hue: 42, fill: '50%' })
+    await expect(card).toBeVisible()
+    await expect(card.locator('.approval-meter, .approval-signal')).toHaveCount(0)
 
     const addDecisions = (decision: 'approved' | 'rejected', count: number) => {
       const db = new DatabaseSync(dbPath)
@@ -308,6 +307,7 @@ test('approval likelihood meter appears once review history is sufficient', asyn
     }
     addDecisions('rejected', 15)
     await page.goto(url + '/posts/' + id)
+    await signal.locator('summary').click()
     await expect.poll(async () => Number(await meter.getAttribute('data-approval-meter'))).toBeLessThan(50)
     const low = await meterStyle(meter)
     expect(low.hue).toBeLessThan(42)
@@ -316,6 +316,7 @@ test('approval likelihood meter appears once review history is sufficient', asyn
 
     addDecisions('approved', 30)
     await page.reload()
+    await signal.locator('summary').click()
     await expect.poll(async () => Number(await meter.getAttribute('data-approval-meter'))).toBeGreaterThan(50)
     const high = await meterStyle(meter)
     expect(high.hue).toBeGreaterThan(42)
@@ -345,7 +346,10 @@ test('learned approval meter names its model version and keeps the colored scale
     return route.fulfill({ response, json: { ...data, cards } })
   })
   await signIn(page, '/posts/1')
-  const meter = page.locator('.post-heading .approval-meter')
+  const signal = page.locator('.post-heading .approval-signal')
+  await expect(signal.locator('summary')).toHaveText('Review signal: 82% likely approved')
+  await signal.locator('summary').click()
+  const meter = signal.locator('.approval-meter')
   await expect(meter)
     .toHaveText('Approval likelihood 82% · learned model approval-v7 · based on 70 decisions')
   await expect(meter).toHaveAttribute('data-approval-source', 'learned')
@@ -369,12 +373,9 @@ test('learned approval meter names its model version and keeps the colored scale
   expect(style.ratio).toBeCloseTo(0.82, 1)
 
   await page.goto(base + '/posts?state=all')
-  const cardMeter = page.locator('[data-post-card] .approval-meter').first()
-  await expect(cardMeter)
-    .toHaveText('Approval likelihood 82% · learned model approval-v7 · based on 70 decisions')
-  await expect(cardMeter).toHaveAttribute('data-approval-source', 'learned')
-  await expect(cardMeter.locator('.approval-meter-track')).toBeVisible()
-  expect(await meterStyle(cardMeter)).toMatchObject({ hue: 109, fill: '82%' })
+  const card = page.locator('[data-post-card]').first()
+  await expect(card).toBeVisible()
+  await expect(card.locator('.approval-meter, .approval-signal')).toHaveCount(0)
 })
 
 test('Recommended sort control preserves filters and pagination without changing default order', async ({ page }) => {
@@ -464,6 +465,49 @@ test('Recommended sort control preserves filters and pagination without changing
   await expect.poll(titles).toEqual(cards.map((card) => card.title))
 })
 
+test('Posts count and Show all make the default filters explicit', async ({ page }) => {
+  const sent = mockCard(3617, 'Older pending post')
+  const pending = mockCard(3716, 'Newer pending post')
+  await page.route(/\/api\/v1\/posts\/new(?:\?.*)?$/, (route) => route.fulfill({ json: { count: 0 } }))
+  await page.route(/\/api\/v1\/posts(?:\?.*)?$/, (route) => {
+    const url = new URL(route.request().url())
+    const search = url.searchParams.get('search') ?? ''
+    const all = url.searchParams.get('state') === 'all' && url.searchParams.get('sent') === 'all'
+    let cards = all ? [sent, pending] : [pending]
+    let archive = 2
+    if (search) {
+      cards = [sent, pending].filter((card) => String(card.id) === search.replace(/^#/, ''))
+      archive = 2
+    }
+    return route.fulfill({
+      json: postsFixture(cards, { total: cards.length, archive_total: all ? 2 : archive }),
+    })
+  })
+
+  await signIn(page, '/posts')
+  await expect(page.locator('[data-post-card]')).toHaveCount(1)
+  await expect(page.locator('[data-post-count]')).toHaveText('1 of 2 posts')
+  await expect(page.getByRole('button', { name: 'Filters · 2' })).toBeVisible()
+
+  const search = page.getByRole('textbox', { name: 'Search posts' })
+  await search.fill('3617')
+  await expect(page).toHaveURL(/search=3617/)
+  await expect(page.locator('[data-post-card="3617"]')).toBeVisible()
+  await expect(page.locator('[data-post-count]')).toHaveText('1 of 2 posts')
+
+  await search.fill('9999')
+  await expect(page).toHaveURL(/search=9999/)
+  await expect(page.getByText('1 of 2 posts')).toHaveCount(0)
+  await expect(page.getByText('No posts match your current search and filters.')).toBeVisible()
+  await page.getByRole('button', { name: 'Show all posts' }).click()
+  await expect(page).toHaveURL(/state=all/)
+  await expect(page).toHaveURL(/sent=all/)
+  await expect(page).not.toHaveURL(/search=/)
+  await expect(page.locator('[data-post-card]')).toHaveCount(2)
+  await expect(page.locator('[data-post-count]')).toHaveText('2 posts')
+  await expect(page.getByRole('button', { name: 'Filters', exact: true })).toBeVisible()
+})
+
 test('approval model retrains from Settings and ranks Recommended posts', async ({ page }) => {
   const home = join(directory, 'approval-model-admin')
   const env = { ...archiveEnv, NUJIJUSHI_HOME: home }
@@ -549,7 +593,10 @@ test('approval model retrains from Settings and ranks Recommended posts', async 
 
     const highId = ids.get('Unreviewed landscape A')!
     await page.goto(url + '/posts/' + highId)
-    const meter = page.locator('.post-heading .approval-meter')
+    const signal = page.locator('.post-heading .approval-signal')
+    await expect(signal.locator('summary')).toContainText('Review signal:')
+    await signal.locator('summary').click()
+    const meter = signal.locator('.approval-meter')
     await expect(meter).toHaveAttribute('data-approval-source', 'learned')
     await expect(meter).toHaveAttribute('data-model-version', version)
     await expect(meter).toContainText('learned model ' + version)
@@ -566,9 +613,9 @@ test('approval model retrains from Settings and ranks Recommended posts', async 
     expect(style.fill).toBe((await meter.getAttribute('data-approval-meter')) + '%')
 
     await page.goto(url + '/posts?state=all&search=' + encodeURIComponent('Unreviewed landscape A'))
-    const cardMeter = page.locator(`[data-post-card="${highId}"] .approval-meter`)
-    await expect(cardMeter).toHaveAttribute('data-approval-source', 'learned')
-    await expect(cardMeter).toContainText('learned model ' + version)
+    const learnedCard = page.locator(`[data-post-card="${highId}"]`)
+    await expect(learnedCard).toBeVisible()
+    await expect(learnedCard.locator('.approval-meter, .approval-signal')).toHaveCount(0)
 
     await page.goto(url + '/posts?search=' + encodeURIComponent('Unreviewed') + '&source=local')
     const grid = page.locator('[data-post-card]')
@@ -3746,15 +3793,45 @@ test('duplicate review shows same-source exact matches and retries failed visual
   const pair = page.locator('article').filter({ has: page.getByRole('link', { name: '#' + first + ' · Duplicate review first' }) })
     .filter({ has: page.getByRole('link', { name: '#' + second + ' · Duplicate review second' }) })
   await expect(pair.getByText('Exact file', { exact: true })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('Visual checks are incomplete.')
+  await expect(page.getByRole('alert')).toContainText('2 failed')
   await page.getByRole('button', { name: 'Retry failed checks' }).click()
   await expect(page.getByText('Failed visual checks queued for retry')).toBeVisible()
   await expect(status).toContainText('0 failed')
+  await expect(page.getByRole('alert')).toHaveCount(0)
   await expect.poll(async () => {
     const response = await page.request.get(base + '/api/v1/duplicates')
     return (await response.json()).pending
   }).toBe(0)
   await page.getByRole('button', { name: 'Refresh matches' }).click()
   await expect(status).toContainText('0 pending')
+
+  const setState = (id: number, state: string) => {
+    const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+    try {
+      db.exec('PRAGMA busy_timeout=5000')
+      db.prepare('UPDATE posts SET state = ? WHERE id = ?').run(state, id)
+    } finally {
+      db.close()
+    }
+  }
+  setState(second, 'rejected')
+  await page.getByRole('button', { name: 'Refresh matches' }).click()
+  await expect(pair).toHaveCount(0)
+  await page.goto(base + '/posts/' + first)
+  const duplicates = page.locator('.post-duplicates')
+  await expect(duplicates.getByRole('heading', { name: 'Possible duplicates' })).toBeVisible()
+  await expect(duplicates).toContainText('Duplicate review second')
+  await expect(duplicates).toContainText('Exact file')
+  await expect(duplicates).toContainText('Rejected')
+  setState(second, 'new')
+  await page.goto(base + '/duplicates')
+  await expect(pair).toBeVisible()
+  await pair.getByRole('button', { name: 'Dismiss pair' }).click()
+  await expect(page.getByText('Pair dismissed', { exact: true })).toBeVisible()
+  await expect(pair).toHaveCount(0)
+  await page.goto(base + '/posts/' + first)
+  await expect(page.getByRole('heading', { name: 'Possible duplicates' })).toHaveCount(0)
 })
 
 test('recurring media rules hide a repeated artist image and can be removed', async ({ page }) => {
@@ -4050,7 +4127,7 @@ function mockCard(id: number, title: string, approval: ApprovalLikelihood | null
 
 function postsFixture(cards: Card[], overrides: Partial<PostsPage> = {}): PostsPage {
   return {
-    cards, next_cursor: null, total: cards.length, page_number: 1, page_count: 1,
+    cards, next_cursor: null, total: cards.length, archive_total: cards.length, page_number: 1, page_count: 1,
     per_page: 24, page_sizes: [24, 48, 96], default_channel: null, grid_url: '/posts',
     previous_page: null, next_page: null,
     filters: { state: null, source: null, tag: null, nsfw: null, sent: null, search: null, ai: null },

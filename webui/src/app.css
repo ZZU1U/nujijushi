@@ -10,7 +10,7 @@
   --muted: #5d6a79;
   --accent: #0369a1;
   --accent-2: #6d28d9;
-  --ok: #15803d;
+  --ok: #166534;
   --err: #b91c1c;
   --approval-saturation: 72%;
   --approval-ink-lightness: 36%;
@@ -40,7 +40,7 @@
     --muted: #5d6a79;
     --accent: #0369a1;
     --accent-2: #6d28d9;
-    --ok: #15803d;
+    --ok: #166534;
     --err: #b91c1c;
     --approval-saturation: 72%;
     --approval-ink-lightness: 36%;
@@ -197,6 +197,21 @@ body.app-body .squish-switch:focus-visible {
 .app-list {
   display: grid;
   gap: .55rem;
+}
+
+.app-duplicate {
+  display: grid;
+  gap: .3rem;
+  padding: .7rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--panel-2);
+}
+
+.app-duplicate:hover {
+  text-decoration: none;
+  border-color: var(--accent);
 }
 
 .app-channel {

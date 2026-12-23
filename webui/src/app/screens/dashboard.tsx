@@ -26,6 +26,7 @@ export function Dashboard({ data }: { data: DashboardPage }) {
     }
   }, [refresh])
   return <div className="app-stack">
+    <h1 className="visually-hidden">Home</h1>
     {setup && <section className="app-panel app-setup">
       <h2>First run</h2>
       <p className="hint">{setup.next ? setup.next.detail : 'Everything is configured.'}</p>
