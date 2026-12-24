@@ -114,9 +114,9 @@
 .table-scroll table.dashboard-jobs .job-result-text > [data-role="message"] {
   display: block;
   max-inline-size: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Wrap instead of ellipsizing: a clipped "0 skipp…" loses the one number
+     the operator is scanning for, and long messages are rare enough that a
+     second line costs less than the information. */
 }
 
 /* Import jobs put the retry button beside the result. The message shrinks,
