@@ -13,35 +13,141 @@
 
 :root {
   --post-grid-min: 260px;
-  --bg: #0b0d10;
-  --panel: #14181d;
-  --panel-2: #1b2027;
-  --line: #262d36;
-  --text: #e8edf3;
-  --muted: #8b97a6;
-  --accent: #7dd3fc;
-  --accent-2: #a78bfa;
-  --ok: #4ade80;
-  --err: #f87171;
-  /* Control, media and status-derivative tokens. The admin paper theme and the
-     app light theme re-point these; keep every control colour going through
-     them so one theme cannot leak a dark field into a light surface. */
-  --field: #0f1318;
-  --field-line: #33414f;
-  --on-accent: #06202b;
-  --media-bg: #0f1318;
-  --corner-bg: #2a0f13;
-  --err-soft: #1a1113;
-  --approval-saturation: 70%;
-  --approval-ink-lightness: 64%;
-  --danger-bg: #7f1d1d;
-  --on-danger: #fee2e2;
-  --ok-line: #14532d;
-  --err-line: #7f1d1d;
-  --amber: #fbbf24;
-  --amber-line: #78350f;
-  --radius: 10px;
+
+  /* The shared warm-paper palette: one source for the admin and the mobile
+     app, which load this first and add only their layout tokens (radii) on
+     top. The Telegram WebView pins a scheme with [data-theme]; every other
+     browser follows prefers-color-scheme. */
+  color-scheme: light;
+  --bg: #f7f1e6;
+  --panel: #fbf7ef;
+  --panel-2: #efe6d7;
+  --field: #fffdf8;
+  --line: #c7b8a3;
+  --line-soft: #e3d8c8;
+  --text: #332921;
+  --muted: #594a3d;
+  --accent: #69452f;
+  --accent-2: #b08a5a;
+  --on-accent: #fff7ea;
+  --ok: #47632a;
+  --err: #9d3c32;
+  --amber: #8a5a1f;
+  --approval-saturation: 72%;
+  --approval-ink-lightness: 34%;
+  --err-soft: #f7e9e2;
+  --ok-soft: #eef1e4;
+  /* Watched-feed provider labels: dark enough to read on warm paper. */
+  --source-pixiv: #1d4ed8;
+  --source-fanbox: #a21caf;
+  --source-patreon: #be123c;
+  --source-pawchive: #b45309;
+  --source-twitter: #334155;
+  --source-bluesky: #0e7490;
+  --source-danbooru: #15803d;
+  --source-gelbooru: #854d0e;
+  --source-other: #594a3d;
+  --overlay: rgba(247, 241, 230, .9);
+  --shadow: rgba(51, 41, 33, .14);
+  --field-line: var(--line);
+  --media-bg: var(--panel-2);
+  --corner-bg: rgba(51, 41, 33, .72);
+  --danger-bg: var(--err);
+  --on-danger: var(--on-accent);
+  --ok-line: color-mix(in srgb, var(--ok) 35%, var(--line));
+  --err-line: color-mix(in srgb, var(--err) 35%, var(--line));
+  --amber-line: color-mix(in srgb, var(--amber) 35%, var(--line));
+  /* A control boundary, distinct from the decorative panel line. It clears
+     3:1 on the paper in both schemes. */
+  --control-line: #8a7860;
+  --font-serif: "Geist Serif", "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* The same paper at night. [data-theme="light"] opts out of the media query;
+   [data-theme="dark"] pins the night paper against a light system. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #1b1712;
+    --panel: #221e18;
+    --panel-2: #2a251d;
+    --field: #241f18;
+    --line: #3e3629;
+    --line-soft: #322b21;
+    --text: #ece3d3;
+    --muted: #b0a08a;
+    --accent: #d9b184;
+    --accent-2: #c08f5e;
+    --on-accent: #1b1712;
+    --ok: #a7c584;
+    --err: #e69a8d;
+    --amber: #d9a85f;
+    --approval-saturation: 72%;
+    --approval-ink-lightness: 68%;
+    --err-soft: #3a241f;
+    --ok-soft: #242d1c;
+    /* The same provider hues, brightened for the dark paper surface. */
+    --source-pixiv: #8ab4f8;
+    --source-fanbox: #f0a6ce;
+    --source-patreon: #ffa2b6;
+    --source-pawchive: #e8a35e;
+    --source-twitter: #c3ccd8;
+    --source-bluesky: #67e8f9;
+    --source-danbooru: #82d9a5;
+    --source-gelbooru: #ddc25f;
+    --source-other: #c0b19c;
+    --overlay: rgba(27, 23, 18, .88);
+    --shadow: rgba(0, 0, 0, .5);
+    --field-line: var(--line);
+    --media-bg: var(--panel-2);
+    --corner-bg: rgba(0, 0, 0, .55);
+    --danger-bg: var(--err);
+    --on-danger: var(--on-accent);
+    --ok-line: color-mix(in srgb, var(--ok) 35%, var(--line));
+    --err-line: color-mix(in srgb, var(--err) 35%, var(--line));
+    --amber-line: color-mix(in srgb, var(--amber) 35%, var(--line));
+    --control-line: #7a6b56;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1b1712;
+  --panel: #221e18;
+  --panel-2: #2a251d;
+  --field: #241f18;
+  --line: #3e3629;
+  --line-soft: #322b21;
+  --text: #ece3d3;
+  --muted: #b0a08a;
+  --accent: #d9b184;
+  --accent-2: #c08f5e;
+  --on-accent: #1b1712;
+  --ok: #a7c584;
+  --err: #e69a8d;
+  --amber: #d9a85f;
+  --err-soft: #3a241f;
+  --ok-soft: #242d1c;
+  --source-pixiv: #8ab4f8;
+  --source-fanbox: #f0a6ce;
+  --source-patreon: #ffa2b6;
+  --source-pawchive: #e8a35e;
+  --source-twitter: #c3ccd8;
+  --source-bluesky: #67e8f9;
+  --source-danbooru: #82d9a5;
+  --source-gelbooru: #ddc25f;
+  --source-other: #c0b19c;
+  --overlay: rgba(27, 23, 18, .88);
+  --shadow: rgba(0, 0, 0, .5);
+  --field-line: var(--line);
+  --media-bg: var(--panel-2);
+  --corner-bg: rgba(0, 0, 0, .55);
+  --ok-line: color-mix(in srgb, var(--ok) 35%, var(--line));
+  --err-line: color-mix(in srgb, var(--err) 35%, var(--line));
+  --amber-line: color-mix(in srgb, var(--amber) 35%, var(--line));
+  --control-line: #7a6b56;
 }
 
 * { box-sizing: border-box; }
@@ -127,7 +233,7 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
 .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1rem; }
 .stat .num { display: block; font-size: 1.6rem; font-weight: 600; }
 .stat .lbl { color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; }
-.stat.warn { border-color: #92400e; }
+.stat.warn { border-color: var(--amber-line); }
 .stat[data-bump] .num { animation: stat-updated 420ms cubic-bezier(.2, .7, .2, 1); }
 @keyframes stat-updated {
   0% { transform: translateY(.05rem) scale(1.035); filter: drop-shadow(0 0 .55rem color-mix(in srgb, var(--accent) 38%, transparent)); }
@@ -160,7 +266,7 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
   color: var(--muted);
   font-size: .78rem;
 }
-.settings-nav a:hover { color: var(--text); border-color: #3b4a5a; text-decoration: none; }
+.settings-nav a:hover { color: var(--text); border-color: var(--control-line); text-decoration: none; }
 .settings-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 0 1.1rem; }
 .settings-section { scroll-margin-top: 4.5rem; }
 .settings-subsection h3 { margin: 0 0 .2rem; font-size: .9rem; font-weight: 600; }
@@ -228,7 +334,7 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
 
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; color: var(--muted); font-weight: 500; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; padding: .4rem .5rem; border-bottom: 1px solid var(--line); }
-td { padding: .5rem; border-bottom: 1px solid #1c2229; vertical-align: top; font-family: var(--font-mono); }
+td { padding: .5rem; border-bottom: 1px solid var(--line-soft); vertical-align: top; font-family: var(--font-mono); }
 tr:last-child td { border-bottom: 0; }
 table.compact td { padding: .3rem .5rem; font-size: .9rem; }
 .job-table { min-width: 40rem; }
@@ -471,7 +577,7 @@ label > :is(select, textarea, input:not([type="checkbox"], [type="radio"])) {
 .new-posts {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: .5rem 1rem; margin-bottom: .75rem; padding: .55rem .8rem;
-  background: var(--panel-2); border: 1px solid #2b5a70; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 8px;
 }
 .new-posts-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .new-posts b { color: var(--accent); }

@@ -24,29 +24,6 @@
   font-display: swap;
 }
 
-:root {
-  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-serif: "Geist Serif", "Iowan Old Style", "Palatino Linotype", Palatino,
-    "Book Antiqua", Georgia, serif;
-  /* A control boundary, distinct from the decorative panel line. The admin
-     paper themes re-point it below; it clears 3:1 in both. */
-  --control-line: #8a7860;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --control-line: #7a6b56;
-  }
-}
-
-:root[data-theme="dark"] {
-  --control-line: #7a6b56;
-}
-
-:root[data-theme="light"] {
-  --control-line: #8a7860;
-}
-
 body {
   font-family: var(--font-sans);
 }
