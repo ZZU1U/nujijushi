@@ -51,6 +51,9 @@ export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
   const [saving, setSaving] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [error, setError] = useState('')
+  // The merge arms on the first press and runs on the second, in place of a
+  // browser dialog; the consequence text renders beside the button.
+  const [armedMerge, setArmedMerge] = useState<{ id: number; text: string } | null>(null)
 
   useEffect(() => () => controller.current?.abort(), [])
 
@@ -138,7 +141,12 @@ export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
     const description = candidates.length === 1
       ? `Merge ${candidates[0].name} into ${group.keeper.name}?`
       : `Merge ${candidates.length} artists into ${group.keeper.name}?`
-    if (!window.confirm(`${description} ${plural(accounts, 'account')} will be linked under ${group.keeper.name}, which keeps its profile and tags. Posts, queues and watched feeds stay in place; accounts can be unlinked later.`)) return
+    if (armedMerge?.id !== group.keeper.id) {
+      const hint = `${description} ${plural(accounts, 'account')} will be linked under ${group.keeper.name}, which keeps its profile and tags. Posts, queues and watched feeds stay in place; accounts can be unlinked later.`
+      setArmedMerge({ id: group.keeper.id, text: hint })
+      return
+    }
+    setArmedMerge(null)
     savingRef.current = true
     setSaving(true)
     setError('')
@@ -278,7 +286,11 @@ export function ArtistMergeReview({ mobile = false }: { mobile?: boolean }) {
                   <span className="hint">{chosen.length === 0
                     ? 'Select at least one suggestion to merge.'
                     : `${plural(chosen.length, 'artist')} selected · ${plural(chosenAccounts, 'account')} after merging`}</span>
+                  {armedMerge?.id === group.keeper.id && <p className="hint" role="alert">
+                    Press again to confirm — {armedMerge.text}
+                  </p>}
                   <button type="button" className="small" disabled={saving || chosen.length === 0 || loading}
+                    data-armed={armedMerge?.id === group.keeper.id || undefined}
                     onClick={() => { void mergeSelected(group) }}>
                     {allSelected ? 'Merge all' : 'Merge selected'} ({chosen.length})
                   </button>

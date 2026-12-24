@@ -113,6 +113,13 @@ textarea:focus-visible {
   outline-offset: 1px;
 }
 
+/* A confirmed action is armed on the first press: the warning renders in
+   the form's own feedback line and the pressed button marks itself. */
+[data-armed] {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+
 /* Reduced motion: no transitions, spinners, springs or smooth scrolling. */
 @media (prefers-reduced-motion: reduce) {
   html {

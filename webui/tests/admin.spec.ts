@@ -801,7 +801,8 @@ test('artist accounts group Pixiv and FANBOX artwork without changing attributio
     await expect(pixiv).toBeVisible()
     await expect(fanbox).toBeVisible()
     const fanboxAccount = page.locator('[data-artist-account]').filter({ hasText: 'grouped-fanbox' })
-    page.once('dialog', (dialog) => void dialog.accept())
+    await fanboxAccount.getByRole('button', { name: 'Unlink', exact: true }).click()
+    // Confirmed actions arm on the first press and run on the second.
     await fanboxAccount.getByRole('button', { name: 'Unlink', exact: true }).click()
     await expect(pixiv).toHaveCount(0)
     await expect(fanbox).toBeVisible()
@@ -902,10 +903,9 @@ test('an artist page merges a suggested same-name artist from its menu', async (
     await expect(candidate).toHaveCount(1)
     await expect(candidate).toContainText('Same name')
     await expect(candidate).toContainText('FANBOX')
-    page.once('dialog', (dialog) => {
-      expect(dialog.message()).toContain('Merge Merge Twin into Merge Twin?')
-      void dialog.accept()
-    })
+    await candidate.getByRole('button', { name: 'Merge', exact: true }).click()
+    // The first press arms the merge and states the consequence in place.
+    await expect(page.getByText('Merge Merge Twin into Merge Twin?')).toBeVisible()
     await candidate.getByRole('button', { name: 'Merge', exact: true }).click()
     await expect(page.locator('[data-artist-account]')).toHaveCount(2)
     await expect(page.locator('[data-artist-merge-candidate]')).toHaveCount(0)
@@ -985,11 +985,10 @@ test('similar artists can be reviewed and merged in bulk from the artists index'
     await expect(page.locator('[data-artist-merge-dismissed]')).toHaveCount(1)
     await expect(page.locator('[data-artist-merge-dismissed]')).toContainText('Review Twin')
 
-    page.once('dialog', (dialog) => {
-      expect(dialog.message()).toContain('Merge Review Twin into Review Twin?')
-      expect(dialog.message()).toContain('profile and tags')
-      void dialog.accept()
-    })
+    await group.getByRole('button', { name: 'Merge selected (1)', exact: true }).click()
+    const hint = group.getByText(/Press again to confirm — /)
+    await expect(hint).toContainText('Merge Review Twin into Review Twin?')
+    await expect(hint).toContainText('profile and tags')
     await group.getByRole('button', { name: 'Merge selected (1)', exact: true }).click()
     await expect(page.locator('.admin-notice')).toContainText('Merged 1 account into Review Twin')
     await expect(group.locator(`[data-artist-merge-review-candidate="${b}"]`)).toHaveCount(0)
@@ -1736,7 +1735,7 @@ test('artist page actions pause, check, detach, and remove sources', async ({ pa
   await expect(removeFeed.getByText('Paused', { exact: true })).toHaveCount(0)
   await expect(detachFeed.getByText('Paused', { exact: true })).toHaveCount(0)
 
-  page.once('dialog', (dialog) => void dialog.accept())
+  await removeFeed.getByRole('button', { name: 'Remove', exact: true }).click()
   await removeFeed.getByRole('button', { name: 'Remove', exact: true }).click()
   await expect(removeFeed).toHaveCount(0)
 
@@ -1745,7 +1744,7 @@ test('artist page actions pause, check, detach, and remove sources', async ({ pa
   await page.goto(base + '/artists')
   const unassigned = page.locator('.artist-unassigned').locator('[data-watch]').filter({ hasText: 'Detach me feed' })
   await expect(unassigned).toBeVisible()
-  page.once('dialog', (dialog) => void dialog.accept())
+  await unassigned.getByRole('button', { name: 'Remove', exact: true }).click()
   await unassigned.getByRole('button', { name: 'Remove', exact: true }).click()
   await expect(unassigned).toHaveCount(0)
 })
@@ -2199,13 +2198,10 @@ test('reclaim mirrored media previews at zero days, confirms, and follows a sepa
   await expect(section.getByText('Off', { exact: true })).toBeVisible()
   await expect(section.getByText(/4 files still mirroring · 2 files shared with posts that still need them locally/)).toBeVisible()
 
-  let confirmation = ''
-  page.once('dialog', async (dialog) => {
-    confirmation = dialog.message()
-    await dialog.accept()
-  })
   await section.getByRole('button', { name: 'Reclaim local media' }).click()
-  await expect.poll(() => confirmation).toContain('no S3 objects are deleted')
+  // The first press arms the action and states the warning in place.
+  await expect(section.getByText(/Press again to confirm — /)).toContainText('no S3 objects are deleted')
+  await section.getByRole('button', { name: 'Reclaim local media' }).click()
   await expect.poll(() => posted?.get('csrf')).toBeTruthy()
   expect(posted?.get('cutoff')).toBe(preview.confirmation.cutoff)
   expect(posted?.get('limit')).toBe('500')
@@ -2302,19 +2298,13 @@ test('clearing rejected media keeps the rejected record and empties its gallery'
   const clear = section.getByRole('button', { name: 'Clear rejected media' })
   await expect(clear).toBeEnabled()
 
-  page.once('dialog', (dialog) => void dialog.dismiss())
+  // The first press only arms the action; nothing is submitted.
   await clear.click()
-  await expect(clear).toBeVisible()
+  await expect(section.getByText(/Press again to confirm — /)).toContainText(/rejected post/)
   await expect.poll(() => posts).toBe(0)
 
-  let confirmation = ''
-  page.once('dialog', async (dialog) => {
-    confirmation = dialog.message()
-    await dialog.accept()
-  })
   await clear.click()
-  await expect.poll(() => confirmation).toMatch(/saved galler(?:y|ies) of [1-9]\d* rejected posts? from the archive/)
-  await expect.poll(() => confirmation).toContain('independently archived or shared media stay')
+  await expect(section.getByText(/Press again to confirm — /)).not.toBeVisible()
   await expect.poll(() => posts).toBe(1)
   expect(submitted?.get('revision')).toMatch(/^[0-9a-f]{64}$/)
   expect(submitted?.get('csrf')).toBeTruthy()
@@ -2800,7 +2790,7 @@ test('queue reflects publishes from both tabs and scheduler delivery without rel
   const queueRow = (tab: Page, post: number) => tab.locator('[data-queue]').filter({ has: tab.getByRole('link', { name: '#' + post, exact: true }) })
   const own = queueRow(page, 20)
   const ownId = await own.getAttribute('data-queue')
-  page.once('dialog', (dialog) => void dialog.accept())
+  await own.getByRole('button', { name: 'Publish now', exact: true }).click()
   await own.getByRole('button', { name: 'Publish now', exact: true }).click()
   const activity = page.getByRole('region', { name: 'Publishing activity' })
   const publishJob = (id: string | null) => activity.locator('[data-publish-job]').filter({ hasText: 'Queue item #' + id })
@@ -2814,6 +2804,7 @@ test('queue reflects publishes from both tabs and scheduler delivery without rel
   other.once('dialog', (dialog) => void dialog.accept())
   const queuedElsewhere = other.waitForResponse((response) =>
     response.url().endsWith('/api/v1/publish') && response.request().method() === 'POST')
+  await elsewhere.getByRole('button', { name: 'Publish now', exact: true }).click()
   await elsewhere.getByRole('button', { name: 'Publish now', exact: true }).click()
   expect((await queuedElsewhere).status()).toBe(202)
   await page.bringToFront()
@@ -3201,14 +3192,11 @@ test('flushing a channel queue asks for confirmation and shows the job result', 
   cli('queue', 'add', '20', '21', '--channel', 'flush-test')
   await expect(button).toBeEnabled()
 
-  page.once('dialog', (dialog) => {
-    expect(dialog.message()).toContain('@flush_test_channel')
-    void dialog.dismiss()
-  })
+  // The first press arms the flush and names the channel; nothing is queued.
   await button.click()
+  await expect(page.getByText(/Press again to confirm — /)).toContainText('@flush_test_channel')
   await expect(page.locator('[data-publish-job]')).toHaveCount(0)
 
-  page.once('dialog', (dialog) => void dialog.accept())
   const response = page.waitForResponse((reply) => reply.url().endsWith(`/api/v1/channels/${channel.id}/flush`)
     && reply.request().method() === 'POST')
   await button.click()
@@ -3331,10 +3319,9 @@ test('compress all updates the post and Settings cleans a confirmed sent gallery
     await expect(cleanup.getByRole('spinbutton')).toHaveValue('30')
     await cleanup.getByRole('button', { name: 'Preview cleanup' }).click()
     await expect(cleanup.getByText(/1 eligible post/)).toBeVisible()
-    page.once('dialog', (dialog) => void dialog.dismiss())
+    // The first press arms the cleanup; nothing runs until the second.
     await cleanup.getByRole('button', { name: 'Apply cleanup' }).click()
-    await expect(cleanup.getByRole('button', { name: 'Apply cleanup' })).toBeVisible()
-    page.once('dialog', (dialog) => void dialog.accept())
+    await expect(cleanup.getByText(/Press again to confirm — /)).toBeVisible()
     await cleanup.getByRole('button', { name: 'Apply cleanup' }).click()
     const result = cleanup.getByRole('region', { name: 'Latest run' })
     await expect(result.getByRole('listitem')).toHaveAttribute('data-tone', 'success')
@@ -4958,14 +4945,14 @@ test('owner creates named admins and limited admins only see allowed screens and
     await viewerContext.close()
   }
 
-  page.once('dialog', (dialog) => void dialog.accept())
+  await viewerRow.getByRole('button', { name: 'Disable', exact: true }).click()
   await viewerRow.getByRole('button', { name: 'Disable', exact: true }).click()
   await expect(viewerRow).toContainText('Disabled')
   await expect(viewerRow.getByRole('button', { name: 'Enable', exact: true })).toBeVisible()
   await viewerRow.getByRole('button', { name: 'Enable', exact: true }).click()
   await expect(viewerRow).toContainText('Active')
 
-  page.once('dialog', (dialog) => void dialog.accept())
+  await curatorRow.getByRole('button', { name: 'Revoke sessions', exact: true }).click()
   await curatorRow.getByRole('button', { name: 'Revoke sessions', exact: true }).click()
   await expect(page.getByText('Revoked 1 session for "Night curator"')).toBeVisible()
   await expect(curatorRow.locator('td').nth(3)).toHaveText('0')

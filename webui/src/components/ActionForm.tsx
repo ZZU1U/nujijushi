@@ -50,6 +50,9 @@ export function ActionForm({
   const [message, setMessage] = useState('')
   const [failed, setFailed] = useState(false)
   const [dirty, setDirty] = useState(false)
+  // Confirmed actions arm on the first press and run on the second, in place
+  // of a browser dialog: the warning sits next to the button it protects.
+  const [armed, setArmed] = useState<string | null>(null)
 
   useEffect(() => {
     if (!dirtyGuard || !dirty) return
@@ -72,7 +75,21 @@ export function ActionForm({
     const submittedAt = page.path
     const button = (event.nativeEvent as SubmitEvent).submitter
     const confirm = button?.dataset.confirm || form.dataset.confirm
-    if (confirm && !window.confirm(confirm)) return
+    // Arm per button, not per form: two confirmed buttons on one form each
+    // need their own first press.
+    const armKey = confirm == null ? null
+      : confirm + '\u0000' + (button instanceof HTMLButtonElement ? button.name : '') + '\u0000' + (button instanceof HTMLButtonElement ? button.value || button.textContent?.trim() || '' : '')
+    if (!confirm) {
+      setArmed(null)
+    } else if (armed !== armKey) {
+      // First press arms the action; the warning renders where the button is.
+      setArmed(armKey)
+      if (button instanceof HTMLElement) button.dataset.armed = ''
+      setMessage('Press again to confirm — ' + confirm)
+      return
+    }
+    setArmed(null)
+    if (button instanceof HTMLElement) delete button.dataset.armed
     pending.current = true
     setBusy(true)
     onBusyChange?.(true)
