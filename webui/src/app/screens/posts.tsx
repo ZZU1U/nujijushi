@@ -144,7 +144,7 @@ export function Posts() {
           else setSelecting(true)
         }}>{selecting ? 'Done' : 'Select'}</button>} />
       <form className="app-filters" onSubmit={(event) => { event.preventDefault(); apply(filters) }}>
-        <input type="search" placeholder="Search title, tags, artist" value={filters.search}
+        <input type="search" aria-label="Search title, tags, artist" placeholder="Search title, tags, artist" value={filters.search}
           onChange={(event) => setFilters({ ...filters, search: event.target.value })} />
         <button type="submit">Search</button>
       </form>
