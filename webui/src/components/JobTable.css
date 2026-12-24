@@ -187,7 +187,7 @@
 }
 
 .table-scroll table.job-table .progress-cell .hint {
-  font-size: .72rem;
+  font-size: .75rem;
 }
 
 .table-scroll table.dashboard-jobs .progress {
@@ -195,11 +195,11 @@
 }
 
 .table-scroll table.dashboard-jobs .progress-cell .hint {
-  font-size: .65rem;
+  font-size: .75rem;
 }
 
 .table-scroll table.dashboard-jobs .nowrap {
-  font-size: .68rem;
+  font-size: .75rem;
 }
 
 /* Touch input keeps its 44px controls; the row grows to fit them and stays

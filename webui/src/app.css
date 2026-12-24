@@ -212,7 +212,7 @@ body.app-body .badge {
   background: var(--panel-2);
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .64rem;
+  font-size: .75rem;
   font-weight: 500;
   letter-spacing: .025em;
   line-height: 1.4;
@@ -420,7 +420,7 @@ body.app-body {
   overflow: hidden;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .68rem;
+  font-size: .75rem;
   letter-spacing: .06em;
   text-align: right;
   text-overflow: ellipsis;
@@ -437,7 +437,7 @@ body.app-body .app-signout {
   background: none;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .66rem;
+  font-size: .75rem;
   font-weight: 500;
   letter-spacing: .05em;
   text-decoration: underline;
@@ -491,7 +491,7 @@ body.app-body .app-signout:hover {
   margin: 0 0 .22rem;
   color: var(--accent);
   font-family: var(--font-mono);
-  font-size: .66rem;
+  font-size: .75rem;
   font-weight: 600;
   letter-spacing: .09em;
   text-transform: uppercase;
@@ -524,7 +524,7 @@ body.app-body .app-signout:hover {
   padding: .15rem 0;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .68rem;
+  font-size: .75rem;
   letter-spacing: .05em;
   text-decoration: none;
   text-transform: uppercase;
@@ -566,7 +566,7 @@ body.app-body .app-nav-more {
   background: none;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .6rem;
+  font-size: .75rem;
   font-weight: 500;
   letter-spacing: .055em;
   line-height: 1.15;
@@ -802,7 +802,7 @@ body.app-body .app-more-menu {
 
 .app-channel-main .hint {
   font-family: var(--font-mono);
-  font-size: .68rem;
+  font-size: .75rem;
 }
 
 .app-unknown {
@@ -956,7 +956,7 @@ body.app-body .toast {
   background: var(--panel-2);
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .68rem;
+  font-size: .75rem;
   font-weight: 600;
 }
 
@@ -1000,7 +1000,7 @@ body.app-body .toast {
 .app-stat span {
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .62rem;
+  font-size: .75rem;
   letter-spacing: .06em;
   text-transform: uppercase;
 }
@@ -1121,7 +1121,7 @@ body.app-body .app-chip.active {
   align-self: center;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .64rem;
+  font-size: .75rem;
   font-weight: 600;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -1129,7 +1129,7 @@ body.app-body .app-chip.active {
 
 .app-filter-row .hint {
   font-family: var(--font-mono);
-  font-size: .68rem;
+  font-size: .75rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1277,7 +1277,7 @@ body.app-body .app-select-dot {
   gap: .3rem;
   background: rgba(27, 23, 18, .82);
   color: #fff7ea;
-  font-size: .74rem;
+  font-size: .75rem;
 }
 
 body.app-body .app-thumb-cover button,
@@ -1288,7 +1288,7 @@ body.app-body .app-thumb-toggle {
   border-radius: 8px;
   background: rgba(27, 23, 18, .55);
   color: #fff7ea;
-  font-size: .72rem;
+  font-size: .75rem;
   font-weight: 600;
 }
 
@@ -1306,7 +1306,7 @@ body.app-body .app-thumb-toggle {
   min-height: 5rem;
   background: var(--media-bg);
   color: var(--muted);
-  font-size: .74rem;
+  font-size: .75rem;
 }
 
 .app-count {
@@ -1318,7 +1318,7 @@ body.app-body .app-thumb-toggle {
   background: rgba(27, 23, 18, .78);
   color: #fff7ea;
   font-family: var(--font-mono);
-  font-size: .64rem;
+  font-size: .75rem;
   line-height: 1.35;
 }
 
@@ -1348,7 +1348,7 @@ body.app-body .app-thumb-toggle {
 .app-post-id {
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .62rem;
+  font-size: .75rem;
   font-weight: 600;
   letter-spacing: .05em;
   text-decoration: none;
@@ -1395,7 +1395,7 @@ body.app-body .app-thumb-toggle {
   margin-top: auto;
   padding-top: .2rem;
   font-family: var(--font-mono);
-  font-size: .62rem;
+  font-size: .75rem;
   letter-spacing: .015em;
 }
 
@@ -1735,7 +1735,7 @@ body.app-body .app-more:hover {
 }
 
 .app-job .hint {
-  font-size: .74rem;
+  font-size: .75rem;
 }
 
 /* Artists and shared curation widgets ------------------------------------- */
@@ -1743,7 +1743,7 @@ body.app-body .app-more:hover {
 .app-main .artist-archive-row > a.hint {
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .68rem;
+  font-size: .75rem;
   letter-spacing: .05em;
   text-decoration: none;
   text-transform: uppercase;
@@ -1913,7 +1913,7 @@ body.app-body .app-main .filter-toggle[aria-expanded="true"] {
   margin: 0 0 .3rem;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .68rem;
+  font-size: .75rem;
   font-weight: 600;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -2089,7 +2089,7 @@ body.app-body .app-tab.active {
   margin: 0;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .66rem;
+  font-size: .75rem;
   letter-spacing: .06em;
   text-transform: uppercase;
 }
@@ -2106,7 +2106,7 @@ body.app-body .app-tab.active {
   margin-left: .35rem;
   color: var(--muted);
   font-family: var(--font-sans);
-  font-size: .72rem;
+  font-size: .75rem;
   font-weight: 400;
   letter-spacing: .03em;
   text-transform: uppercase;

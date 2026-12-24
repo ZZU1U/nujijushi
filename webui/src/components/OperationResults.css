@@ -10,7 +10,7 @@
 .operation-results .operation-results-heading {
   margin: 0 .1rem .5rem;
   color: var(--muted);
-  font-size: .73rem;
+  font-size: .75rem;
   font-weight: 650;
   letter-spacing: .045em;
   text-transform: uppercase;
@@ -70,7 +70,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--result-color) 11%, var(--panel));
   color: var(--result-color);
-  font-size: .72rem;
+  font-size: .75rem;
   font-weight: 650;
   line-height: 1.3;
   text-align: center;

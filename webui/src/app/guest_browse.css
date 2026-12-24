@@ -17,7 +17,7 @@
   margin: 0;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .64rem;
+  font-size: .75rem;
   font-weight: 600;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -55,7 +55,7 @@ body.app-body .app-guest-shell .app-browse-artist-filter {
 
 .app-guest-shell .app-browse-suggestions .app-chip .hint {
   font-family: var(--font-mono);
-  font-size: .64rem;
+  font-size: .75rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -109,7 +109,7 @@ body.app-body .app-guest-shell .app-browse-toggle input {
   margin: 0;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .68rem;
+  font-size: .75rem;
   letter-spacing: .015em;
 }
 
@@ -196,7 +196,7 @@ body.app-body .app-guest-shell .app-browse-media-button:focus-visible {
   background: rgba(27, 23, 18, .78);
   color: #fff7ea;
   font-family: var(--font-mono);
-  font-size: .62rem;
+  font-size: .75rem;
   font-weight: 600;
   letter-spacing: .03em;
   text-transform: uppercase;
@@ -233,7 +233,7 @@ body.app-body .app-guest-shell .app-browse-media-button:focus-visible {
   background: rgba(27, 23, 18, .82);
   color: #fff7ea;
   font-family: var(--font-mono);
-  font-size: .72rem;
+  font-size: .75rem;
   font-weight: 600;
   letter-spacing: .04em;
   text-transform: uppercase;
@@ -247,7 +247,7 @@ body.app-body .app-guest-shell .app-browse-media-button:focus-visible {
   right: .5rem;
   transform: none;
   padding: .18rem .6rem;
-  font-size: .62rem;
+  font-size: .75rem;
   background: rgba(27, 23, 18, .66);
 }
 
@@ -327,7 +327,7 @@ body.app-body .app-guest-shell .app-browse-tag {
   background: var(--panel-2);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: .67rem;
+  font-size: .75rem;
   font-weight: 500;
   line-height: 1.25;
 }
@@ -351,7 +351,7 @@ body.app-body .app-guest-shell .app-browse-tag:hover {
 
 .app-guest-shell .app-browse-post-foot time {
   font-family: var(--font-mono);
-  font-size: .64rem;
+  font-size: .75rem;
   letter-spacing: .015em;
 }
 
