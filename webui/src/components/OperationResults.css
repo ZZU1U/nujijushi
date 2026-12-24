@@ -29,8 +29,7 @@
   --result-indent: 2rem;
   min-inline-size: 0;
   padding: .45rem .55rem;
-  border: 1px solid var(--line);
-  border-inline-start: 3px solid color-mix(in srgb, var(--result-color) 75%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--result-color) 45%, var(--line));
   border-radius: 6px;
   background: var(--panel);
 }

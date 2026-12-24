@@ -99,7 +99,6 @@ function App() {
 
   if (auth.kind === 'loading') {
     return <main className="app-boot">
-      <p className="app-kicker">Telegram Mini App</p>
       <h1><span className="dot" />nujijushi</h1>
       <p className="hint">Loading…</p>
     </main>

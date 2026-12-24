@@ -28,7 +28,7 @@
 
 .artist-suggestions {
   margin-bottom: 1rem; padding: .65rem .85rem;
-  background: var(--panel); border-left: 3px solid var(--accent);
+  background: var(--panel); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .artist-suggestions h2 { margin: 0 0 .4rem; }
 .artist-suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }

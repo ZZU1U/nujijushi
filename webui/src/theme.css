@@ -403,7 +403,7 @@ td.mini img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; 
   display: grid; gap: .28rem;
   inline-size: fit-content; max-inline-size: 100%;
   margin: .35rem 0 0; padding: .28rem .48rem .32rem .52rem;
-  border: 1px solid var(--approval-line); border-left: 3px solid var(--approval-color);
+  border: 1px solid color-mix(in srgb, var(--approval-color) 45%, var(--line));
   border-radius: var(--radius);
   background: linear-gradient(90deg, var(--approval-soft), transparent 85%);
   color: var(--muted); font-size: .8rem; line-height: 1.35; font-variant-numeric: tabular-nums;
@@ -987,7 +987,8 @@ html[data-post-grid="large"] { --post-grid-min: 300px; }
 
 :root {
   --ease-out: cubic-bezier(.2, .8, .3, 1);
-  --ease-spring: cubic-bezier(.34, 1.32, .64, 1);
+  /* Snappy without overshoot: value curves past 1 read as bounce. */
+  --ease-spring: cubic-bezier(.34, 1, .56, 1);
 }
 
 /* focus: visible for keyboards, unchanged for mouse clicks */
@@ -1100,14 +1101,14 @@ tr[data-state="done"] .progress > span { background-image: none; background-colo
   display: grid; gap: .4rem; max-width: min(420px, 92vw);
 }
 .toast {
-  background: var(--panel-2); border: 1px solid var(--line);
-  border-left: 3px solid var(--accent); border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 8px;
   padding: .55rem .8rem; font-size: .85rem; color: var(--text);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+  box-shadow: 0 12px 32px var(--shadow);
   animation: toast-in 180ms var(--ease-spring) both;
 }
-.toast.ok { border-left-color: var(--ok); }
-.toast.fail { border-left-color: var(--err); }
+.toast.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.toast.fail { border-color: color-mix(in srgb, var(--err) 45%, var(--line)); }
 .toast.out { opacity: 0; transform: translateY(4px); transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
 
 @keyframes pulse { 50% { opacity: .5; } }
@@ -1138,7 +1139,7 @@ tr[data-state="done"] .progress > span { background-image: none; background-colo
 }
 .duplicate-warning {
   margin: 0 0 .75rem; padding: .55rem .7rem;
-  border: 1px solid var(--err-line); border-left: 3px solid var(--err);
+  border: 1px solid var(--err-line);
   border-radius: var(--radius); background: var(--err-soft); color: var(--text);
   font-size: .85rem;
 }

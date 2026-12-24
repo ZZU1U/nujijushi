@@ -898,8 +898,7 @@ body.app-body .toast {
   justify-content: space-between;
   gap: .65rem;
   padding: .7rem .8rem;
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
   border-radius: 12px;
   background: var(--panel);
   color: var(--text);

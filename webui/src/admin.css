@@ -97,7 +97,7 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--panel);
-    box-shadow: 0 12px 32px #0009;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .35);
   }
   .mobile-nav nav a {
     min-height: 44px;
@@ -239,8 +239,7 @@ main { max-width: 1240px; padding: .9rem 1.25rem 2rem; }
 }
 .panel.alert {
   background: var(--err-soft);
-  border: 0;
-  border-left: 3px solid var(--err);
+  border: 1px solid var(--err-line);
   border-radius: 0;
   padding: .6rem .75rem;
   margin: .6rem 0;
@@ -394,8 +393,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 
 .new-posts {
   background: var(--panel-2);
-  border: 0;
-  border-left: 3px solid var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
   border-radius: 0;
   padding: .45rem .65rem;
 }
@@ -705,7 +703,7 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
 .approval-attempt { margin-top: .15rem; }
 .approval-fallback {
   margin: .4rem 0 0; padding: .4rem .55rem;
-  border-left: 3px solid var(--amber); border-radius: 2px;
+  border: 1px solid var(--amber-line); border-radius: 2px;
   background: color-mix(in srgb, var(--amber) 8%, transparent);
   overflow-wrap: anywhere;
 }
@@ -844,7 +842,7 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
   position: relative; z-index: 1; display: flex; flex-direction: column; gap: .4rem;
   width: min(1000px, 100%); max-height: calc(100dvh - 2rem); padding: .75rem;
   border: 1px solid var(--line); border-radius: var(--radius);
-  background: var(--panel); box-shadow: 0 20px 60px #000a;
+  background: var(--panel); box-shadow: 0 16px 48px rgba(0, 0, 0, .4);
 }
 .image-viewer-media {
   display: block; margin: auto; max-width: 100%; max-height: calc(100dvh - 7.5rem);
@@ -895,7 +893,7 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
 .post-sort-toggle[aria-pressed="true"]:hover { filter: none; background: color-mix(in srgb, var(--accent) 18%, var(--panel-2)); }
 .recommended-hint {
   margin: -.1rem 0 .65rem; padding: .45rem .65rem;
-  border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: var(--radius);
   background: var(--panel); color: var(--muted); font-size: .82rem; line-height: 1.45;
 }
 .recommended-hint strong { color: var(--text); }
