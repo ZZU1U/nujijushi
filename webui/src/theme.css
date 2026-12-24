@@ -199,8 +199,11 @@ main { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
   background: color-mix(in srgb, var(--accent) 9%, var(--panel));
   font-size: .82rem;
 }
-.setting-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.setting-row { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+.setting-row strong { flex: none; }
+.setting-row > select { width: min(100%, 12rem); }
 .setting-row p { margin: .2rem 0 0; max-width: 34rem; }
+#appearance .setting-row { align-items: center; }
 .system-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .75rem; }
 .system-card {
   padding: .65rem .75rem;
@@ -450,6 +453,12 @@ input, select, textarea {
 textarea { font-family: var(--font-mono); font-size: .85rem; resize: vertical; }
 label { display: block; margin-bottom: .6rem; color: var(--muted); font-size: .85rem; }
 label input, label select, label textarea { margin-top: .25rem; color: var(--text); }
+/* A wrapping label reads stacked: the caption on its own line and the
+   control below it, never sharing the baseline. Checkboxes and radios
+   stay inline for switch rows. */
+label > :is(select, textarea, input:not([type="checkbox"], [type="radio"])) {
+  display: block;
+}
 .switch-field { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem; }
 .switch-field .field-hint { flex-basis: 100%; margin-top: 0; }
 .switches { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .75rem 1.25rem; margin: .7rem 0; }
