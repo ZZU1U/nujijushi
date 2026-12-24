@@ -40,8 +40,9 @@ export function Login({ message, telegramAvailable, onLogin, onTelegram }: {
   }
 
   return <main className="app-login">
+    <p className="app-kicker">Telegram Mini App</p>
     <h1><span className="dot" />nujijushi</h1>
-    <p className="hint">The nujijushi mobile app.</p>
+    <p className="hint app-login-lead">The archive in your pocket.</p>
     {message && <div className="app-login-message" role="alert">{message}</div>}
     {telegramAvailable && onTelegram && <section className="app-login-card">
       <h2>Telegram</h2>

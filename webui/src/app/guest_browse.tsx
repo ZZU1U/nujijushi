@@ -11,6 +11,7 @@ import { api, expired, friendly } from '../api'
 import { AiGeneratedBadge } from '../components/AiGenerated'
 import { appUrl } from '../paths'
 import { externalUrl } from '../utils'
+import { PageHeader } from './components'
 import './guest_browse.css'
 
 export interface BrowseChannel {
@@ -626,6 +627,8 @@ export function GuestBrowse({ onExpire }: { onExpire: () => void }) {
   )
 
   return <>
+    <PageHeader eyebrow="Published catalogue" title="Browse"
+      description="Artwork delivered to this archive’s Telegram channels." />
     <section className="app-panel app-browse-filters" aria-label="Browse filters">
       <label className="app-browse-field">
         <span>Channel</span>

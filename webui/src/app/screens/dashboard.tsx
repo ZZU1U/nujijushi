@@ -4,7 +4,7 @@ import { ActionForm, useActions } from '../../ui'
 import { Badge } from '../../components/Badge'
 import { DeliveryActions } from '../../components/DeliveryActions'
 import { useLiveJobs } from '../../components/JobProgress'
-import { AppLink, JobLine } from '../components'
+import { AppLink, JobLine, PageHeader } from '../components'
 import { serverToAppPath } from '../router'
 import { formatCountdown } from '../../time'
 import { useNow } from '../../use-now'
@@ -26,7 +26,8 @@ export function Dashboard({ data }: { data: DashboardPage }) {
     }
   }, [refresh])
   return <div className="app-stack">
-    <h1 className="visually-hidden">Home</h1>
+    <PageHeader eyebrow="Archive at a glance" title="Home"
+      description="Publishing, channels and recent work in one place." />
     {setup && <section className="app-panel app-setup">
       <h2>First run</h2>
       <p className="hint">{setup.next ? setup.next.detail : 'Everything is configured.'}</p>

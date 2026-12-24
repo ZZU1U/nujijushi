@@ -27,8 +27,9 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
   const now = useNow(10_000)
   const [thumbnailsOnly, setThumbnailsOnly] = useThumbnailsOnly()
   return <div className="app-stack">
-    <AppLink to="/posts" className="hint">← Posts</AppLink>
+    <AppLink to="/posts" className="app-back-link">← Posts</AppLink>
     <header className="app-post-heading">
+      <p className="app-kicker">Saved post</p>
       <h1>{post.title || 'Post #' + post.id}</h1>
       <div className="app-row">
         <StatusBadge state={post.state} />

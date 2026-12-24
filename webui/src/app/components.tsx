@@ -77,6 +77,22 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="app-empty">{children}</p>
 }
 
+export function PageHeader({ eyebrow, title, description, actions }: {
+  eyebrow?: string
+  title: string
+  description?: ReactNode
+  actions?: ReactNode
+}) {
+  return <header className="app-page-header">
+    <div className="app-page-header-copy">
+      {eyebrow && <p className="app-kicker">{eyebrow}</p>}
+      <h1 className="app-page-title">{title}</h1>
+      {description && <p className="hint">{description}</p>}
+    </div>
+    {actions && <div className="app-page-actions">{actions}</div>}
+  </header>
+}
+
 export function StateBadge({ state }: { state: string }) {
   const tone = state === 'failed' ? 'red' : state === 'done' ? 'green' : undefined
   return <Badge tone={tone}>{jobStateLabel(state)}</Badge>

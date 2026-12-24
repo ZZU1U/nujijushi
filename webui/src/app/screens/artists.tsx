@@ -9,7 +9,7 @@ import { ArtistUnassigned } from '../../components/ArtistUnassigned'
 import { artistPath } from '../../routes'
 import { sourceLabel } from '../../labels'
 import { ActionForm, TextField } from '../../ui'
-import { AppLink, Empty, FilterChip, LoadMore } from '../components'
+import { AppLink, Empty, FilterChip, LoadMore, PageHeader } from '../components'
 import { plural } from '../../utils'
 import '../../screens/artists.css'
 
@@ -115,13 +115,11 @@ export function ArtistsIndex() {
 
   return <Actions.Provider value={{ ...shell, refresh }}>
     <div className="app-stack">
-      <div className="app-page-heading">
-        <h1 className="app-page-title">Artists</h1>
+      <PageHeader eyebrow="People and sources" title="Artists" actions={
         <button type="button" className="small ghost" aria-expanded={creating}
           aria-controls="create-artist" onClick={() => setCreating(!creating)}>
           {creating ? 'Cancel' : 'Create artist'}
-        </button>
-      </div>
+        </button>} />
       <ArtistMergeReview mobile />
       {creating && <section className="app-panel" id="create-artist">
         <p className="hint">

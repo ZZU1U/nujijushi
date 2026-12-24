@@ -5,7 +5,7 @@ import { useActions } from '../../context'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
 import { SwitchField } from '../../components/Switch'
-import { JobLine, LoadMore, useInfiniteTrigger } from '../components'
+import { JobLine, LoadMore, PageHeader, useInfiniteTrigger } from '../components'
 
 export function ImportScreen() {
   return <Resource<ImportPage> path="/import?limit=10" initialJobs={(data) => data.jobs}>
@@ -67,7 +67,7 @@ function ImportForm({ data }: { data: ImportPage }) {
   const sentinel = useInfiniteTrigger(failed ? null : cursor, load)
 
   return <div className="app-stack">
-    <h1 className="app-page-title">Import</h1>
+    <PageHeader eyebrow="Add to archive" title="Import" />
     <section className="app-panel">
       <p className="hint">
         One target per line: a post URL or a folder on the server. Cookies are read from

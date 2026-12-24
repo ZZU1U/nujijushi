@@ -22,7 +22,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** The short section name shown in the phone top bar. */
 function sectionTitle(name: Route['name']): string {
   switch (name) {
-    case 'dashboard': return 'Archive'
+    case 'dashboard': return 'Home'
     case 'artists': return 'Artists'
     case 'posts': return 'Posts'
     case 'post': return 'Post'
@@ -51,13 +51,31 @@ function serverPath(route: Route): string {
   }
 }
 
-const tabs: { path: string; label: string; match: string[] }[] = [
-  { path: '/', label: 'Home', match: ['dashboard'] },
-  { path: '/posts', label: 'Posts', match: ['posts', 'post'] },
-  { path: '/queue', label: 'Queue', match: ['queues', 'queue'] },
-  { path: '/import', label: 'Import', match: ['import'] },
-  { path: '/jobs', label: 'Jobs', match: ['jobs'] },
-  { path: '/artists', label: 'Artists', match: ['artists', 'artist'] },
+type NavIconName = 'home' | 'posts' | 'artists' | 'queue' | 'more'
+
+const navIconPaths: Record<NavIconName, string> = {
+  home: 'M3 10.5 12 3l9 7.5M5 9.5V21h14V9.5M9.5 21v-6h5v6',
+  posts: 'M4 5h16v14H4zM4 16l4.5-4 4 3.5 2.5-2L20 17M9 9.5h.01',
+  artists: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
+  queue: 'M22 2 11 13M22 2l-7 20-4-9-9-4Z',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+}
+
+function NavIcon({ name }: { name: NavIconName }) {
+  return <svg className="app-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" strokeWidth={name === 'more' ? 2.6 : 1.8}
+    strokeLinecap="round" strokeLinejoin="round">
+    <path d={navIconPaths[name]} />
+  </svg>
+}
+
+const tabs: { path: string; label: string; match: string[]; icon: NavIconName }[] = [
+  { path: '/', label: 'Home', match: ['dashboard'], icon: 'home' },
+  { path: '/posts', label: 'Posts', match: ['posts', 'post'], icon: 'posts' },
+  { path: '/queue', label: 'Queue', match: ['queues', 'queue'], icon: 'queue' },
+  { path: '/import', label: 'Import', match: ['import'], icon: 'queue' },
+  { path: '/jobs', label: 'Jobs', match: ['jobs'], icon: 'queue' },
+  { path: '/artists', label: 'Artists', match: ['artists', 'artist'], icon: 'artists' },
 ]
 
 const primaryTabs = ['/', '/posts', '/artists', '/queue']
@@ -187,12 +205,14 @@ export function Workspace({ session, onExpire, onSignOut }: {
           className={tab.match.includes(route.name) ? 'active' : ''}
           data-nav-active={tab.match.includes(route.name) ? 'true' : undefined}
           aria-current={tab.match.includes(route.name) ? 'page' : undefined}>
+          <NavIcon name={tab.icon} />
           <span className="app-nav-label">{tab.label}</span>
         </AppLink>)}
         <button type="button" className={'app-nav-more' + (moreActive ? ' active' : '')}
           aria-expanded={moreOpen} aria-controls="app-more-menu"
+          data-nav-active={moreActive ? 'true' : undefined}
           aria-current={moreActive ? 'page' : undefined}
-          onClick={() => setMoreOpen((open) => !open)}>More</button>
+          onClick={() => setMoreOpen((open) => !open)}><NavIcon name="more" /><span className="app-nav-label">More</span></button>
         {moreOpen && <div className="app-more-menu" id="app-more-menu">
           {overflowTabs.map((tab) => <AppLink key={tab.path} to={tab.path}
             className={tab.match.includes(route.name) ? 'active' : ''}

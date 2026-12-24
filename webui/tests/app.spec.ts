@@ -88,14 +88,14 @@ function telegramInitData(userId: number, start?: string) {
   return fields.toString()
 }
 
-async function stubTelegram(page: Page, initData: string) {
-  await page.addInitScript((raw) => {
+async function stubTelegram(page: Page, initData: string, themeParams: Record<string, string> = {}) {
+  await page.addInitScript(({ raw, themeParams }) => {
     const noop = () => {}
     ;(window as unknown as { Telegram: unknown }).Telegram = {
       WebApp: {
         initData: raw,
         colorScheme: 'dark',
-        themeParams: {},
+        themeParams,
         ready: noop,
         expand: noop,
         close: noop,
@@ -106,7 +106,7 @@ async function stubTelegram(page: Page, initData: string) {
         BackButton: { isVisible: false, show: noop, hide: noop, onClick: noop, offClick: noop },
       },
     }
-  }, initData)
+  }, { raw: initData, themeParams })
 }
 
 test.beforeAll(async () => {
@@ -262,6 +262,30 @@ test('signs in from Telegram initData and sends the bearer token', async ({ page
   await expect(page.getByRole('navigation', { name: /main navigation/i })).toBeVisible()
   await expect(page.getByLabel(/token/i)).toHaveCount(0)
   await expect.poll(() => headers.Authorization).toMatch(/^Bearer /)
+})
+
+test('keeps the archive paper palette when Telegram reports another theme', async ({ page }) => {
+  await stubTelegram(page, telegramInitData(1), {
+    bg_color: '#0055ff',
+    secondary_bg_color: '#112233',
+    button_color: '#00ff00',
+  })
+  await page.goto(base + '/app')
+  await expect(page.getByRole('navigation', { name: /main navigation/i })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Home' })).toBeVisible()
+  const palette = await page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement)
+    const body = getComputedStyle(document.body)
+    const heading = getComputedStyle(document.querySelector('.app-page-title')!)
+    return {
+      background: body.backgroundColor,
+      accent: root.getPropertyValue('--accent').trim(),
+      heading: heading.fontFamily,
+    }
+  })
+  expect(palette.background).toBe('rgb(27, 23, 18)')
+  expect(palette.accent).toBe('#d9b184')
+  expect(palette.heading).toContain('Geist Serif')
 })
 
 test('post detail can swap full media for thumbnails', async ({ page }) => {

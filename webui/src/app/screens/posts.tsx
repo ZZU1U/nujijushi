@@ -14,7 +14,7 @@ import { Actions, useActions } from '../../context'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
 import { ACTION, postStateLabel } from '../../labels'
-import { AppLink, AppThumb, Empty, FilterChip } from '../components'
+import { AppLink, AppThumb, Empty, FilterChip, PageHeader } from '../components'
 import { formatShortDateTime } from '../../time'
 
 interface Filters {
@@ -138,7 +138,11 @@ export function Posts() {
 
   return <Actions.Provider value={{ ...page, refresh }}>
     <div className="app-stack">
-      <h1 className="visually-hidden">Posts</h1>
+      <PageHeader eyebrow="Saved artwork" title="Posts"
+        actions={<button type="button" className="ghost small" onClick={() => {
+          if (selecting) cancelSelection()
+          else setSelecting(true)
+        }}>{selecting ? 'Done' : 'Select'}</button>} />
       <form className="app-filters" onSubmit={(event) => { event.preventDefault(); apply(filters) }}>
         <input type="search" placeholder="Search title, tags, artist" value={filters.search}
           onChange={(event) => setFilters({ ...filters, search: event.target.value })} />
@@ -194,13 +198,6 @@ export function Posts() {
           Show {data ? data.total : ''} posts
         </button>
       </section>}
-
-      {!semanticActive && <div className="app-posts-meta">
-        <button type="button" className="ghost small" onClick={() => {
-          if (selecting) cancelSelection()
-          else setSelecting(true)
-        }}>{selecting ? 'Done' : 'Select'}</button>
-      </div>}
 
       {!semanticActive && selecting && <section className="app-bulkbar" aria-label="Bulk actions">
         <div className="app-row">
@@ -325,13 +322,15 @@ export function PostCard({ card, selecting, selected, onToggle, onLongPress }: {
         </div>)}
     </div>
     <div className="app-post-meta">
-      <div className="app-row">
+      <div className="app-post-status">
         <AppLink className="app-post-id" to={'/posts/' + card.id}>#{card.id}</AppLink>
         <Capsule state={card.state} sent={card.delivered > 0} nsfw={card.nsfw} ai={card.ai_generated} />
       </div>
-      <div className="hint">{card.artist || card.source}</div>
-      <div className="app-snippet">{card.snippet}</div>
-      <div className="hint">{formatShortDateTime(card.imported_at)}</div>
+      <h3 className="app-post-title">
+        <AppLink to={'/posts/' + card.id}>{card.title || card.snippet || 'Untitled'}</AppLink>
+      </h3>
+      <div className="app-post-byline hint">{card.artist || card.source}</div>
+      <div className="app-post-date hint">{formatShortDateTime(card.imported_at)}</div>
     </div>
   </article>
 }

@@ -6,7 +6,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { externalUrl } from '../utils'
 import { postStateLabel, ratingLabel } from '../labels'
 import type { AppSession } from './auth'
-import { LoadMore, useInfiniteTrigger } from './components'
+import { LoadMore, PageHeader, useInfiniteTrigger } from './components'
 import { GuestBrowse } from './guest_browse'
 import { setBackButton } from './telegram'
 
@@ -182,6 +182,8 @@ function GuestSubmissions({ onExpire }: {
   const sentinel = useInfiniteTrigger(failed ? null : cursor, more)
 
   return <>
+    <PageHeader eyebrow="Guest account" title="My submissions"
+      description="Your submissions, review states and reputation." />
     {loading && !page ? <p className="app-loading" role="status">Loading your submissions…</p> : <>
       {error && <div className="app-error" role="alert">{error} <button className="ghost small" onClick={() => void load()}>Retry</button></div>}
       {page && <>

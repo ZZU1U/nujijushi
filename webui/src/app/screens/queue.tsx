@@ -7,7 +7,7 @@ import { OperationResults } from '../../components/OperationResults'
 import { queueActivityEntries } from '../../components/QueueActivity'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
-import { AppLink, AppThumb, ConfirmSubmit, Empty } from '../components'
+import { AppLink, AppThumb, ConfirmSubmit, Empty, PageHeader } from '../components'
 import { formatChannelSlot, formatCountdown } from '../../time'
 import { useNow } from '../../use-now'
 import { ACTION } from '../../labels'
@@ -15,7 +15,7 @@ import { ACTION } from '../../labels'
 export function Queues({ data }: { data: ChannelsPage }) {
   const now = useNow(30_000)
   return <div className="app-stack">
-    <h1 className="app-page-title">Queue</h1>
+    <PageHeader eyebrow="Channel queues" title="Queue" />
     {data.channels.length === 0
       ? <Empty>No channels yet. Add one in the admin UI.</Empty>
       : <div className="app-list">{data.channels.map((channel) => <AppLink key={channel.id} className="app-channel" to={'/queue/' + channel.id}>
@@ -79,8 +79,9 @@ function LiveQueue({ data, reload }: {
     (postId) => <AppLink to={'/posts/' + postId}>post #{postId}</AppLink>)
 
   return <div className="app-stack">
-    <AppLink to="/queue" className="hint">← Queue</AppLink>
+    <AppLink to="/queue" className="app-back-link">← Queue</AppLink>
     <header className="app-post-heading">
+      <p className="app-kicker">Channel queue</p>
       <h1>{channel.title}</h1>
       <div className="app-row">
         <span className="hint">{channel.tg_id}</span>

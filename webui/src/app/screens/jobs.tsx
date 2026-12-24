@@ -5,7 +5,7 @@ import { useLiveJobs } from '../../components/JobProgress'
 import { useActions } from '../../context'
 import { Resource } from '../../resource'
 import { ActionForm } from '../../ui'
-import { Empty, JobLine, LoadMore, useInfiniteTrigger } from '../components'
+import { Empty, JobLine, LoadMore, PageHeader, useInfiniteTrigger } from '../components'
 
 export function Jobs() {
   return <Resource<JobsPage> path="/jobs?limit=20" initialJobs={(data) => data.jobs}>
@@ -52,10 +52,8 @@ function JobsList({ data }: { data: JobsPage }) {
   const sentinel = useInfiniteTrigger(failed ? null : cursor, load)
 
   return <div className="app-stack">
-    <h1 className="app-page-title">Jobs</h1>
-    <p className="hint">
-      Imports, publish sends and backups run in the background. {data.parallel} {data.parallel === 1 ? 'import runs' : 'imports run'} in parallel{data.waiting ? ', ' + data.waiting + ' waiting' : ''}.
-    </p>
+    <PageHeader eyebrow="Background work" title="Jobs"
+      description={<>Imports, publish sends and backups run in the background. {data.parallel} {data.parallel === 1 ? 'import runs' : 'imports run'} in parallel{data.waiting ? ', ' + data.waiting + ' waiting' : ''}.</>} />
     <JobKinds kinds={data.kinds} />
     {jobs.length === 0 ? <Empty>No jobs yet.</Empty> : <div className="app-list">
       {jobs.map((job) => <div key={job.id} className="app-job-wrap">

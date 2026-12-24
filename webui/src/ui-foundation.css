@@ -51,14 +51,14 @@ body {
   font-family: var(--font-sans);
 }
 
-/* The phone shell has its own blue palette; keep its existing control
-   boundary until the phone pass revisits it. */
+/* The phone shell follows the paper palette in app.css and keeps its own
+   control boundary there so its rounded touch fields stay legible. */
 body.app-body {
   --control-line: var(--field-line);
 }
 
 /* Controls and cards use the 4px control radius in the admin; the phone
-   shell keeps its own shape language. */
+   shell sets its own rounded shape language in app.css. */
 body:not(.app-body) :is(button, .button, input, select, textarea, .badge, .card) {
   border-radius: var(--radius);
 }

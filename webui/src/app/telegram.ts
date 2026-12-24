@@ -60,31 +60,15 @@ export function artistLaunch(app: TelegramWebApp | undefined) {
   return { start, channel: match[1], artist: match[2] }
 }
 
-const themeMap: [keyof TelegramThemeParams, string][] = [
-  ['bg_color', '--bg'],
-  ['secondary_bg_color', '--panel'],
-  ['section_bg_color', '--panel-2'],
-  ['text_color', '--text'],
-  ['hint_color', '--muted'],
-  ['link_color', '--accent'],
-  ['accent_text_color', '--accent'],
-  ['button_color', '--accent'],
-  ['header_bg_color', '--app-header'],
-  ['section_separator_color', '--line'],
-  ['destructive_text_color', '--err'],
-]
-
 function applyTheme(app: TelegramWebApp) {
   const root = document.documentElement
   root.dataset.theme = app.colorScheme === 'light' ? 'light' : 'dark'
-  const theme = app.themeParams ?? {}
-  for (const [key, variable] of themeMap) {
-    const value = theme[key]
-    if (value) root.style.setProperty(variable, value)
-  }
-  const background = theme.bg_color ?? (app.colorScheme === 'light' ? '#ffffff' : '#0b0d10')
+  // The Mini App shares the desktop admin's paper palette. Telegram's generic
+  // theme colours stay on the client chrome only, next to our header and
+  // background; they must not repaint the app's own controls and surfaces.
+  const background = app.colorScheme === 'light' ? '#f7f1e6' : '#1b1712'
   try {
-    app.setHeaderColor?.(theme.header_bg_color ?? background)
+    app.setHeaderColor?.(background)
     app.setBackgroundColor?.(background)
   } catch {
     // Older Telegram versions reject unsupported colors; the CSS fallback is fine.
