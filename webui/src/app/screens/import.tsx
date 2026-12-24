@@ -16,6 +16,7 @@ export function ImportScreen() {
 function ImportForm({ data }: { data: ImportPage }) {
   const page = useActions()
   const [targets, setTargets] = useState('')
+  const [targetError, setTargetError] = useState('')
   const [channels, setChannels] = useState<{ id: number; title: string }[]>([])
   const [channelError, setChannelError] = useState('')
   const [extra, setExtra] = useState<Job[]>([])
@@ -74,14 +75,19 @@ function ImportForm({ data }: { data: ImportPage }) {
         <code> {data.cookies}</code> when a site needs them.
       </p>
       {createSavedPost && channelError && <p className="hint err">{channelError}</p>}
-      <ActionForm action="/import" className="app-form" dirtyGuard onSaved={(result) => {
-        if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
+      <ActionForm action="/import" className="app-form" dirtyGuard beforeSubmit={async () => {
+        if (targets.trim()) { setTargetError(''); return true }
+        setTargetError('Enter at least one URL or path.')
+        return false
+      }} onSaved={(result) => {
+        if (result.job_ids.length) { setTargets((draft) => draft === targets ? '' : draft); setTargetError('') }
       }}>
         <label>Targets
           <textarea name="targets" rows={6} spellCheck={false} value={targets}
-            onChange={(event) => setTargets(event.target.value)}
+            onChange={(event) => { setTargets(event.target.value); setTargetError('') }}
             placeholder={'https://www.pixiv.net/artworks/123456\n/Users/me/Pictures/dump/set-01'} />
         </label>
+        {targetError && <p className="hint err" role="alert">{targetError}</p>}
         {createSavedPost ? (
           <div className="app-form-grid">
             <label>Channel

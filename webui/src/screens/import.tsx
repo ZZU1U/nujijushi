@@ -14,6 +14,7 @@ export function Import({ data }: { data: ImportPage }) {
   const { jobs, cursor, busy, failed, load } = useJobPages(data, '/import', 10)
   const [targets, setTargets] = useState('')
   const [channel, setChannel] = useState('')
+  const [targetError, setTargetError] = useState('')
   const createSavedPost = data.create_saved_post !== false
   return <>
     <PageHeader title="Import artwork" info={<InfoTip label="Import targets and options">
@@ -47,10 +48,16 @@ export function Import({ data }: { data: ImportPage }) {
       </p>
     </InfoTip>} />
     <section className="panel">
-      <ActionForm action="/import" fields={{ targets }} dirtyGuard onSaved={(result) => {
-        if (result.job_ids.length) setTargets((draft) => draft === targets ? '' : draft)
+      <ActionForm action="/import" fields={{ targets }} dirtyGuard beforeSubmit={async () => {
+        if (targets.trim()) { setTargetError(''); return true }
+        setTargetError('Enter at least one URL or path.')
+        return false
+      }} onSaved={(result) => {
+        if (result.job_ids.length) { setTargets((draft) => draft === targets ? '' : draft); setTargetError('') }
       }}>
-        <TextArea name={"targets"} aria-label="Import targets" rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://www.patreon.com/posts/123456789\nhttps://pawchive.pw/patreon/user/2339026/post/176707628\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => setTargets(event.target.value)}></TextArea>
+        <Field label="Import targets" hint="One URL or path per line; mixed sources are allowed." error={targetError}>
+          <TextArea name={"targets"} rows={6} spellCheck={"false"} placeholder={"https://www.pixiv.net/artworks/123456\nhttps://www.patreon.com/posts/123456789\nhttps://pawchive.pw/patreon/user/2339026/post/176707628\nhttps://x.com/someone/status/1234567890\n/Users/me/Pictures/dump/set-01"} value={targets} onChange={(event) => { setTargets(event.target.value); setTargetError('') }}></TextArea>
+        </Field>
         <p className="hint">Each line is one job; the worker picks it up within seconds.</p>
         {createSavedPost ? (
           <div className="grid-form">
