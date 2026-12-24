@@ -153,8 +153,10 @@ body.login-body .admin-shell { display: grid; justify-items: center; }
 
 /* The warm paper palette lives once in theme.css; the admin keeps only its
    compact control radius on top of it. */
+/* The admin's shape language is the compact 2px radius declared across its
+   tiles, popovers, toggles and chips; controls inherit it through --radius. */
 :root {
-  --radius: 4px;
+  --radius: 2px;
 }
 
 body {
@@ -305,7 +307,6 @@ td { padding: .35rem .45rem; border-bottom: 1px solid var(--line-soft); }
 .panel.inset .table-scroll th { background: var(--panel); }
 
 .badge {
-  border-radius: 2px;
   border-color: var(--line);
   background: var(--panel-2);
   padding: .04rem .38rem;
@@ -366,7 +367,6 @@ td { padding: .35rem .45rem; border-bottom: 1px solid var(--line-soft); }
 button, .button {
   background: var(--accent);
   color: var(--on-accent);
-  border-radius: 2px;
   font-weight: 600;
 }
 button:hover, .button:hover { filter: brightness(1.08); }
@@ -383,7 +383,6 @@ input, select, textarea {
   background: var(--field);
   color: var(--text);
   border-color: var(--line);
-  border-radius: 2px;
 }
 textarea { font-family: var(--font-mono); }
 label { color: var(--muted); }

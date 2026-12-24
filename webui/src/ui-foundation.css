@@ -34,8 +34,9 @@ body.app-body {
   --control-line: var(--field-line);
 }
 
-/* Controls and cards use the 4px control radius in the admin; the phone
-   shell sets its own rounded shape language in app.css. */
+/* Controls and cards take the shell's control radius from --radius: the
+   admin sets 2px; the phone shell keeps its own rounded shape language in
+   app.css. */
 body:not(.app-body) :is(button, .button, input, select, textarea, .badge, .card) {
   border-radius: var(--radius);
 }
