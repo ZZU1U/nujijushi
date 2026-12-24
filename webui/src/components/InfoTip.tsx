@@ -6,7 +6,7 @@ const HOVER_CLOSE_MS = 120
 /**
  * A small circled "i" that opens a styled note. Hovering opens it after 0.3 s;
  * clicking pins it open for touch and keyboard use. A pointer-down outside,
- * Escape, or another click closes it again.
+ * Escape, focus leaving the trigger and note, or another click closes it again.
  */
 export function InfoTip({ label, children, className }: {
   label: string
@@ -41,11 +41,20 @@ export function InfoTip({ label, children, className }: {
       setOpen(false)
       node.querySelector('summary')?.focus()
     }
+    const focusOut = (event: FocusEvent) => {
+      if (!open || !(event.target instanceof Node) || !node.contains(event.target)) return
+      if (event.relatedTarget instanceof Node && node.contains(event.relatedTarget)) return
+      clearTimers()
+      pinned.current = false
+      setOpen(false)
+    }
     document.addEventListener('pointerdown', close)
     document.addEventListener('keydown', escape)
+    document.addEventListener('focusout', focusOut)
     return () => {
       document.removeEventListener('pointerdown', close)
       document.removeEventListener('keydown', escape)
+      document.removeEventListener('focusout', focusOut)
     }
   }, [open])
 
