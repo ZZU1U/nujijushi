@@ -232,7 +232,7 @@ function BrowseThumb({ post, ticket, onOpen }: {
             aria-label={'View full-size artwork from ' + label} onClick={onOpen}>
             {image}
             <span className="app-browse-media-badge" aria-hidden="true">
-              {post.media.length > 1 ? post.media.length + ' files' : 'View artwork'}
+              {post.media.length > 1 ? post.media.length + ' artworks' : 'View artwork'}
             </span>
           </button>
         : image}
@@ -253,7 +253,7 @@ function BrowseThumb({ post, ticket, onOpen }: {
   >
     {image}
     <span className="app-browse-media-badge" aria-hidden="true">
-      {post.media.length > 1 ? post.media.length + ' files' : 'View artwork'}
+      {post.media.length > 1 ? post.media.length + ' artworks' : 'View artwork'}
     </span>
   </button>
 }
@@ -404,7 +404,7 @@ function BrowseMediaViewer({ post, ticket, onClose }: {
             Show artwork
           </button>
         </div> : failed ? <p className="app-browse-viewer-error" role="alert">
-          <span>This file could not be loaded.</span>
+          <span>This artwork could not be loaded.</span>
           <button type="button" className="ghost small" onClick={() => setFailed(false)}>Retry</button>
         </p> : item.is_video ? <video
           key={item.hash + index}

@@ -13,7 +13,7 @@ import { PostSource } from '../../components/PostSource'
 import { RatingSuggestion } from '../../components/RatingSuggestion'
 import { ActionForm } from '../../ui'
 import { capitalize } from '../../utils'
-import { ACTION, postStateLabel, ratingLabel } from '../../labels'
+import { ACTION, nsfwOverrideLabel, postStateLabel, ratingLabel } from '../../labels'
 import { formatCountdown } from '../../time'
 import { useNow } from '../../use-now'
 import { plural } from '../../utils'
@@ -122,9 +122,9 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
           </label>
           <label>NSFW
             <select name="nsfw" defaultValue={post.nsfw_override || 'auto'}>
-              <option value="auto">auto</option>
-              <option value="yes">yes</option>
-              <option value="no">no</option>
+              <option value="auto">{nsfwOverrideLabel('auto')}</option>
+              <option value="yes">{nsfwOverrideLabel('yes')}</option>
+              <option value="no">{nsfwOverrideLabel('no')}</option>
             </select>
           </label>
         </div>
