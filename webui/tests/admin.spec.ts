@@ -3775,6 +3775,30 @@ test('the mobile post header shows the state control and confirmed Telegram deli
   }
 })
 
+test('approve and reject sit beside the state menu on a new post', async ({ page }) => {
+  const id = await browserPost('Quick verdict buttons', [17])
+  const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))
+  try {
+    db.exec('PRAGMA busy_timeout=5000')
+    // Later imports may auto-approve from the learned model; the decision
+    // under test is the operator's, so start from an undecided post.
+    db.prepare('UPDATE posts SET state = ? WHERE id = ?').run('new', id)
+  } finally {
+    db.close()
+  }
+  await signIn(page, '/posts/' + id)
+  const header = page.locator('.post-heading')
+  await expect(header.getByRole('button', { name: 'Approve', exact: true })).toBeVisible()
+  await expect(header.getByRole('button', { name: 'Reject', exact: true })).toBeVisible()
+  // The menu keeps the rarer states one click further.
+  const summary = header.locator('.post-state-menu summary')
+  await summary.click()
+  await expect(header.getByRole('button', { name: 'Archived', exact: true })).toBeVisible()
+  await header.getByRole('button', { name: 'Approve', exact: true }).click()
+  await expect(summary).toHaveAccessibleName('Post state: Approved')
+  await expect(header.getByText('All changes saved', { exact: true })).toBeVisible()
+})
+
 test('guest reputation requires an explicit verdict and uses the entered points', async ({ page }) => {
   const id = await browserPost('Guest review example', [17])
   const db = new DatabaseSync(join(directory, 'archive', 'nujijushi.sqlite3'))

@@ -239,9 +239,22 @@ function PostStateControl({ data, editor, canCurate }: {
     </span>
   }
 
-  return <details ref={menu} className="post-state-menu" onKeyDown={(event) => {
-    if (event.key === 'Escape' && menu.current?.open) close()
-  }}>
+  // Approve and Reject are the curation decision, so they stay visible in
+  // the heading instead of hiding inside the state menu, which keeps the
+  // rarer states (and the guest-review points field) one click further.
+  const quick = (['approved', 'rejected'] as const)
+    .filter((state) => options.includes(state) && state !== current)
+
+  return <>
+    {quick.map((state) => <button key={state} type="button"
+      className={'small' + (state === 'rejected' ? ' danger' : '')}
+      disabled={reviewing}
+      onClick={() => { editor.changeField('state', state, true); close() }}>
+      {state === 'approved' ? 'Approve' : 'Reject'}
+    </button>)}
+    <details ref={menu} className="post-state-menu" onKeyDown={(event) => {
+      if (event.key === 'Escape' && menu.current?.open) close()
+    }}>
     <summary className={'badge post-state-toggle state-' + current} aria-label={'Post state: ' + postStateLabel(current)}>
       <span>State</span><strong>{postStateLabel(current)}</strong>
     </summary>
@@ -252,6 +265,7 @@ function PostStateControl({ data, editor, canCurate }: {
         onClick={() => { editor.changeField('state', state, true); close() }}>{postStateLabel(state)}</button>)}
     </div>
   </details>
+  </>
 }
 
 function GuestReview({ postId, flush, onSaved, busy, onBusyChange }: {
