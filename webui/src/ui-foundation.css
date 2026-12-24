@@ -115,6 +115,26 @@ textarea:focus-visible {
   top: .75rem;
 }
 
+/* Telegram spoilers stay concealed until activated, in every shell that
+   previews captions. */
+.caption .tg-spoiler {
+  position: relative;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.caption .tg-spoiler:not([data-revealed]) {
+  color: transparent;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  user-select: none;
+}
+.caption .tg-spoiler:not([data-revealed]) :is(a, code) {
+  color: transparent;
+}
+.caption .tg-spoiler:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+
 /* Reduced motion: no transitions, spinners, springs or smooth scrolling. */
 @media (prefers-reduced-motion: reduce) {
   html {

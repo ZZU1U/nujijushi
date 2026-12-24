@@ -1273,7 +1273,6 @@ test('the channel editor previews template edits and copies the caption', async 
 
   await template.fill('{% if %}')
   await expect(preview.getByRole('alert')).toBeVisible()
-
   // form switches submit their hidden true/false value
   await template.fill('')
   const silent = page.getByRole('switch', { name: 'Silent', exact: true })
@@ -1286,6 +1285,33 @@ test('the channel editor previews template edits and copies the caption', async 
   await page.getByRole('switch', { name: 'Silent', exact: true }).click()
   await page.getByRole('button', { name: 'Save channel' }).click()
   await expect(page.locator('.admin-notice')).toContainText('saved')
+})
+
+test('caption spoilers stay concealed until activated', async ({ page }) => {
+  await signIn(page, '/channels/1/edit')
+  await page.getByText('Advanced channel settings').click()
+  const preview = page.locator('[data-live-caption]')
+  const template = page.getByLabel(/caption template/)
+
+  await template.fill('Before <tg-spoiler>secret plan</tg-spoiler> after')
+  const spoiler = preview.locator('.caption .tg-spoiler')
+  await expect(spoiler).toContainText('secret plan', { timeout: 5000 })
+  // Concealed: the text is painted out of sight and out of the a11y tree.
+  await expect(spoiler).toHaveAttribute('aria-label', 'Spoiler, activate to reveal')
+  expect(await spoiler.evaluate((el) => getComputedStyle(el).color))
+    .toMatch(/rgba\(0, 0, 0, 0\)|transparent/)
+
+  await spoiler.click()
+  await expect(spoiler).toHaveAttribute('aria-pressed', 'true')
+  await expect(spoiler).not.toHaveAttribute('aria-label')
+  await expect(spoiler).toContainText('secret plan')
+
+  // The keyboard path reveals and re-conceals too.
+  await spoiler.press('Enter')
+  await expect(spoiler).toHaveAttribute('aria-pressed', 'false')
+  await expect(spoiler).toHaveAttribute('aria-label', 'Spoiler, activate to reveal')
+  await spoiler.press('Enter')
+  await expect(spoiler).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('a channel can enable and disable queue shuffle by artist', async ({ page }) => {

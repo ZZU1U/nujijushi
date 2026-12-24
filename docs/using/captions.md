@@ -2,6 +2,8 @@
 
 Rendered with minijinja, HTML parse mode, hard-clipped to 1024 characters (tags are closed if the text is cut). Default layout:
 
+Telegram spoilers — the `spoiler` context flag on a spoiler-policy channel, or `<tg-spoiler>` markup in a template — stay concealed in every caption preview: the text is painted over and out of the accessibility tree until it is activated with a click or the keyboard, and activating it again conceals it, like the Telegram client. The preview's copy action still copies the full text with its markup.
+
 ```html
 <b>Sample Artist</b> (sample)
 
