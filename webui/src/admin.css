@@ -917,6 +917,16 @@ tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transpa
 }
 .image-viewer { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 1rem; }
 .image-viewer-backdrop { position: absolute; inset: 0; background: rgba(10, 12, 15, .86); }
+.image-viewer-cover {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: .7rem;
+  min-inline-size: min(20rem, 80vw);
+  min-height: 12rem;
+  padding: 1rem;
+  text-align: center;
+}
 .image-viewer-body {
   position: relative; z-index: 1; display: flex; flex-direction: column; gap: .4rem;
   width: min(1000px, 100%); max-height: calc(100dvh - 2rem); padding: .75rem;

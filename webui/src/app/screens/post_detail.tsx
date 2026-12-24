@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, friendly, type PostDeletePage, type PostDetailPage } from '../../api'
+import { api, friendly, type Media, type PostDeletePage, type PostDetailPage } from '../../api'
 import { AiGeneratedBadge, AiGeneratedControls } from '../../components/AiGenerated'
 import { ApprovalSignal } from '../../components/ApprovalMeter'
 import { ArtistTags } from '../../components/ArtistTags'
@@ -55,22 +55,8 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
           ? <ClearedArtwork detail />
           : <Empty>No media archived for this post.</Empty>
         : <div className="app-media-strip">
-        {media.map((item, index) => {
-          const previewOnly = thumbnailsOnly || item.remote_only
-          const inlineVideo = item.is_video && !previewOnly
-          const preview = <AppMedia hash={item.hash} thumb={item.thumb} video={item.is_video} thumbnailsOnly={previewOnly} />
-          return <div key={item.id} className="app-media-item" data-hidden={item.hidden || undefined}>
-            {!inlineVideo && item.can_open_full_size
-              ? <a href={mediaUrl('media', item.hash)} target="_blank" rel="noopener noreferrer" draggable={false}
-                aria-label={`Open ${item.is_video ? 'video' : 'image'} ${index + 1} at full size`}>{preview}</a>
-              : preview}
-            {(inlineVideo || item.remote_only || item.hidden) && <div className="app-media-badges">
-              {inlineVideo && <Badge>Video</Badge>}
-              {item.remote_only && <Badge>Remote only</Badge>}
-              {item.hidden && <Badge tone="amber">Hidden from outgoing copies</Badge>}
-            </div>}
-          </div>
-        })}
+        {media.map((item, index) => <MediaTile key={item.id} item={item} index={index}
+          postId={post.id} sensitive={post.nsfw} thumbnailsOnly={thumbnailsOnly} />)}
       </div>}
     </section>
 
@@ -190,6 +176,48 @@ export function PostDetail({ data }: { data: PostDetailPage; reload: (quiet?: bo
     </section>
 
     <DeletePost id={post.id} />
+  </div>
+}
+
+/**
+ * One artwork tile in the detail strip. A sensitive post keeps every tile
+ * behind a consent cover: while covered only the blurred thumbnail renders,
+ * and the full-size file or video element loads after the viewer presses
+ * Show. The reveal lives here so a quiet reload does not re-cover a tile.
+ */
+function MediaTile({ item, index, postId, sensitive, thumbnailsOnly }: {
+  item: Media
+  index: number
+  postId: number
+  sensitive: boolean
+  thumbnailsOnly: boolean
+}) {
+  const [shown, setShown] = useState(false)
+  const previewOnly = thumbnailsOnly || item.remote_only
+  const inlineVideo = item.is_video && !previewOnly
+  const covered = sensitive && !shown
+  const preview = covered
+    ? <img className="app-media" alt=""
+        src={item.thumb ? mediaUrl('thumb', item.thumb) : mediaUrl('media', item.hash)}
+        loading="lazy" decoding="async" draggable={false} />
+    : <AppMedia hash={item.hash} thumb={item.thumb} video={item.is_video} thumbnailsOnly={previewOnly} />
+  return <div className="app-media-item" data-hidden={item.hidden || undefined}>
+    {!covered && !inlineVideo && item.can_open_full_size
+      ? <a href={mediaUrl('media', item.hash)} target="_blank" rel="noopener noreferrer" draggable={false}
+          aria-label={`Open ${item.is_video ? 'video' : 'image'} ${index + 1} at full size`}>{preview}</a>
+      : covered
+        ? <div className="app-media-sensitive" data-covered>
+            {preview}
+            <button type="button" className="small app-media-sensitive-toggle"
+              aria-label={`Show NSFW ${item.is_video ? 'video' : 'image'} for post #${postId}`}
+              onClick={() => setShown(true)}>Show</button>
+          </div>
+        : preview}
+    {(inlineVideo || item.remote_only || item.hidden) && <div className="app-media-badges">
+      {inlineVideo && <Badge>Video</Badge>}
+      {item.remote_only && <Badge>Remote only</Badge>}
+      {item.hidden && <Badge tone="amber">Hidden from outgoing copies</Badge>}
+    </div>}
   </div>
 }
 

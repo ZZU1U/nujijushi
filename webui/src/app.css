@@ -1603,6 +1603,35 @@ body.app-body .app-more:hover {
   filter: grayscale(1) brightness(.6);
 }
 
+/* A sensitive tile keeps a consent cover until the viewer presses Show. */
+.app-media-sensitive {
+  position: relative;
+  display: block;
+}
+.app-media-sensitive[data-covered] {
+  overflow: hidden;
+  border-radius: 10px;
+}
+.app-media-sensitive[data-covered] .app-media {
+  filter: blur(24px) saturate(.7);
+  transform: scale(1.03);
+}
+.app-media-sensitive[data-covered]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--media-bg) 45%, transparent);
+  pointer-events: none;
+}
+.app-media-sensitive-toggle {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
 .app-media-badges {
   display: flex;
   flex-wrap: wrap;

@@ -55,7 +55,7 @@ Use **Save changes** in **Details** to update the post and its manual tags. **Ca
 
 In **Queue**, tap the channel name to open its queue. **Shuffling by artist** indicates that [**Shuffle queue by artist**](scheduling.md) is enabled in the desktop channel settings. **Open message** is a separate link to the Telegram delivery when available.
 
-The artwork strip shows all archived items, including those marked **Hidden from outgoing copies**. Tap an image or video thumbnail to open it at full size. **Remote only** items use local thumbnails; their full-size files open from a configured mirror when a copy is on record, without restoring it to local storage. To change visibility, fit a video to Telegram, or undo compression, use the desktop post gallery.
+The artwork strip shows all archived items, including those marked **Hidden from outgoing copies**. Tap an image or video thumbnail to open it at full size. On a sensitive post every tile starts behind a consent cover: a blurred thumbnail with a **Show** button, and the full-size file or video loads only after you press it. **Remote only** items use local thumbnails; their full-size files open from a configured mirror when a copy is on record, without restoring it to local storage. To change visibility, fit a video to Telegram, or undo compression, use the desktop post gallery.
 
 When matching artwork exists, **Possible duplicates** lists the other posts with their state, artist and match type. Dismissed pairs are omitted; manage pairs in the desktop **Duplicate artwork** screen.
 

@@ -100,6 +100,9 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
   const [busy, setBusy] = useState(false)
   const [dragTarget, setDragTarget] = useState<number>()
   const dragging = useRef<number>(undefined)
+  // Sensitive artwork stays covered until the curator asks for each item;
+  // the reveal lives here so a quiet reload does not re-cover the gallery.
+  const [revealedSensitive, setRevealedSensitive] = useState<Set<number>>(new Set())
   const canonical = new Map(media.map((item) => [item.id, item]))
   const ordered = editor.order?.length === media.length && editor.order.every((id) => canonical.has(id))
     ? editor.order.map((id) => canonical.get(id)!) : media
@@ -258,10 +261,20 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
             onDragEnd={endDrag}>
             <div className="artwork-tile">
               <GalleryPreview item={item} position={position} thumbnailsOnly={thumbnailsOnly}
-                onOpen={() => setViewing(index)}
+                postId={post.id}
+                sensitive={post.nsfw}
+                revealed={revealedSensitive.has(item.id)}
+                onReveal={() => setRevealedSensitive((current) => {
+                  if (current.has(item.id)) return current
+                  const next = new Set(current)
+                  next.add(item.id)
+                  return next
+                })}
                 onRevealed={desktopMotion && reveal?.id === item.id ? () => {
                   setCompression((current) => current === compression ? undefined : current)
-                } : undefined} />
+                } : undefined}
+                onOpen={() => setViewing(index)}
+              />
               <div className="artwork-controls" data-media-controls="">
                 {item.can_select && <div className="artwork-corner" data-corner="top-left">
                   <button type="button"
@@ -377,7 +390,8 @@ export function PostGallery({ data, editor, wide = false }: { data: PostDetailPa
           </figure>
         })}
       </div>}
-    <ImageViewer items={ordered} index={viewing} onChange={setViewing} onClose={() => setViewing(null)} />
+    <ImageViewer items={ordered} index={viewing} onChange={setViewing} onClose={() => setViewing(null)}
+      sensitive={post.nsfw} />
     <dl className="facts post-gallery-facts">
       {post.artist && <><dt>Artist</dt><dd>{post.artist_url
         ? <a href={externalUrl(post.artist_url)} target="_blank">{post.artist}</a> : post.artist}</dd></>}
@@ -397,19 +411,23 @@ function ArtworkIcon({ name }: { name: keyof typeof artworkIconPaths }) {
   </svg>
 }
 
-function ImageViewer({ items, index, onChange, onClose }: {
+function ImageViewer({ items, index, onChange, onClose, sensitive }: {
   items: Media[]
   index: number | null
   onChange: (index: number) => void
   onClose: () => void
+  sensitive: boolean
 }) {
   const body = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const opener = useRef<HTMLElement | null>(null)
+  const [revealed, setRevealed] = useState<Set<number>>(new Set())
   const open = index != null
 
   useEffect(() => {
     if (!open) return
+    // Each open starts from the consent cover again, even for revealed tiles.
+    setRevealed(new Set())
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const previous = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -455,33 +473,58 @@ function ImageViewer({ items, index, onChange, onClose }: {
   const item = items[index]
   if (!item) return null
   const mediaUrl = appUrl('/media/' + item.hash)
+  // A sensitive item loads nothing until the curator presses Show; the
+  // cover replaces the media element instead of hiding it.
+  const covered = sensitive && !revealed.has(index)
   return <div className="image-viewer" role="dialog" aria-modal="true" aria-label="Artwork preview">
     <div className="image-viewer-backdrop" onClick={onClose} />
     <div className="image-viewer-body" ref={body}>
       <button ref={closeButton} type="button" className="image-viewer-close" aria-label="Close preview" onClick={onClose}>×</button>
       {index > 0 && <button type="button" className="image-viewer-prev" aria-label="Previous image"
         onClick={() => onChange(index - 1)}>‹</button>}
-      {item.is_video
-        ? <video className="image-viewer-media" src={mediaUrl} controls autoPlay={false} />
-        : <img className="image-viewer-media" src={mediaUrl} alt="" draggable={false} />}
+      {covered
+        ? <div className="image-viewer-cover">
+          <p className="hint">Sensitive artwork</p>
+          <button type="button" className="small" onClick={() => setRevealed((current) => {
+            const next = new Set(current)
+            next.add(index)
+            return next
+          })}>Show artwork</button>
+        </div>
+        : item.is_video
+          ? <video className="image-viewer-media" src={mediaUrl} controls autoPlay={false} />
+          : <img className="image-viewer-media" src={mediaUrl} alt="" draggable={false} />}
       {index < items.length - 1 && <button type="button" className="image-viewer-next" aria-label="Next image"
         onClick={() => onChange(index + 1)}>›</button>}
       <div className="image-viewer-bar">
         <span>{index + 1} / {items.length}</span>
         <span>{item.width}×{item.height} · {item.kib} KiB</span>
-        <a href={mediaUrl} target="_blank" rel="noopener noreferrer">Open original in new tab ↗</a>
+        {!covered && <a href={mediaUrl} target="_blank" rel="noopener noreferrer">Open original in new tab ↗</a>}
       </div>
     </div>
   </div>
 }
 
-function GalleryPreview({ item, position, thumbnailsOnly, onRevealed, onOpen }: {
-  item: Media; position: number; thumbnailsOnly: boolean; onRevealed?: () => void; onOpen?: () => void
+function GalleryPreview({ item, position, thumbnailsOnly, postId, sensitive, revealed, onReveal, onRevealed, onOpen }: {
+  item: Media; position: number; thumbnailsOnly: boolean
+  postId: number; sensitive: boolean; revealed: boolean; onReveal: () => void; onRevealed?: () => void; onOpen?: () => void
 }) {
   const image = useRef<HTMLImageElement>(null)
   const mediaUrl = appUrl('/media/' + item.hash)
   const openLabel = `Open ${item.is_video ? 'video' : 'image'} ${position} at full size`
   const dimensions = { width: item.width ?? undefined, height: item.height ?? undefined }
+  // A sensitive item shows its thumbnail behind a consent cover; the
+  // full-size file only loads after the curator presses Show.
+  if (sensitive && !revealed) {
+    return <div className="sensitive-gallery" data-covered>
+      <img loading="lazy" decoding="async"
+        src={item.thumb ? thumbnailUrl(item.thumb) : mediaUrl}
+        alt="" draggable={false} />
+      <button type="button" className="small sensitive-gallery-toggle"
+        aria-label={`Show NSFW ${item.is_video ? 'video' : 'image'} ${position} for post #${postId}`}
+        onClick={onReveal}>Show</button>
+    </div>
+  }
   // Keep the gallery on local thumbnails after reclamation. Only a click
   // should read the full-size file from a storage sink.
   if (item.remote_only) {

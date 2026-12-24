@@ -607,6 +607,33 @@ html[data-post-grid="large"] { --post-grid-min: 300px; }
 .media-grid img, .media-grid video { width: 100%; height: auto; border-radius: 8px; display: block; background: var(--media-bg); }
 .media-grid figure[data-hidden] :is(img, video) { filter: grayscale(1) brightness(.6); }
 
+/* A sensitive tile keeps a consent cover until the curator presses Show;
+   afterwards the tile behaves like any other and the next visit re-covers. */
+.sensitive-gallery { position: relative; }
+.sensitive-gallery[data-covered] {
+  overflow: hidden;
+  border-radius: 8px;
+}
+.sensitive-gallery[data-covered] img {
+  filter: blur(24px) saturate(.65);
+  transform: scale(1.04);
+}
+.sensitive-gallery[data-covered]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--media-bg) 45%, transparent);
+  pointer-events: none;
+}
+.sensitive-gallery-toggle {
+  position: absolute;
+  z-index: 5;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
 /* Artwork controls sit in the four corners of the cover. The coloured tabs
    stay visible; their icons and explanations arrive with hover or keyboard focus. */
 .artwork-controls {
