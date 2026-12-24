@@ -28,6 +28,8 @@ export interface BrowsePost {
   artist_url: string | null
   tags: string[]
   ai_generated: boolean
+  /** The post carries sensitive content; artwork stays behind a consent cover. */
+  nsfw: boolean
   posted_at: string
   url: string | null
   thumb: string | null
@@ -206,8 +208,11 @@ function BrowseThumb({ post, ticket, onOpen }: {
   onOpen: () => void
 }) {
   const [hidden, setHidden] = useState(false)
+  const [shown, setShown] = useState(false)
   useEffect(() => { setHidden(false) }, [post.thumb, ticket])
+  useEffect(() => { setShown(false) }, [post.message_id, post.thumb, ticket])
   if (!post.thumb || hidden) return null
+  const label = post.title?.trim() || post.artist?.trim() || 'this post'
   const image = <img
     className="app-browse-thumb"
     src={thumbnailUrl(post.thumb, ticket)}
@@ -217,6 +222,28 @@ function BrowseThumb({ post, ticket, onOpen }: {
     draggable={false}
     onError={() => setHidden(true)}
   />
+  // A sensitive post keeps its artwork behind a consent cover — in the card
+  // and again in the full-size viewer — until the viewer asks for it.
+  if (post.nsfw) {
+    const action = shown ? 'Hide' : 'Show'
+    return <div className="app-browse-media-wrap" data-covered={!shown || undefined}>
+      {post.media.length
+        ? <button type="button" className="app-browse-media-button" inert={!shown || undefined}
+            aria-label={'View full-size artwork from ' + label} onClick={onOpen}>
+            {image}
+            <span className="app-browse-media-badge" aria-hidden="true">
+              {post.media.length > 1 ? post.media.length + ' files' : 'View artwork'}
+            </span>
+          </button>
+        : image}
+      <button
+        type="button"
+        className="app-browse-cover-toggle"
+        aria-label={action + ' sensitive artwork from ' + label}
+        onClick={() => setShown(!shown)}
+      >{action}</button>
+    </div>
+  }
   if (!post.media.length) return image
   return <button
     type="button"
@@ -288,6 +315,7 @@ function BrowseMediaViewer({ post, ticket, onClose }: {
 }) {
   const [index, setIndex] = useState(0)
   const [failed, setFailed] = useState(false)
+  const [revealed, setRevealed] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const media = post.media
@@ -340,6 +368,9 @@ function BrowseMediaViewer({ post, ticket, onClose }: {
 
   if (!item) return null
   const src = browseMediaUrl(item)
+  // Full-size files only load after the viewer has asked for sensitive
+  // artwork: the cover renders no media element at all.
+  const covered = post.nsfw && !revealed
   const step = (delta: number) => {
     setIndex((current) => Math.max(0, Math.min(media.length - 1, current + delta)))
   }
@@ -366,8 +397,13 @@ function BrowseMediaViewer({ post, ticket, onClose }: {
           aria-label="Close artwork"
         >Close</button>
       </header>
-      <div className="app-browse-viewer-stage">
-        {failed ? <p className="app-browse-viewer-error" role="alert">
+      <div className="app-browse-viewer-stage" data-covered={covered || undefined}>
+        {covered ? <div className="app-browse-viewer-cover">
+          <p className="hint">Sensitive artwork</p>
+          <button type="button" className="ghost small" onClick={() => setRevealed(true)}>
+            Show artwork
+          </button>
+        </div> : failed ? <p className="app-browse-viewer-error" role="alert">
           <span>This file could not be loaded.</span>
           <button type="button" className="ghost small" onClick={() => setFailed(false)}>Retry</button>
         </p> : item.is_video ? <video
@@ -408,7 +444,7 @@ function BrowseMediaViewer({ post, ticket, onClose }: {
           >Next</button>
         </div> : <span className="hint">{item.is_video ? 'Video' : 'Image'}</span>}
         <div className="app-browse-viewer-links">
-          <a className="hint" href={src} target="_blank" rel="noopener noreferrer">Open full size</a>
+          {!covered && <a className="hint" href={src} target="_blank" rel="noopener noreferrer">Open full size</a>}
           {link ? <a
             className="hint"
             href={link}

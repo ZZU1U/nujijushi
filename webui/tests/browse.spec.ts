@@ -30,6 +30,7 @@ interface BrowsePost {
   artist_url: string | null
   tags: string[]
   ai_generated: boolean
+  nsfw: boolean
   posted_at: string
   url: string | null
   thumb: string | null
@@ -69,6 +70,7 @@ function makePost(
     artist_url: null,
     tags,
     ai_generated: false,
+    nsfw: false,
     posted_at: postedAt,
     url,
     thumb: 'thumb-' + id + '.jpg',
@@ -572,6 +574,41 @@ test('opens a post at full size with one signed link per item', async ({ page })
   await expect(dialog).toHaveCount(0)
   await expect.poll(() => capture.media.length).toBeGreaterThanOrEqual(1)
   expect(capture.media[0]?.searchParams.get('t')).toBe('token-one')
+})
+
+test('sensitive posts stay covered until the viewer asks', async ({ page }) => {
+  const media = [{ hash: 'blob-one', token: 'token-one', is_video: false, poster: null }]
+  const posts = [
+    makePost(3, 'Late night study', 'Mika', ['ink'], '2026-02-03T00:15:00Z', undefined, {
+      nsfw: true,
+      media,
+    }),
+  ]
+  const capture = await start(page, { scenario: { posts } })
+
+  // The card shows a blurred thumbnail behind a Show toggle and fetches
+  // no full-size file until the viewer asks.
+  const show = page.getByRole('button', { name: 'Show sensitive artwork from Late night study' })
+  await expect(show).toBeVisible()
+  expect(capture.media).toHaveLength(0)
+
+  await show.click()
+  await expect(page.getByRole('button', { name: 'Hide sensitive artwork from Late night study' }))
+    .toBeVisible()
+
+  // The viewer keeps its own gate: no media element exists until reveal.
+  await page.getByRole('button', { name: 'View full-size artwork from Late night study' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Late night study' })
+  await expect(dialog).toBeVisible()
+  expect(capture.media).toHaveLength(0)
+  await expect(dialog.getByText('Sensitive artwork')).toBeVisible()
+  await expect(dialog.locator('img.app-browse-viewer-media')).toHaveCount(0)
+
+  await dialog.getByRole('button', { name: 'Show artwork' }).click()
+  await expect(dialog.locator('img.app-browse-viewer-media'))
+    .toHaveAttribute('src', /\/browse-media\/blob-one\?t=token-one$/)
+  await expect(dialog.getByRole('link', { name: 'Open full size' })).toBeVisible()
+  await expect.poll(() => capture.media.length).toBeGreaterThanOrEqual(1)
 })
 
 test('the viewer closes from its close button and the backdrop', async ({ page }) => {

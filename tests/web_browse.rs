@@ -449,7 +449,20 @@ async fn catalogue_shows_published_work_with_titles_and_thumbnails() {
     let admin = harness.token(ADMIN).await;
     let admin_page = harness.json(&query, &admin).await;
     assert_eq!(admin_page["sfw_only"], false);
-    assert_eq!(admin_page["posts"].as_array().unwrap().len(), 2);
+    let admin_posts = admin_page["posts"].as_array().unwrap();
+    assert_eq!(admin_posts.len(), 2);
+    // The catalogue classifies each post so clients can keep sensitive
+    // artwork behind a consent cover instead of rendering it raw.
+    let safe = admin_posts
+        .iter()
+        .find(|post| post["title"] == "Art 1")
+        .unwrap();
+    assert_eq!(safe["nsfw"], false);
+    let sensitive = admin_posts
+        .iter()
+        .find(|post| post["title"] == "Art 3")
+        .unwrap();
+    assert_eq!(sensitive["nsfw"], true);
 
     let unknown = harness
         .get("/api/v1/app/browse?channel=99", Some(&guest))
@@ -473,6 +486,105 @@ async fn catalogue_shows_published_work_with_titles_and_thumbnails() {
     assert_eq!(media.status(), StatusCode::SEE_OTHER);
     let forged = harness.get(&format!("/thumb/{thumb}?t=forged"), None).await;
     assert_eq!(forged.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn catalogue_flags_sensitive_posts_from_media_and_tag_rules() {
+    let harness = harness();
+    let (public, _private) = channels(&harness);
+    let today = Utc::now().date_naive();
+    harness
+        .state
+        .db
+        .with(|conn| {
+            // A SFW post whose media row alone is marked sensitive.
+            let (flagged, hashes) = post_with_items(
+                &harness,
+                conn,
+                1,
+                Rating::Sfw,
+                PostState::Approved,
+                "rainy_night",
+                1,
+                None,
+            );
+            conn.execute(
+                "UPDATE media SET sensitive = 1 WHERE post_id = ?1 AND blob_hash = ?2",
+                nujijushi::params![flagged, hashes[0]],
+            )
+            .unwrap();
+            deliver(
+                conn,
+                public,
+                flagged,
+                111,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 9, 0),
+            );
+            // A SFW post that a tag rule pushes behind the NSFW decision.
+            let ruled = post_with_media(
+                &harness,
+                conn,
+                2,
+                Rating::Sfw,
+                PostState::Approved,
+                "rainy_night",
+            );
+            conn.execute(
+                "INSERT INTO tag_rules (tag, action) VALUES ('rainy_night', 'nsfw')",
+                [],
+            )
+            .unwrap();
+            deliver(
+                conn,
+                public,
+                ruled,
+                222,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 9, 30),
+            );
+            // A plain safe post stays uncovered.
+            let plain = post_with_media(
+                &harness,
+                conn,
+                3,
+                Rating::Sfw,
+                PostState::Approved,
+                "cityscape",
+            );
+            deliver(
+                conn,
+                public,
+                plain,
+                333,
+                Some(PUBLIC_CHAT),
+                Some("public_art"),
+                on(today, 10, 0),
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let admin = harness.token(ADMIN).await;
+    let page = harness
+        .json(&format!("/api/v1/app/browse?channel={public}"), &admin)
+        .await;
+    let posts = page["posts"].as_array().unwrap();
+    assert_eq!(posts.len(), 3, "admins see everything that was delivered");
+    let flags: BTreeMap<String, bool> = posts
+        .iter()
+        .map(|post| {
+            (
+                post["title"].as_str().unwrap().to_string(),
+                post["nsfw"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert!(flags["Art 1"], "sensitive media flags the post");
+    assert!(flags["Art 2"], "an nsfw tag rule flags the post");
+    assert!(!flags["Art 3"], "plain posts stay uncovered");
 }
 
 #[tokio::test]

@@ -73,6 +73,9 @@ struct PostView {
     tags: Vec<String>,
     /// The post's effective tags include the AI-generated marker.
     ai_generated: bool,
+    /// The post carries sensitive content; clients keep it behind a
+    /// consent cover until the viewer asks for it.
+    nsfw: bool,
     posted_at: DateTime<Utc>,
     url: String,
     thumb: Option<String>,
@@ -288,6 +291,7 @@ pub(super) async fn catalogue(
                 artist_url: safe_author_url(row.artist_url.as_deref()),
                 tags: tags.get(&row.post_id).cloned().unwrap_or_default(),
                 ai_generated: ai.contains(&row.post_id),
+                nsfw: row.sensitive,
                 posted_at: row.sent_at,
                 url,
                 thumb: thumbs.get(&row.post_id).cloned().flatten(),

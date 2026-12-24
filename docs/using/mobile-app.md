@@ -47,6 +47,8 @@ The catalogue lists confirmed bot deliveries: successful sends with a recorded d
 
 Sensitive posts are hidden from guests unless `[access] allow_nsfw_browse = true` — the same rule as `/ls` in the bot. The tab says so while it applies. Admins see every delivered post.
 
+When sensitive posts are visible, their artwork stays behind a consent cover: the catalogue card shows a blurred thumbnail with a **Show** button until the viewer asks for it, and the full-size viewer loads nothing until **Show artwork** is pressed there too — the **Open full size** link appears only afterwards. **Hide** on a card covers the thumbnail again. The classification follows the same rules as the archive's sensitive flag: an adult rating or override, a sensitive media file, or a tag rule that vetoes or marks the post.
+
 ## Editing a post
 
 Use **Save changes** in **Details** to update the post and its manual tags. **Captions** refreshes on the same page using the saved details and tags.

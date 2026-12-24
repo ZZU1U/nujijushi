@@ -83,6 +83,9 @@ pub(crate) struct Delivery {
     pub artist_url: Option<String>,
     pub username: Option<String>,
     pub chat_id: Option<i64>,
+    /// The post carries sensitive content and belongs behind a consent cover
+    /// wherever the catalogue shows its artwork.
+    pub sensitive: bool,
 }
 
 /// One page of the catalogue plus the tag counts over the same filter.
@@ -106,11 +109,19 @@ const ARTIST_NAME_SQL: &str = "COALESCE(ap.name, rep.name, rep.handle, a.name, a
 /// never disagree about what is eligible. `sensitive` is a reserved word in
 /// MySQL, so the column name comes from the dialect.
 fn sfw_clauses(dialect: crate::db::sql::Dialect) -> Vec<String> {
+    let mut clauses = sensitive_clauses(dialect);
+    clauses.push("(a.blocked IS NULL OR a.blocked = 0)".to_string());
+    clauses
+}
+
+/// The content part of `sfw_clauses`: everything that puts a post behind a
+/// consent cover. Author blocking stays out of it — a blocked author is an
+/// archive decision, not something the post itself carries.
+fn sensitive_clauses(dialect: crate::db::sql::Dialect) -> Vec<String> {
     let sensitive = dialect.quote("sensitive");
     vec![
         "p.rating = 'sfw'".to_string(),
         "(p.nsfw_override IS NULL OR p.nsfw_override <> 1)".to_string(),
-        "(a.blocked IS NULL OR a.blocked = 0)".to_string(),
         format!("NOT EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.{sensitive} = 1)"),
         "NOT EXISTS (SELECT 1 FROM visible_post_tag_links pt \
      JOIN tags t ON t.id = pt.tag_id \
@@ -216,9 +227,11 @@ pub(crate) fn page(
     let mut stmt = conn.prepare(&format!(
         "SELECT p.id, s.id, s.tg_message_ids, s.sent_at, p.title, \
                 {ARTIST_NAME_SQL} AS artist, a.url AS artist_url, \
-                s.delivery_username, s.delivery_chat_id \
+                s.delivery_username, s.delivery_chat_id, \
+                NOT ({sensitive}) AS post_sensitive \
          {FROM_SQL}{where_sql} \
          ORDER BY s.sent_at DESC, s.id DESC LIMIT {ROW_LIMIT}",
+        sensitive = sensitive_clauses(conn.dialect()).join(" AND "),
     ))?;
     let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
         let ids: String = row.get(2)?;
@@ -233,12 +246,14 @@ pub(crate) fn page(
             row.get::<_, Option<String>>(6)?, // artist_url
             row.get::<_, Option<String>>(7)?, // username
             row.get::<_, Option<i64>>(8)?,    // chat_id
+            row.get::<_, bool>(9)?,           // sensitive
         ))
     })?;
     let mut seen = HashSet::new();
     let mut deliveries = Vec::new();
     for row in rows {
-        let (post_id, send_id, ids, date, title, artist, artist_url, username, chat_id) = row?;
+        let (post_id, send_id, ids, date, title, artist, artist_url, username, chat_id, sensitive) =
+            row?;
         if seen.contains(&post_id) {
             continue;
         }
@@ -263,6 +278,7 @@ pub(crate) fn page(
             artist_url,
             username,
             chat_id,
+            sensitive,
         });
         if deliveries.len() as i64 >= limit {
             break;
