@@ -1,4 +1,6 @@
-import type { QueuePage, QueueRow } from '../api'
+import { useEffect } from 'react'
+import type { ChannelsPage, QueuePage, QueueRow } from '../api'
+import { useActions } from '../ui'
 import { Badge } from '../components/Badge'
 import { CompactError } from '../components/CompactError'
 import { DataTable, type Column } from '../components/DataTable'
@@ -14,6 +16,56 @@ import { useNow } from '../use-now'
 import { ACTION } from '../labels'
 import { PageHeader } from '../components/PageHeader'
 import { RowActions } from '../components/RowActions'
+
+/**
+ * The queue's front door: one channel goes straight to its queue, several
+ * channels pick from a compact overview that leads with the backlog.
+ */
+export function Queues({ data }: { data: ChannelsPage }) {
+  const page = useActions()
+  const now = useNow(30_000)
+  const channels = data.channels
+  const single = channels.length === 1 ? channels[0] : null
+  useEffect(() => {
+    if (single) page.navigate(channelPath(single.id, '/queue'), true)
+  }, [single, page])
+  if (single) return null
+  const columns: Column<ChannelsPage['channels'][number]>[] = [
+    {
+      label: 'channel',
+      cell: (channel) => <>
+        <PageLink href={channelPath(channel.id, '/queue')}>{channel.title || channel.alias}</PageLink>
+        <span className="hint">{channel.tg_id}</span>
+        {channel.paused && <Badge tone="red">Paused</Badge>}
+        {!channel.enabled && <Badge>Scheduling off</Badge>}
+      </>,
+    },
+    {
+      label: 'queued', width: '6rem',
+      cell: (channel) => <Badge tone={channel.queued > 0 ? 'accent' : undefined}>{channel.queued}</Badge>,
+    },
+    {
+      label: 'next', className: 'hint', width: '10rem',
+      cell: (channel) => channel.next_at
+        ? formatCountdown(channel.next_at, now)
+        : (channel.next || '—'),
+    },
+    {
+      label: 'actions', hideLabel: true, className: 'actions',
+      cell: (channel) => <PageLink className="button small ghost"
+        href={channelPath(channel.id, '/queue')}
+        aria-label={'Open the ' + (channel.title || channel.alias) + ' queue'}>View queue</PageLink>,
+    },
+  ]
+  return <>
+    <PageHeader title="Queue"
+      description="Per-channel publish queues: what is scheduled and when it goes out." />
+    <section className="panel">
+      <DataTable label="Channel queues" rows={channels} columns={columns} rowKey={(channel) => channel.id}
+        empty={<p className="hint">No channels yet. <PageLink href="/channels">Create a channel</PageLink> to start queueing.</p>} />
+    </section>
+  </>
+}
 
 export function Queue({ data }: { data: QueuePage }) {
   const { channel, activity, items, eta_hint } = data

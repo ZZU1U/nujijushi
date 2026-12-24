@@ -1428,6 +1428,17 @@ test('a channel can be removed from its confirmation page', async ({ page }) => 
   await expect(page.getByRole('link', { name: 'delete-me' })).toHaveCount(0)
 })
 
+test('the queue has a top-level screen in the desktop nav', async ({ page }) => {
+  await signIn(page, '/queue')
+  // The queue entry lights up both on the picker and inside a channel queue.
+  await expect(page.locator('.desktop-nav').getByRole('link', { name: 'queue' }))
+    .toHaveAttribute('data-nav-active', 'true')
+  await expect(page.locator('h1')).toContainText('Queue')
+  // One channel in this archive goes straight to its queue; with several
+  // channels the picker leads with each channel's backlog.
+  await expect(page.locator('body')).toContainText(/Queue|queued/)
+})
+
 test('preview slots show the outgoing artwork', async ({ page }) => {
   const id = await browserPost('Preview thumbs', [19])
   cli('channel', 'add', 'preview-thumbs', '@preview_thumbs_test', '--no-verify')

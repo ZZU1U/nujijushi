@@ -14,6 +14,7 @@ The phone-first app at `/app` is covered under [Mobile app](mobile-app.md). On s
 | --- | --- |
 | **Dashboard** | Check queue sizes, next slots, unconfirmed deliveries, recent sends and jobs. Refreshes while visible. |
 | [Posts](#posts-grid) | Search and filter, select a group to approve, reject, mark NSFW/SFW, queue or delete, or [open one post](#editing-a-post) for its total media size and caption previews. |
+| **Queue** | The publish backlog at a glance: one channel opens its [queue](#queue-projection-and-previews) directly, several channels list each backlog with paused and scheduling-off badges. Stays lit inside a channel queue. |
 | [Channels](#channel-activity) | Add or remove channels, edit their schedules, preview captions and check send activity. Open the [queue](#queue-projection-and-previews) to pin, skip, requeue or remove posts and preview upcoming slots with thumbnails. |
 | [Import](#importing) | Save links or folders. Optionally add the new posts to a channel queue. |
 | [Artists](#artists) | Browse linked accounts, saved posts, source records and watched feeds, including sources without an artist. |
