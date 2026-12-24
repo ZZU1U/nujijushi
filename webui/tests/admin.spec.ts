@@ -1439,6 +1439,44 @@ test('the queue has a top-level screen in the desktop nav', async ({ page }) => 
   await expect(page.locator('body')).toContainText(/Queue|queued/)
 })
 
+test('active jobs on the jobs screen update in place from mount', async ({ page }) => {
+  const base = {
+    id: 987001, kind: 'import_queue', kind_label: 'Import', message: null, payload: 'folder',
+    progress: 2, total: 9, percent: 22, age: '2s ago', created: 'just now',
+    created_at: new Date().toISOString(), started_at: new Date().toISOString(), finished_at: null,
+    elapsed_secs: 2, post_id: null, watch_id: null, related: undefined,
+    active: true, retryable: false, track: true,
+  }
+  const running = { ...base, state: 'running' }
+  const done = {
+    ...base, state: 'done', message: '9 posts', progress: 9, percent: 100,
+    finished_at: new Date().toISOString(), active: false,
+  }
+  let statusPolls = 0
+  let listLoads = 0
+  // The first list response carries a running job; after the follow loop
+  // reports completion the refreshed list carries the finished one.
+  await page.route(/\/api\/v1\/jobs\?/, (route) => {
+    listLoads += 1
+    const job = listLoads >= 2 ? done : running
+    return route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ jobs: [job], parallel: 2, waiting: 0, next_cursor: null }),
+    })
+  })
+  await page.route(/\/api\/v1\/jobs\/987001\/status$/, (route) => {
+    statusPolls += 1
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(statusPolls >= 2 ? done : running) })
+  })
+
+  await signIn(page, '/jobs')
+  const row = page.locator('[data-job="987001"]')
+  await expect(row).toHaveAttribute('data-state', 'running')
+  // The mount-time follow polls the job; the row flips in place, no reload.
+  await expect(row).toHaveAttribute('data-state', 'done', { timeout: 15_000 })
+  expect(statusPolls).toBeGreaterThanOrEqual(2)
+})
+
 test('preview slots show the outgoing artwork', async ({ page }) => {
   const id = await browserPost('Preview thumbs', [19])
   cli('channel', 'add', 'preview-thumbs', '@preview_thumbs_test', '--no-verify')
