@@ -12,6 +12,8 @@ cookies/
 
 # host tooling state
 .pi/
+.agent-teams/
+.agents/
 
 /webui/node_modules/
 /webui/dist/
