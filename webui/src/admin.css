@@ -495,6 +495,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .preview-media img { width: 96px; height: 72px; object-fit: cover; border-radius: 2px; background: var(--panel-2); }
 .preview-media .sensitive-thumbnail { width: 96px; position: relative; }
 .preview-media .sensitive-thumbnail-preview { width: 96px; height: 72px; }
+.preview-media .sensitive-thumbnail-image { height: 100%; }
 .preview-media .sensitive-thumbnail-toggle { position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%); }
 .danger-zone { margin-top: .9rem; color: var(--err); }
 .danger-zone a { color: var(--err); }
@@ -548,7 +549,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .media-grid figure[data-hidden] .refine-frame { filter: grayscale(1) brightness(.6); }
 
 .sensitive-thumbnail-preview { position: relative; overflow: hidden; }
-.sensitive-thumbnail[data-covered] .sensitive-thumbnail-image { filter: blur(22px); }
+.sensitive-thumbnail[data-covered] .sensitive-thumbnail-image { background: var(--panel-2); filter: blur(22px); }
 .sensitive-thumbnail[data-covered] .sensitive-thumbnail-preview::after {
   content: "";
   position: absolute;
@@ -566,6 +567,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 }
 td.mini .sensitive-thumbnail { display: flex; align-items: center; gap: .35rem; }
 td.mini .sensitive-thumbnail-preview { flex: 0 0 46px; border-radius: var(--radius); }
+td.mini .sensitive-thumbnail-image { width: 46px; height: 46px; }
 td.mini .sensitive-thumbnail img { display: block; }
 
 tr[data-changed] > td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
