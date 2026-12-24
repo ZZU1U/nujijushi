@@ -46,26 +46,31 @@ export function OperationResults({ title, entries, id, className, headingLevel =
 
 function ResultItem({ entry }: { entry: OperationResult }) {
   const { title, status, tone = 'neutral', message, meta, progress, liveState, jobId, className } = entry
+  // Errors and warnings interrupt as alerts; every other tone is a polite
+  // status. The list item keeps its listitem role — the live semantics sit
+  // on the item's content wrapper so the list structure survives.
+  const urgent = tone === 'danger' || tone === 'warning'
   return <li className={['operation-result', className].filter(Boolean).join(' ')}
     data-tone={tone} data-publish-job={jobId}>
-    <div className="operation-result-header">
-      <span className="operation-result-icon" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-          strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-          <path d={icons[tone]} />
-        </svg>
-      </span>
-      <div className="operation-result-title">{title}</div>
-      <span className="operation-result-status" data-live-state={liveState}
-        aria-live="polite" aria-atomic="true">{status}</span>
-    </div>
-    {(meta || message || (progress && progress.total > 0)) && <div className="operation-result-body">
-      {meta && <div className="operation-result-meta">{meta}</div>}
-      {progress && progress.total > 0 && <ResultProgress {...progress} />}
-      {message && <div className="operation-result-message">
-        {tone === 'danger' || tone === 'warning' ? <CompactError message={message} /> : message}
+    <div role={urgent ? 'alert' : 'status'} aria-live={urgent ? 'assertive' : 'polite'} aria-atomic="true">
+      <div className="operation-result-header">
+        <span className="operation-result-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+            strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+            <path d={icons[tone]} />
+          </svg>
+        </span>
+        <div className="operation-result-title">{title}</div>
+        <span className="operation-result-status" data-live-state={liveState}>{status}</span>
+      </div>
+      {(meta || message || (progress && progress.total > 0)) && <div className="operation-result-body">
+        {meta && <div className="operation-result-meta">{meta}</div>}
+        {progress && progress.total > 0 && <ResultProgress {...progress} />}
+        {message && <div className="operation-result-message">
+          {tone === 'danger' || tone === 'warning' ? <CompactError message={message} /> : message}
+        </div>}
       </div>}
-    </div>}
+    </div>
   </li>
 }
 
