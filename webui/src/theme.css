@@ -746,7 +746,10 @@ html[data-post-grid="large"] { --post-grid-min: 300px; }
   z-index: 5;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, -50%);
+  /* Center through the independent translate property: button :active rules
+     set transform, which would otherwise throw the toggle off its centre and
+     move it out from under the pressing pointer. */
+  translate: -50% -50%;
 }
 
 /* Artwork controls sit in the four corners of the cover. The coloured tabs

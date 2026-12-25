@@ -226,7 +226,9 @@ body.app-body .app-guest-shell .app-browse-media-button:focus-visible {
   z-index: 3;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, -50%);
+  /* Center through the independent translate property so the shell's
+     button :active transform cannot throw the toggle off its centre. */
+  translate: -50% -50%;
   padding: .32rem 1rem;
   border: 1px solid rgba(27, 23, 18, .35);
   border-radius: 999px;

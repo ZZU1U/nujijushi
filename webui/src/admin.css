@@ -496,7 +496,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .preview-media .sensitive-thumbnail { width: 96px; position: relative; }
 .preview-media .sensitive-thumbnail-preview { width: 96px; height: 72px; }
 .preview-media .sensitive-thumbnail-image { height: 100%; }
-.preview-media .sensitive-thumbnail-toggle { position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%); }
+.preview-media .sensitive-thumbnail-toggle { position: absolute; inset: 50% auto auto 50%; translate: -50% -50%; }
 .danger-zone { margin-top: .9rem; color: var(--err); }
 .danger-zone a { color: var(--err); }
 
@@ -559,7 +559,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 }
 .thumb :is(.sensitive-thumbnail, .sensitive-thumbnail-preview, .sensitive-thumbnail-image) { height: 100%; }
 .thumb .sensitive-thumbnail-toggle { position: absolute; z-index: 3; right: .4rem; bottom: .4rem; }
-.thumb [data-covered] .sensitive-thumbnail-toggle { inset: 50% auto auto 50%; transform: translate(-50%, -50%); }
+.thumb [data-covered] .sensitive-thumbnail-toggle { inset: 50% auto auto 50%; translate: -50% -50%; }
 .thumb .sensitive-thumbnail-toggle {
   border: 1px solid #fff9;
   background: #0008;
